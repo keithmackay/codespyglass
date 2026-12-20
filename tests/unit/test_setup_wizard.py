@@ -766,3 +766,43 @@ def test_guided_choices_reach_write_scan_identically_with_and_without_website(
         assert combined.get(key) == direct.get(key), key
     assert combined["vulnerability_mode"] == ("online" if osv_ready else None)
     assert combined["include_package_licenses"] is (osv_ready and "licenses" in sections)
+
+
+def _upstream(root, name):
+    folder = root / name
+    folder.mkdir(parents=True)
+    (folder / ".vendored-from").write_text("upstream\n")
+    (folder / "a.py").write_text("a = 1\n")
+
+
+def test_likely_upstream_folders_are_asked_about_and_remembered(session):
+    root, calls = session
+    for name in ("libs/one", "libs/two", "other"):
+        _upstream(root, name) if name != "other" else (root / name).mkdir()
+    (root / "other/b.py").write_text("b = 2\n")
+    status, prompts, output, _ = _run(
+        [f'"{root}"', *CONTACT, "9", "other, -2, 1", "n"],
+    )
+    assert status == 0
+    assert sum(prompt.startswith("Vendored folders") for prompt in prompts) == 2
+    assert any("libs/one" in line and "confidence" in line for line in output)
+    assert any("No scanned folder matches 9" in line for line in output)
+    assert calls[0]["vendored"] == ("other/**", "libs/one")
+    assert calls[0]["excludes"] == ("libs/two",)
+    assert "Evidence found: vendoring metadata" in calls[0]["folder_notes"]["libs/two"]
+    assert load_project_preferences(root) == ProjectPreferences(
+        "overall", "aggregate", ("other/**", "libs/one"), ("libs/two",)
+    )
+    # Enter keeps the saved choice; "none" clears it.
+    assert _run(["", "y", "", ""])[0] == 0
+    assert calls[1]["vendored"] == ("other/**", "libs/one")
+    assert _run(["", "y", "none", ""])[0] == 0
+    assert calls[2]["vendored"] == calls[2]["excludes"] == ()
+    assert load_project_preferences(root) == ProjectPreferences("overall", "aggregate")
+
+
+def test_no_folder_is_applied_when_the_answer_is_left_blank(session):
+    root, calls = session
+    _upstream(root, "libs/one")
+    assert _run([f'"{root}"', *CONTACT, "", "n"])[0] == 0
+    assert calls[0]["vendored"] == calls[0]["excludes"] == ()

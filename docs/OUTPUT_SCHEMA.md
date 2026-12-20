@@ -161,6 +161,12 @@ The complete evidence browser filters inventory by category and lists largest
 files first. Older imported JSON remains readable with explicit missing
 classification labels rather than being reclassified as genuine unknowns.
 
+## Suggested and declared vendored folders
+
+`vendored_candidates` is a list of folders that look like upstream copies, largest first. Each row has `path`, `pattern` (a glob for exactly that folder), `files`, `loc`, `share_of_lines` (a fraction of all inventoried non-blank lines, or null), `confidence` (`high`, `medium`, `low`), `decision` (`undecided` or `declared_vendored`) and `signals` (`id`, `label`, `strong`, `detail`, `path`). It is a suggestion: file categories and origins do not depend on it. The `vendored_candidates` analyzer status says whether the check was complete or skipped, so an empty list alone is not a "none found" result.
+
+`scope.folder_decisions` lists each declared `--vendored` and `--exclude` pattern with `decision` (`vendored` or `excluded`) and `reason`: where the choice came from and, for vendored folders, the supporting evidence. Excluded folders are not read, so only guided setup can state evidence for them. Both fields are additive within `schema_version: "1.0"`.
+
 ## Nested project artifacts
 
 An `overall` report contains the standard four artifacts, plus `remediation.html` when critical advisory matches exist. `subprojects` writes a top-level `report.html` collection index, `collection.json` and reconciled `files.csv`, plus child report bundles at `subprojects/<project-id>/`. A shared/root scope uses `subprojects/root/` when it has files. A subproject-only index is not an overall scan result and does not imply a top-level `results.json` or Markdown report. `both` retains the standard overall bundle and adds `collection.json` plus children.

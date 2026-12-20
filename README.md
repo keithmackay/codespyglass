@@ -492,6 +492,8 @@ codespyglass scan PATH --output OUTPUT_DIR
 codespyglass scan PATH --minimal --output OUTPUT_DIR
 # Unattended nested scan: choose system layout and activity presentation
 codespyglass scan PATH --report-layout overall --activity-view aggregate --save-project-preferences --output OUTPUT_DIR
+# List folders that look like upstream copies, with the evidence (local only; changes nothing)
+codespyglass suggest-vendored PATH
 # Folders that are vendored copies of upstream projects: not the team's code, still checked for advisories
 codespyglass scan PATH --vendored upstream-sdk --vendored 'libs/**/flags-service' --output OUTPUT_DIR
 codespyglass integrate github OWNER/REPOSITORY --output hosted/github.json

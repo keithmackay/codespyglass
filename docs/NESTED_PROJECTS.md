@@ -42,7 +42,7 @@ Explicit flags override saved values for that run. Add `--save-project-preferenc
 
 ## Preference storage
 
-Preferences are local CodeSpyglass configuration, outside the scanned checkout. A SHA-256 filename keys the file to the canonical scan root; the stored JSON contains only `schema_version`, `report_layout` and `activity_view`, without the absolute scan path, project name or encryption seed.
+Preferences are local CodeSpyglass configuration, outside the scanned checkout. A SHA-256 filename keys the file to the canonical scan root; the stored JSON contains only `schema_version`, `report_layout`, `activity_view` and, when chosen, the relative `vendored` and `excludes` folder patterns, without the absolute scan path, project name or encryption seed.
 
 | Platform | Default folder |
 |---|---|

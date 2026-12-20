@@ -89,6 +89,16 @@ def _text_pairs(value: object) -> bool:
     )
 
 
+def _texts(value: object) -> bool:
+    return isinstance(value, tuple) and all(isinstance(item, str) for item in value)
+
+
+def _text_map(value: object) -> bool:
+    return isinstance(value, dict) and all(
+        isinstance(item, str) for pair in value.items() for item in pair
+    )
+
+
 def _records(value: object) -> bool:
     return isinstance(value, tuple) and all(isinstance(row, dict) for row in value)
 
@@ -98,6 +108,8 @@ def _records(value: object) -> bool:
 # (layout, activity view, sections, tools, online lookups, SQL dialect, contact,
 # scope) come only from the frozen plan and are rejected here.
 _OPTION_CHECKS: dict[str, Callable[[object], bool]] = {
+    "vendored": _texts,
+    "folder_notes": _optional(_text_map),
     "identity_seed": _optional(_text),
     "osv_scanner": _optional(_text),
     "git_since": _optional(_text),

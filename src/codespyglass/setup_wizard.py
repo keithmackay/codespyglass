@@ -10,6 +10,7 @@ import shutil
 import webbrowser
 from collections import Counter
 from collections.abc import Callable, Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, cast
 
@@ -32,6 +33,7 @@ from codespyglass.env_file import credential, load_saved_credentials
 from codespyglass.file_classification import classify_file
 from codespyglass.insights.enrich import InsightOptions
 from codespyglass.languages.registry import manifest
+from codespyglass.path_globs import matches_glob_subtree
 from codespyglass.project_preferences import (
     ProjectPreferences,
     ProjectPreferencesError,
@@ -58,6 +60,11 @@ from codespyglass.setup_preferences import (
     setup_preferences_path,
 )
 from codespyglass.subprojects import SubprojectDiscovery, discover_subprojects
+from codespyglass.vendored_candidates import (
+    signal_summary,
+    suggest_for_folder,
+    suggested_pattern,
+)
 
 Input = Callable[[str], str]
 Output = Callable[[str], None]
@@ -247,6 +254,93 @@ def _reporting(
     return ProjectPreferences(cast(ReportLayout, answer), activity)
 
 
+def _folder_patterns(
+    answer: str, rows: Sequence[dict[str, Any]], files: Sequence[DiscoveredFile]
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Vendored and excluded patterns from one answer; raise ValueError naming a bad entry."""
+    chosen: dict[bool, list[str]] = {False: [], True: []}
+    for part in (text.strip() for text in answer.split(",")):
+        if not part:
+            continue
+        excluded = part.startswith("-")
+        name = part.removeprefix("-").strip()
+        if name.isdecimal() and 1 <= int(name) <= len(rows):
+            pattern = str(rows[int(name) - 1]["pattern"])
+        else:
+            folder = name.replace("\\", "/").removeprefix("./").strip("/")
+            if folder and any(item.relative_path.startswith(folder + "/") for item in files):
+                pattern = suggested_pattern(folder)
+            elif folder and any(
+                matches_glob_subtree(item.relative_path, (folder,)) for item in files
+            ):
+                pattern = folder
+            else:
+                raise ValueError(name or part)
+        chosen[excluded].append(pattern)
+    if both := set(chosen[False]) & set(chosen[True]):
+        raise ValueError(min(both))
+    return tuple(dict.fromkeys(chosen[False])), tuple(dict.fromkeys(chosen[True]))
+
+
+def _choose_upstream_folders(
+    root: Path,
+    files: Sequence[DiscoveredFile],
+    discovery: SubprojectDiscovery,
+    ask: Input,
+    tell: Output,
+) -> tuple[tuple[str, ...], tuple[str, ...], dict[str, str]]:
+    """Show likely upstream copies and ask once; nothing is applied without an answer."""
+    try:
+        saved = load_project_preferences(root)
+    except ProjectPreferencesError:
+        saved = None  # _reporting says so
+    vendored, excludes = (saved.vendored, saved.excludes) if saved else ((), ())
+    rows = suggest_for_folder(root, files, discovery).rows[:_SHOWN_FOLDERS]
+    if not rows and not vendored and not excludes:
+        return (), (), {}
+    if rows:
+        tell("These folders look like copies of upstream projects (local evidence only):")
+        for index, row in enumerate(rows, 1):
+            share = row["share_of_lines"]
+            tell(
+                f"  {index}. {json.dumps(row['path'], ensure_ascii=False)}: {row['loc']:,} lines"
+                + (f" ({share:.1%})" if share is not None else "")
+                + f", {row['confidence']} confidence: {signal_summary(row)}"
+            )
+    tell(
+        "Vendored folders stay out of the team's results but are still checked for advisories. "
+        "Put - before a folder to leave it out entirely."
+    )
+    shown = ", ".join([*vendored, *(f"-{pattern}" for pattern in excludes)])
+    while True:
+        answer = _answer(
+            ask,
+            "Vendored folders, as numbers or paths separated by commas, or none "
+            f"[{shown or 'none'}]: ",
+        )
+        if not answer:
+            note = "Chosen in guided setup (saved choice kept)."
+            break
+        note = "Chosen in guided setup."
+        if answer.casefold() in {"none", "no", "n", "skip"}:
+            vendored, excludes = (), ()
+            break
+        try:
+            vendored, excludes = _folder_patterns(answer, rows, files)
+            break
+        except ValueError as exc:
+            tell(f"No scanned folder matches {exc}, or it was given twice. Try again.")
+    notes = {}
+    for pattern in (*vendored, *excludes):
+        found = [
+            signal_summary(row) for row in rows if matches_glob_subtree(row["path"], (pattern,))
+        ]
+        # Excluded folders are not read by the scan, so their evidence is kept here.
+        evidence = f" Evidence found: {'; '.join(found[:3])}." if found else ""
+        notes[pattern] = note + (evidence if pattern in excludes else "")
+    return vendored, excludes, notes
+
+
 def _choose_tools(
     recommendations: Sequence[dict[str, Any]],
     saved: SetupPreferences,
@@ -384,6 +478,7 @@ def _check_anthropic(key: str) -> CredentialCheck:
     return check_anthropic_api_key(key)
 
 
+_SHOWN_FOLDERS = 15
 _AI_PROVIDERS = {
     "claude-cli": "claude-cli",
     "cli": "claude-cli",
@@ -708,7 +803,15 @@ def run_setup_wizard(
                 + (", …" if len(discovery.projects) > 8 else "")
                 + "."
             )
-        reporting = _reporting(root, discovery, ask, tell)
+        vendored, excludes, folder_notes = _choose_upstream_folders(
+            root, files, discovery, ask, tell
+        )
+        if excludes:
+            files = discover_files(root, excludes=excludes)
+            discovery = discover_subprojects(root, excludes=excludes)
+        reporting = replace(
+            _reporting(root, discovery, ask, tell), vendored=vendored, excludes=excludes
+        )
         prepare_website_tools = False
         if websites:
             prepare_website_tools = _yes_no(
@@ -894,6 +997,8 @@ def run_setup_wizard(
             "analysis_profile": "custom",
             "external_tool_preparations": tuple(prepared),
             "insight_options": insight_options,
+            "vendored": vendored,
+            "folder_notes": folder_notes,
         }
         online_lookups = bool(osv) and bool(metadata_sections)
         if websites:
@@ -914,6 +1019,7 @@ def run_setup_wizard(
                 ),
                 contact=contact,
                 allow_downloads=prepare_website_tools,
+                excludes=excludes,
                 sql_dialect=dialect,
             )
             try:
@@ -941,6 +1047,7 @@ def run_setup_wizard(
                 vulnerability_mode="online" if online_lookups else None,
                 include_package_licenses=online_lookups and "licenses" in sections,
                 sql_dialect=dialect,
+                excludes=excludes,
                 external_tools=tuple(selected),
                 run_contact=contact,
                 **repository_options,

@@ -1103,6 +1103,8 @@ def _every_option(tmp_path):
         "identity_mapping": {},
         "identity_mapping_path": tmp_path / "IDENTITY_PATH_SENTINEL",
         "analysis_profile": "custom",
+        "vendored": ("VENDORED_PATH_SENTINEL",),
+        "folder_notes": {"VENDORED_PATH_SENTINEL": "Chosen in guided setup."},
         "sql_dialect_overrides": (("SQL_PATH_SENTINEL", "postgres"),),
         "c_header_language": "c",
         "subproject_discovery": SubprojectDiscovery(

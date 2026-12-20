@@ -464,23 +464,46 @@ def write_scan_collection(
                 boundary = root / other.path
                 if boundary != plan.root and boundary.is_relative_to(plan.root):
                     extra_paths.append(boundary)
-            child_excludes = [
-                mapped for pattern in excludes for mapped in _mapped_globs(pattern, plan)
-            ]
+            parent_notes = scan_kwargs.get("folder_notes") or {}
+            folder_notes: dict[str, str] = {}
+
+            def mapped_patterns(
+                patterns: Sequence[str],
+                flag: str,
+                mapping: Callable[[str, _Plan], tuple[str, ...]],
+                plan: _Plan = plan,
+                notes: dict[str, str] = folder_notes,
+                parent_notes: dict[str, str] = parent_notes,
+            ) -> list[str]:
+                """Re-rooted globs, each keeping the reason its parent pattern had."""
+                result = []
+                for pattern in patterns:
+                    reason = parent_notes.get(pattern, f"Named with {flag} for the whole scan.")
+                    for mapped in mapping(pattern, plan):
+                        notes.setdefault(mapped, reason)
+                        result.append(mapped)
+                return result
+
+            child_excludes = mapped_patterns(excludes, "--exclude", _mapped_globs)
             for excluded in extra_paths:
                 if excluded.is_relative_to(plan.root):
-                    child_excludes.append(
+                    boundary_glob = (
                         _literal_glob(excluded.relative_to(plan.root).as_posix()) + "/**"
                     )
+                    folder_notes.setdefault(
+                        boundary_glob, "Covered by another report of this scan, or scan output."
+                    )
+                    child_excludes.append(boundary_glob)
             kwargs.update(
                 excludes=tuple(dict.fromkeys(child_excludes)),
                 vendored=tuple(
                     dict.fromkeys(
-                        mapped
-                        for pattern in scan_kwargs.get("vendored", ())
-                        for mapped in _mapped_vendored_globs(pattern, plan)
+                        mapped_patterns(
+                            scan_kwargs.get("vendored", ()), "--vendored", _mapped_vendored_globs
+                        )
                     )
                 ),
+                folder_notes=folder_notes,
                 sql_dialect_overrides=tuple(
                     (mapped, dialect)
                     for pattern, dialect in scan_kwargs.get("sql_dialect_overrides", ())
