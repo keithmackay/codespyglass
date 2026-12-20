@@ -733,7 +733,7 @@ def run_setup_wizard(
                 "OSV-Scanner adds the selected advisory and package-license checks (download once)."
             )
             tell(
-                "Online checks share package names/versions and public advisory IDs with OSV.dev and deps.dev, not source files."
+                "Online checks share package names/versions with OSV.dev and deps.dev, and the public IDs of advisories without a severity with OSV.dev only, not source files."
             )
             online = _yes_no(
                 ask,
