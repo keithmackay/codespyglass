@@ -51,6 +51,11 @@ applications, **overall** gives one report with per-application breakdowns;
 **separate** and **both** are also available. Aggregate repository activity is
 the usual default, with repository details retained.
 
+If some folders look like copies of upstream projects, the wizard lists them with
+the evidence and asks once which are vendored. Answer with numbers or folder paths,
+put **-** before a folder to leave it out of the scan entirely, or enter **none**.
+Nothing is applied without your answer, which is remembered for the next run.
+
 You can also drop a folder onto a launcher, or use `codespyglass start PATH` after a
 manual installation. The wizard remembers your last folder and choices on this
 computer, outside the scanned checkout.
