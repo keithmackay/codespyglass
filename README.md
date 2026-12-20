@@ -451,14 +451,29 @@ for the full table of what the model adds, step by step.
 
 For direct website-only CLI runs (outside the guided combined flow), no source
 code or website login is needed. Install Node.js 22.19 or newer, then prepare
-the optional tools once:
+the optional tools once (run it again after upgrading CodeSpyglass, because the tools cache changes with the runner):
 
 ```bash
 bash codespyglass.sh web tools prepare
 bash codespyglass.sh web --interactive --open
+bash codespyglass.sh web https://example.com --device desktop --output website-report
 ```
 
-On Windows use `CodeSpyglass.cmd web` with the same arguments. Installed Python packages also provide `codespyglass-web` directly. Local Lighthouse and axe-core run by default; `--all` additionally sends the public URL to Google PageSpeed Insights. Each selected check has its own findings, coverage, versions and limits in a portable HTML/JSON report. See [Website assessment](docs/WEBSITE_ASSESSMENT.md) for unattended runs, API keys, installation prerequisites and license details.
+On Windows use `CodeSpyglass.cmd web` with the same arguments. Installed Python packages also provide `codespyglass-web` directly. Local Lighthouse and axe-core run by default. Each selected check has its own findings, coverage, versions and limits in a portable HTML/JSON report, plus a Markdown copy (`report.md`). See [Website assessment](docs/WEBSITE_ASSESSMENT.md) for unattended runs, API keys, installation prerequisites and license details.
+
+| Option | What it does |
+|---|---|
+| `--lighthouse`, `--axe` | Run only the named local check (both run by default). |
+| `--pagespeed`, `--all` | Also run Google PageSpeed Insights, which **sends the public URL to Google**. `--all` is the local checks plus PageSpeed. |
+| `--device mobile\|desktop` | Device profile for the lab run; the "good" thresholds shown with each metric follow the device. |
+| `--finding-detail` | Opt in to page-specific evidence for each local finding (see below). Off by default. |
+| `--browser PATH` | Use an alternate Chromium executable; its actual version and comparison limits are recorded. |
+| `--interactive`, `--open` | Prompt for the URL, optional hosted check and contact; open the report when done. |
+| `--contact-name`, `--contact-email`, `--contact-phone`, `--use-saved-contact` | The run contact shown in the report header, as for repository scans. |
+
+**Why each fix was flagged.** Every fix in the report, in the opening "Fix in this order" list and in the full findings, carries a **Why this was flagged for this site** block. For Lighthouse and PageSpeed it shows the measured value and any potential savings, and for the five lab metrics (first contentful paint, largest contentful paint, Speed Index, total blocking time, cumulative layout shift) the device's "good" threshold. For axe it lists the failing checks for each of the first affected elements with a short explanation of each check. This default detail uses only numbers and fixed wording: no page text, URLs or attribute values are stored.
+
+**Opt-in finding detail.** `--finding-detail` (or answering yes in the interactive flow) adds bounded, cleaned page evidence: element selectors, short HTML excerpts, resource URLs with query strings and credentials removed, axe failure summaries and the top Lighthouse detail items. It is pattern-cleaned, not guaranteed free of sensitive text, so review a detailed report before emailing or uploading it. The report and `results.json` state whether detail was included, so its absence is never read as "nothing found". The guided `codespyglass start` flow does not offer it yet, and PageSpeed results never include page evidence. See [Privacy](docs/PRIVACY.md#website-reports-and-opt-in-finding-detail).
 
 ## Advanced installation and language coverage
 
