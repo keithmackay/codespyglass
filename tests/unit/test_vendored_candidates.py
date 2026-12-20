@@ -1,6 +1,7 @@
 import json
 import subprocess
 import time
+from html import escape
 
 import pytest
 
@@ -13,6 +14,11 @@ from codespyglass.project_preferences import (
     ProjectPreferencesError,
     load_project_preferences,
     save_project_preferences,
+)
+from codespyglass.renderers.markdown import escape_markdown
+from codespyglass.renderers.vendored_candidates import (
+    render_vendored_candidates_html,
+    render_vendored_candidates_markdown,
 )
 from codespyglass.scan import write_scan
 from codespyglass.subprojects import discover_subprojects
@@ -293,12 +299,14 @@ def test_reports_list_suggestions_and_decisions_without_reclassifying(project, t
         assert "Chosen in guided setup" in text
 
 
-def test_hostile_folder_name_is_escaped(project, tmp_path):
-    _write(project, {"libs/<b>x|y/go.mod": "module github.com/up/x\n"})
-    _scan(project, tmp_path / "out")
-    html = (tmp_path / "out/report.html").read_text(encoding="utf-8")
-    section = html.split('id="vendored-candidates"')[1].split("</section>")[0]
-    assert "<b>x" not in section and "&lt;b&gt;x" in section
+def test_hostile_folder_name_is_escaped(project):
+    # Rendered directly: Windows cannot create a folder with this name.
+    _write(project, {"libs/x/go.mod": "module github.com/up/x\n"})
+    row = {**_rows(project)["libs/x"], "path": "libs/<b>x|y"}
+    html = render_vendored_candidates_html([row], (), escape=escape)
+    assert "<b>x" not in html and "&lt;b&gt;x" in html
+    markdown = render_vendored_candidates_markdown([row], (), cell=escape_markdown)
+    assert "x|y" not in "\n".join(markdown).replace("\\|", "")
 
 
 def test_declaration_without_evidence_says_so():
@@ -389,7 +397,7 @@ def test_unusable_patterns_are_not_saved(project, patterns):
     assert load_project_preferences(project) is None
 
 
-def test_hostile_evidence_files_do_not_stall_the_check(project):
+def test_hostile_evidence_files_do_not_stall_the_check(project, tmp_path):
     size = 200_000
     _write(
         project,
@@ -398,7 +406,11 @@ def test_hostile_evidence_files_do_not_stall_the_check(project):
             "b/go.mod": "\n" * size + "module github.com/up/b\n",
         },
     )
-    _commit(project, "x\n\ngit-subtree-dir: a" + " " * 100_000 + "b\n")
+    # From a file: the message is longer than a Windows command line allows.
+    message = tmp_path / "message.txt"
+    message.write_text("x\n\ngit-subtree-dir: a" + " " * 100_000 + "b\n", encoding="utf-8")
+    _git(project, "add", "-A")
+    _git(project, "commit", "-q", "-F", str(message))
     started = time.monotonic()
     assert "b" in _rows(project)
     assert time.monotonic() - started < 10
