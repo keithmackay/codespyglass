@@ -1146,7 +1146,10 @@ def _resolve_project_reporting(
             )
             prompted = True
     preferences = ProjectPreferences(
-        selected_layout or "overall", selected_activity or "separate", vendored, excludes
+        selected_layout or "overall",
+        selected_activity or "separate",
+        tuple(pattern for pattern in vendored if pattern.strip()),
+        tuple(pattern for pattern in excludes if pattern.strip()),
     )
     if prompted or save_preferences:
         # Answering a layout question must not change the remembered folders.

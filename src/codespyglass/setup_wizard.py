@@ -295,7 +295,10 @@ def _choose_upstream_folders(
     except ProjectPreferencesError:
         saved = None  # _reporting says so
     vendored, excludes = (saved.vendored, saved.excludes) if saved else ((), ())
-    rows = suggest_for_folder(root, files, discovery).rows[:_SHOWN_FOLDERS]
+    suggestions = suggest_for_folder(root, files, discovery)
+    rows = suggestions.rows[:_SHOWN_FOLDERS]
+    for note in suggestions.notes:
+        tell(note)
     if not rows and not vendored and not excludes:
         return (), (), {}
     if rows:
@@ -306,6 +309,11 @@ def _choose_upstream_folders(
                 f"  {index}. {json.dumps(row['path'], ensure_ascii=False)}: {row['loc']:,} lines"
                 + (f" ({share:.1%})" if share is not None else "")
                 + f", {row['confidence']} confidence: {signal_summary(row)}"
+            )
+        if len(suggestions.rows) > len(rows):
+            tell(
+                f"  … and {len(suggestions.rows) - len(rows)} smaller; "
+                "codespyglass suggest-vendored PATH lists them."
             )
     tell(
         "Vendored folders stay out of the team's results but are still checked for advisories. "

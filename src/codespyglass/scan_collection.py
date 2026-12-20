@@ -490,9 +490,7 @@ def write_scan_collection(
                     boundary_glob = (
                         _literal_glob(excluded.relative_to(plan.root).as_posix()) + "/**"
                     )
-                    folder_notes.setdefault(
-                        boundary_glob, "Covered by another report of this scan, or scan output."
-                    )
+                    folder_notes.setdefault(boundary_glob, "")  # not a person's choice
                     child_excludes.append(boundary_glob)
             kwargs.update(
                 excludes=tuple(dict.fromkeys(child_excludes)),

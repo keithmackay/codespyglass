@@ -48,7 +48,7 @@ Paths and line numbers still tell a reader where to look, so treat a report with
 
 ## Suggested vendored folders
 
-The check for copied upstream projects is local. It reads licence files, package manifests, vendoring metadata files, commit messages with `git-subtree` trailers, per-commit line counts and the `origin` remote address. Reports keep relative paths, fixed descriptions, declared project addresses reduced to `host/owner/name`, npm scopes and shortened upstream commit ids. Copyright holder names, licence text, the repository's own remote and any credential or query in an address are not stored.
+The check for copied upstream projects is local. It reads licence files, package manifests, vendoring metadata files, commit messages with `git-subtree` trailers, per-commit line counts and the `origin` remote address. Reports keep relative paths, fixed descriptions, declared project addresses (`host/owner/name` on shared hosts such as GitHub, only the host elsewhere, because a path can hold a token), npm scopes and shortened upstream commit ids. Copyright holder names, licence text, the repository's own remote and any credential or query in an address are not stored.
 
 ## Nested scopes, activity and saved choices
 

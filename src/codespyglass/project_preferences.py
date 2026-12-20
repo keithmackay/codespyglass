@@ -156,7 +156,10 @@ def save_project_preferences(root: Path, preferences: ProjectPreferences) -> Pat
     if path.exists() and not stat.S_ISREG(path.stat().st_mode):
         raise ProjectPreferencesError("saved project preferences must be a regular file")
     if not _valid_patterns(preferences.vendored) or not _valid_patterns(preferences.excludes):
-        raise ProjectPreferencesError("these folder patterns cannot be saved")
+        raise ProjectPreferencesError(
+            "folder patterns cannot be saved: use at most "
+            f"{MAX_FOLDER_PATTERNS} printable patterns of up to {MAX_PATTERN_LENGTH} characters"
+        )
     # Folder choices are written only when there are any, so other files keep their old form.
     document = {
         "schema_version": "1.0",

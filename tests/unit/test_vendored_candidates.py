@@ -1,5 +1,6 @@
 import json
 import subprocess
+import time
 
 import pytest
 
@@ -330,8 +331,8 @@ def test_child_reports_keep_the_reason_for_each_folder(project, tmp_path):
         for row in json.loads(path.read_text(encoding="utf-8"))["scope"]["folder_decisions"]
     ]
     assert "Because it is retired." in reasons
-    assert any("Covered by another report" in reason for reason in reasons)
-    assert not any("for this scan" in reason for reason in reasons)
+    # Boundaries between child reports are not anyone's decision.
+    assert set(reasons) == {"Because it is retired."}
 
 
 def test_command_prints_candidates_and_writes_nothing(project, capsys):
@@ -386,3 +387,47 @@ def test_unusable_patterns_are_not_saved(project, patterns):
             project, ProjectPreferences("overall", "separate", vendored=patterns)
         )
     assert load_project_preferences(project) is None
+
+
+def test_hostile_evidence_files_do_not_stall_the_check(project):
+    size = 200_000
+    _write(
+        project,
+        {
+            "a/LICENSE": "Copyright 2020 " + "a" * size + "\nCopyright 2020 " + "<" * size,
+            "b/go.mod": "\n" * size + "module github.com/up/b\n",
+        },
+    )
+    _commit(project, "x\n\ngit-subtree-dir: a" + " " * 100_000 + "b\n")
+    started = time.monotonic()
+    assert "b" in _rows(project)
+    assert time.monotonic() - started < 10
+
+
+def test_path_token_on_an_unknown_host_is_not_reported(project):
+    _write(project, {"up/UPSTREAM": "https://dl.example.io/SECRETtoken/acme/x.tgz"})
+    text = json.dumps(_rows(project)["up"]).casefold()
+    assert "dl.example.io" in text and "secrettoken" not in text
+
+
+def test_ssh_host_alias_is_the_same_host(project):
+    _git(project, "remote", "set-url", "origin", "git@github.com-work:acme/mono.git")
+    _write(project, {"pkg/go.mod": "module github.com/acme/mono/pkg\n"})
+    assert _rows(project) == {}
+
+
+def test_unmeasured_folders_and_shallow_history_are_stated(project, tmp_path, monkeypatch):
+    for name in ("a", "b"):
+        _write(project, {f"{name}/go.mod": f"module github.com/up/{name}\n", f"{name}/x.py": CODE})
+    _commit(project, "import")
+    clone = tmp_path / "shallow"
+    _git(tmp_path, "clone", "-q", "--depth", "1", project.as_uri(), str(clone))
+    assert any("shallow" in note for note in _suggest(clone).notes)
+    assert _suggest(project).notes == []
+    monkeypatch.setattr(module, "MAX_REPOSITORIES", 0)
+    assert any("not measured for 2 smaller" in note for note in _suggest(project).notes)
+
+
+def test_empty_exclude_does_not_block_saving(project, tmp_path):
+    _cli_scope(project, tmp_path / "o", "--exclude", "", "--save-project-preferences")
+    assert load_project_preferences(project) == ProjectPreferences("overall", "separate")

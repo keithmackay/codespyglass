@@ -37,6 +37,8 @@ HISTORY_COMMIT_LIMIT = 5_000
 IMPORT_COMMITS = 3
 IMPORT_SHARE = 0.9
 MIN_IMPORT_LINES = 200
+# Longer lines are never licence or module lines, and would make matching them slow.
+MAX_LINE_LENGTH = 1_000
 
 SIGNAL_LABELS = {
     "nested_licence": "Its own licence",
@@ -131,6 +133,8 @@ def normalize_identity(value: object) -> Identity | None:
     host, _, rest = text.partition("/")
     host = host.rpartition("@")[2].split(":")[0].lower().removeprefix("www.")
     parts = [part for part in rest.lower().rstrip("/.,;").removesuffix(".git").split("/") if part]
+    # An SSH host alias such as github.com-work is still that host.
+    host = next((known for known in _SHARED_HOSTS if host.startswith(known + "-")), host)
     if host == "ssh.dev.azure.com":
         host, parts = "dev.azure.com", parts[1:]
     elif host.endswith(".visualstudio.com"):
@@ -149,6 +153,11 @@ def _owner(identity: Identity) -> Identity:
     return identity[:2] if identity[0] in _SHARED_HOSTS else identity[:1]
 
 
+def _shown(identity: Identity) -> str:
+    """The address for a report. Only known hosts keep a path: elsewhere it can hold a token."""
+    return "/".join(identity if identity[0] in _SHARED_HOSTS else identity[:1])
+
+
 def _foreign(identity: Identity, team: _Team) -> bool:
     return bool(team.identities) and _owner(identity) not in {
         _owner(known) for known in team.identities
@@ -159,7 +168,7 @@ def copyright_holders(text: str) -> set[str]:
     """Normalized copyright holders, leaving out licence-template and licence-author lines."""
     found = set()
     for line in text.splitlines():
-        match = _COPYRIGHT.match(line)
+        match = _COPYRIGHT.match(line) if len(line) <= MAX_LINE_LENGTH else None
         if match is None or re.search(r"\[(?:yyyy|year|name)|<year>|\{yyyy\}", line, re.IGNORECASE):
             continue
         # A holder line has a year or an explicit mark; licence prose has neither.
@@ -190,8 +199,11 @@ def _manifest_identities(name: str, text: str) -> tuple[list[Identity], str | No
     values: list[object] = []
     scope: str | None = None
     if name == "go.mod":
-        match = re.search(r"^\s*module\s+\"?([^\s\"]+)", text, re.MULTILINE)
-        values = [match[1]] if match else []
+        for line in text.splitlines():
+            words = line[:MAX_LINE_LENGTH].split()
+            if len(words) >= 2 and words[0] == "module":
+                values = [words[1].strip('"')]
+                break
     else:
         try:
             data = json.loads(text) if name == "package.json" else tomllib.loads(text)
@@ -375,7 +387,7 @@ class _Evidence:
             _Signal(
                 "upstream_identity",
                 identity[0] in _SHARED_HOSTS,
-                f"{source} {'/'.join(identity)}, which is not this repository's owner.",
+                f"{source} {_shown(identity)}, which is not this repository's owner.",
                 path,
             ),
         )
@@ -416,7 +428,7 @@ class _Evidence:
             return
         detail = "Vendoring metadata file"
         if identity:
-            detail += f" naming {'/'.join(identity)}"
+            detail += f" naming {_shown(identity)}"
         if commit:
             detail += f" at upstream commit {commit[0][:12]}"
         strong = name == ".vendored-from" or identity is not None or commit is not None
@@ -474,6 +486,11 @@ class _Evidence:
     def read_subtree_trailers(self) -> None:
         """``git subtree`` records the folder and upstream commit in commit messages."""
         repositories = self.with_history
+        if any(
+            _git_output(self.root / path, "rev-parse", "--is-shallow-repository") == "true"
+            for path in repositories[:MAX_REPOSITORIES]
+        ):
+            self.notes.append("Git history is shallow, so import evidence may be missing.")
         if len(repositories) > MAX_REPOSITORIES:
             self.notes.append(
                 f"Commit messages were read for {MAX_REPOSITORIES} of "
@@ -494,10 +511,10 @@ class _Evidence:
                 is_header=lambda _, token: token == "\x01",
             ) as stream:
                 for record in stream:
-                    values: dict[str, str] = {
-                        match[1]: match[2]
-                        for token in record.tokens
-                        if (match := re.match(r"git-subtree-(dir|split):\s*(\S.*?)\s*$", token))
+                    values = {
+                        key.removeprefix("git-subtree-"): value.strip()
+                        for key, _, value in (token.partition(":") for token in record.tokens)
+                        if key in {"git-subtree-dir", "git-subtree-split"}
                     }
                     folder = _join(repository, values.get("dir", "").strip("/"))
                     if not values.get("dir") or folder not in self.folders:
@@ -523,6 +540,15 @@ class _Evidence:
             owner = self.owner(folder)
             if owner in self.with_history and lines.get(folder, 0) >= MIN_IMPORT_LINES:
                 by_repository[str(owner)].append(folder)
+        unmeasured = sum(
+            len(selected[MAX_CANDIDATES:]) if index < MAX_REPOSITORIES else len(selected)
+            for index, selected in enumerate(by_repository.values())
+        )
+        if unmeasured:
+            self.notes.append(
+                f"Import history was not measured for {unmeasured} smaller folder(s) over the "
+                "limit; some may be missing or rated too low."
+            )
         for repository, selected in list(by_repository.items())[:MAX_REPOSITORIES]:
             folders = set(selected[:MAX_CANDIDATES])
             prefix = "" if repository == "." else repository + "/"
@@ -569,6 +595,10 @@ class _Evidence:
                     "that signal may be missing."
                 )
                 continue
+            if stream.outcome.records >= HISTORY_COMMIT_LIMIT:
+                self.notes.append(
+                    f"Import history covers only the newest {HISTORY_COMMIT_LIMIT:,} commits."
+                )
             for folder, counts in added.items():
                 largest = sum(sorted(counts, reverse=True)[:IMPORT_COMMITS])
                 total = sum(counts)
@@ -713,7 +743,8 @@ def folder_decisions(
     """Each folder the person declared vendored or excluded, and why.
 
     ``notes`` says where a choice came from (guided setup, saved preferences); without
-    one it was named with the flag for this scan.
+    one it was named with the flag for this scan, and an empty note marks an exclude the
+    scan added itself, which is nobody's decision.
     """
     decisions = []
     for pattern in dict.fromkeys(filter(None, vendored)):
@@ -733,6 +764,8 @@ def folder_decisions(
         decisions.append(FolderDecision(pattern, "vendored", reason))
     for pattern in dict.fromkeys(filter(None, excludes)):
         reason = notes.get(pattern, "Named with --exclude for this scan.")
+        if not reason:
+            continue
         decisions.append(FolderDecision(pattern, "excluded", reason))
     return tuple(decisions)
 
