@@ -30,6 +30,8 @@ from codespyglass.path_globs import matches_glob_subtree
 from codespyglass.subprojects import SubprojectDiscovery
 
 MAX_CANDIDATES = 50
+# "\0" cannot occur in a folder pattern, so this key never collides with a real note.
+AUTOMATIC_EXCLUDE = "\0automatic:"
 MAX_EVIDENCE_BYTES = 1024 * 1024
 MAX_REPOSITORIES = 20
 GIT_BUDGET_SECONDS = 45.0
@@ -134,7 +136,9 @@ def normalize_identity(value: object) -> Identity | None:
     host = host.rpartition("@")[2].split(":")[0].lower().removeprefix("www.")
     parts = [part for part in rest.lower().rstrip("/.,;").removesuffix(".git").split("/") if part]
     # An SSH host alias such as github.com-work is still that host.
-    host = next((known for known in _SHARED_HOSTS if host.startswith(known + "-")), host)
+    for known in _SHARED_HOSTS:
+        if host.startswith(known + "-") and "." not in host.removeprefix(known):
+            host = known
     if host == "ssh.dev.azure.com":
         host, parts = "dev.azure.com", parts[1:]
     elif host.endswith(".visualstudio.com"):
@@ -743,8 +747,8 @@ def folder_decisions(
     """Each folder the person declared vendored or excluded, and why.
 
     ``notes`` says where a choice came from (guided setup, saved preferences); without
-    one it was named with the flag for this scan, and an empty note marks an exclude the
-    scan added itself, which is nobody's decision.
+    one it was named with the flag for this scan. A key with the ``AUTOMATIC_EXCLUDE``
+    prefix marks an exclude the scan added itself, which is nobody's decision.
     """
     decisions = []
     for pattern in dict.fromkeys(filter(None, vendored)):
@@ -764,7 +768,7 @@ def folder_decisions(
         decisions.append(FolderDecision(pattern, "vendored", reason))
     for pattern in dict.fromkeys(filter(None, excludes)):
         reason = notes.get(pattern, "Named with --exclude for this scan.")
-        if not reason:
+        if AUTOMATIC_EXCLUDE + pattern in notes:
             continue
         decisions.append(FolderDecision(pattern, "excluded", reason))
     return tuple(decisions)

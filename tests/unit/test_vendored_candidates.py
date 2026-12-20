@@ -431,3 +431,30 @@ def test_unmeasured_folders_and_shallow_history_are_stated(project, tmp_path, mo
 def test_empty_exclude_does_not_block_saving(project, tmp_path):
     _cli_scope(project, tmp_path / "o", "--exclude", "", "--save-project-preferences")
     assert load_project_preferences(project) == ProjectPreferences("overall", "separate")
+
+
+def test_a_mirror_host_is_not_mistaken_for_an_alias():
+    assert normalize_identity("https://github.com-mirror.corp.example/token/x")[0] == (
+        "github.com-mirror.corp.example"
+    )
+
+
+def test_vendored_child_project_keeps_its_reason_in_the_root_report(project, tmp_path):
+    _write(project, {"svc/package.json": "{}", "svc/a.py": CODE})
+    out = tmp_path / "out"
+    write_scan(
+        project,
+        out,
+        vulnerability_mode=None,
+        include_package_licenses=False,
+        report_layout="subprojects",
+        vendored=("svc/**",),
+    )
+    rows = [
+        row
+        for path in out.rglob("results.json")
+        for row in json.loads(path.read_text(encoding="utf-8"))["scope"]["folder_decisions"]
+    ]
+    assert rows
+    assert all(row["decision"] == "vendored" for row in rows)
+    assert all(row["reason"].startswith("Named with --vendored") for row in rows)

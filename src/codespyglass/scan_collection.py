@@ -25,6 +25,7 @@ from codespyglass.subprojects import (
     build_project_composition,
     project_for_path,
 )
+from codespyglass.vendored_candidates import AUTOMATIC_EXCLUDE
 
 MAX_COLLECTION_PROJECTS = 100
 COLLECTION_ARTIFACT_TYPE = "codespyglass.collection"
@@ -490,7 +491,7 @@ def write_scan_collection(
                     boundary_glob = (
                         _literal_glob(excluded.relative_to(plan.root).as_posix()) + "/**"
                     )
-                    folder_notes.setdefault(boundary_glob, "")  # not a person's choice
+                    folder_notes[AUTOMATIC_EXCLUDE + boundary_glob] = ""
                     child_excludes.append(boundary_glob)
             kwargs.update(
                 excludes=tuple(dict.fromkeys(child_excludes)),
