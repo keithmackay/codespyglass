@@ -128,6 +128,22 @@ def _usage(row: Mapping[str, Any]) -> str:
     return "".join(out)
 
 
+def _credential_card(summary: Mapping[str, Any]) -> str:
+    """Live-looking count first, then the split the built-in scan and gitleaks produced."""
+    notes = [f"{_e(summary.get('credential_test_or_placeholder', 0))} test, example or placeholder"]
+    if summary.get("credential_not_rated"):
+        notes.append(f"{_e(summary['credential_not_rated'])} gitleaks-only, not rated")
+    if summary.get("credential_not_listed"):
+        notes.append(f"{_e(summary['credential_not_listed'])} more not listed")
+    return (
+        '<div class="card"><strong>'
+        + _e(summary.get("credential_live_looking", 0))
+        + "</strong>live-looking credential candidates ("
+        + "; ".join(notes)
+        + ")</div>"
+    )
+
+
 def render_remediation_report(
     plan: Mapping[str, Any], reachability_tools: Sequence[RelevantTool] = ()
 ) -> str:
@@ -148,10 +164,10 @@ def render_remediation_report(
         f"<p>{_e(str(plan.get('reviewed_at') or plan.get('created_at'))[:10])}</p>",
         '<nav aria-label="Report pages"><a href="report.html">Assessment</a><a href="results.json" download>Download complete data</a></nav></header>',
         '<main id="main"><h2>What to do first</h2>',
-        "<p>This page reviews critical advisory matches and possible exposed credentials. Other findings remain in the assessment.</p>",
+        "<p>This page reviews critical advisory matches and possible exposed credentials from the built-in secret scan and any gitleaks run. Other findings remain in the assessment.</p>",
         '<div class="cards">',
         f'<div class="card"><strong>{_e(summary["critical_advisory_matches"])}</strong>critical advisory matches</div>',
-        f'<div class="card"><strong>{_e(summary["credential_candidates"])}</strong>credential-pattern matches</div>',
+        _credential_card(summary),
         f'<div class="card"><strong>{"Evidence reviewed" if reviewed else "Review needed"}</strong>repository and advisory context</div></div>',
     ]
     if plan.get("review_summary"):

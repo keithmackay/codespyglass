@@ -52,7 +52,14 @@ def test_default_plan_is_conservative_deduplicates_locations_and_preserves_count
     plan = build_remediation_plan(payload)
     assert plan is not None
     assert plan["review_status"] == "needs_review"
-    assert plan["summary"] == {"critical_advisory_matches": 1, "credential_candidates": 2}
+    assert plan["summary"] == {
+        "critical_advisory_matches": 1,
+        "credential_candidates": 1,
+        "credential_live_looking": 0,
+        "credential_test_or_placeholder": 0,
+        "credential_not_rated": 1,
+        "credential_not_listed": 0,
+    }
     assert len(plan["findings"]) == 2
     assert sum(row["match_count"] for row in plan["findings"]) == 3
     assert all(row["projects"][0]["name"] == "Web" for row in plan["findings"])
@@ -61,6 +68,96 @@ def test_default_plan_is_conservative_deduplicates_locations_and_preserves_count
     assert build_remediation_plan(payload) == plan
     payload["vulnerabilities"][0]["severity"] = "HIGH"
     assert build_remediation_plan(payload) is None
+
+
+def test_builtin_secret_candidates_are_counted_without_gitleaks():
+    payload = _payload()
+    payload["external_tool_runs"] = []
+    payload["secrets_crypto_review"] = {
+        "contract_version": "1.0",
+        "secrets": {
+            "findings_truncated": 0,
+            "findings": [
+                {
+                    "rule_id": "generic-token",
+                    "title": "Generic token",
+                    "path": "apps/web/src/config.py",
+                    "line": 3,
+                    "source": "working_tree",
+                    "commit": None,
+                    "severity": "high",
+                    "fingerprint": "FINGERPRINT_DO_NOT_COPY",
+                    "live_looking": True,
+                    "test_or_example": False,
+                    "likely_placeholder": False,
+                },
+                {
+                    "rule_id": "generic-token",
+                    "title": "Generic token",
+                    "path": "apps/web/src/history.py",
+                    "line": 9,
+                    "source": "history",
+                    "commit": "abc1234",
+                    "severity": "high",
+                    "fingerprint": "FINGERPRINT_DO_NOT_COPY",
+                    "live_looking": True,
+                    "test_or_example": False,
+                    "likely_placeholder": False,
+                },
+                {
+                    "rule_id": "generic-token",
+                    "title": "Generic token",
+                    "path": "apps/web/tests/test_config.py",
+                    "line": 2,
+                    "source": "working_tree",
+                    "commit": None,
+                    "severity": "low",
+                    "fingerprint": "FINGERPRINT_DO_NOT_COPY",
+                    "live_looking": False,
+                    "test_or_example": True,
+                    "likely_placeholder": True,
+                },
+            ],
+        },
+    }
+    plan = build_remediation_plan(payload)
+    assert plan is not None
+    summary = plan["summary"]
+    assert summary["credential_candidates"] == 3
+    assert summary["credential_live_looking"] == 2
+    assert summary["credential_test_or_placeholder"] == 1
+    assert summary["credential_not_rated"] == 0
+    assert "FINGERPRINT_DO_NOT_COPY" not in json.dumps(plan)
+    rendered = render_remediation_report(plan)
+    assert (
+        "<strong>2</strong>live-looking credential candidates (1 test, example or placeholder)"
+        in rendered
+    )
+
+    # A gitleaks row at a location the built-in scan already found merges into that candidate.
+    payload["external_tool_runs"] = [
+        {
+            "tool_id": "gitleaks",
+            "findings": [
+                {
+                    "path": "apps/web/src/config.py",
+                    "line": 3,
+                    "rule_id": "generic-token",
+                    "Secret": "GITLEAKS_SECRET_DO_NOT_COPY",
+                }
+            ],
+        }
+    ]
+    merged = build_remediation_plan(payload)
+    assert merged is not None
+    assert merged["summary"]["credential_candidates"] == 3
+    (row,) = [
+        item
+        for item in merged["findings"]
+        if item["kind"] == "credential" and item["evidence"]["path"] == "apps/web/src/config.py"
+    ]
+    assert row["match_count"] == 2
+    assert "GITLEAKS_SECRET_DO_NOT_COPY" not in json.dumps(merged)
 
 
 def test_explicit_review_is_bound_to_scan_and_cannot_rewrite_original_evidence():

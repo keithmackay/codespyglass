@@ -2,8 +2,10 @@
 
 When a scan contains at least one critical advisory match, CodeSpyglass automatically
 writes **remediation.html** beside the assessment and links it from HTML and
-Markdown. The page groups work by app/project and includes the credential-pattern
-matches from the same scan. Original advisory severity and evidence stay intact.
+Markdown. The page groups work by app/project and includes the credential candidates
+from the same scan: the built-in secret scan (working tree and Git history) and any
+gitleaks run. The header separates live-looking candidates from those marked test,
+example or placeholder. Original advisory severity and evidence stay intact.
 
 The automatic page is a review queue. It does not silently infer production
 exposure, dismiss development dependencies, validate credentials or run target
@@ -31,10 +33,16 @@ critical matches remain.
 The plan contains its scan ID, scan/review dates, method, review status, original
 match counts, stable finding IDs, project assignments, per-finding conclusions,
 source locations, references, reported patch versions, separately reviewed upgrade
-guidance, and the app-level work plan. Identical credential locations are grouped
-while their original match count is preserved; this grouping does not assert that
-the underlying values are identical. No credential values or value fingerprints
-belong in this contract.
+guidance, and the app-level work plan. Credential candidates are one per evidence
+location: a gitleaks row at the same path and line as a built-in secret row merges
+into that candidate, and the original match count is preserved. Grouping does not
+assert that the underlying values are identical. Each credential candidate carries
+`credential_assessment` (`live_looking`, `test_example_or_placeholder` or
+`not_rated`; gitleaks-only rows are not rated). The summary reports
+`credential_candidates`, `credential_live_looking`,
+`credential_test_or_placeholder`, `credential_not_rated`, and `credential_not_listed`
+(matches the built-in scan could not list, for example beyond its row limit). No
+credential values or value fingerprints belong in this contract.
 
 `build_remediation_plan(payload)` creates the conservative plan from normalized
 scan data. `apply_remediation_review(plan, review)` validates a sanitized review
