@@ -31,6 +31,7 @@ from statistics import median
 from typing import Any
 
 from codespyglass.env_file import credential
+from codespyglass.hosted_paging import Page, PageCap, read_pages
 from codespyglass.insights.thresholds import Thresholds, default_thresholds
 from codespyglass.integrations.azure_devops_git import API_VERSION as AZURE_API_VERSION
 from codespyglass.integrations.azure_token import azure_devops_token
@@ -534,23 +535,24 @@ def _github_request(
 def _paged(
     query: str, connection: str, owner: str, name: str, token: str, transport: Transport
 ) -> tuple[list[Mapping[str, Any]], bool]:
-    nodes: list[Mapping[str, Any]] = []
-    cursor: str | None = None
-    for _ in range(MAX_PAGES):
+    """The newest MAX_PAGES pages of one connection, and whether the list was read to its end."""
+
+    def fetch(cursor: str | None, _size: int | None) -> Page:
         payload = transport(query, {"owner": owner, "name": name, "cursor": cursor}, token)
         data = payload.get("data")
         repository = data.get("repository") if isinstance(data, dict) else None
         block = repository.get(connection) if isinstance(repository, dict) else None
         if not isinstance(block, dict) or not isinstance(block.get("nodes"), list):
             raise HostedError("GitHub repository was not found or is not accessible.")
-        nodes.extend(node for node in block["nodes"] if isinstance(node, dict))
+        nodes = [node for node in block["nodes"] if isinstance(node, dict)]
         page = block.get("pageInfo")
         if not isinstance(page, dict) or not page.get("hasNextPage"):
-            return nodes, True
-        cursor = page.get("endCursor") if isinstance(page.get("endCursor"), str) else None
-        if cursor is None:
-            return nodes, True
-    return nodes, False
+            return Page(nodes)
+        after = page.get("endCursor")
+        return Page(nodes, after if isinstance(after, str) else None)
+
+    result = read_pages(fetch, cap=PageCap(MAX_PAGES, None))
+    return result.rows, result.complete
 
 
 def _time(value: object) -> datetime | None:
