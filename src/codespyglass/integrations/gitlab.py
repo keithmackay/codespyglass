@@ -10,12 +10,15 @@ import urllib.parse
 import urllib.request
 from datetime import UTC, datetime
 
-from codespyglass.hosted_budget import Budget, budget_note, take_or_note
+from codespyglass.hosted_budget import Budget, take_or_note
+from codespyglass.hosted_coverage import NOT_READ, Coverage, Window
+from codespyglass.hosted_paging import StopReason
 from codespyglass.integrations.base import (
     HostedEvidence,
     IntegrationCapabilities,
     IntegrationConfig,
     IntegrationResult,
+    list_coverage,
 )
 from codespyglass.network_tls import tls_failure_message, urlopen_verified
 
@@ -24,6 +27,12 @@ PAGE_SIZE = 100
 TIMEOUT_SECONDS = 15
 MAX_RESPONSE_BYTES = 5 * 1024 * 1024
 PROJECT_PATTERN = re.compile(r"^[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*$")
+RATE_LIMITED_MESSAGE = "GitLab API rate limit was reached."
+# An internal marker: the result's message is the coverage sentence instead.
+PAGE_CAP_MESSAGE = "GitLab pagination reached the configured 20-page limit."
+DETAILS_MISSING = "Some approval or issue details were unavailable."
+MERGE_REQUESTS = "GitLab merge requests"
+ISSUES = "GitLab issues"
 
 
 def _string_field(record: dict[str, object], key: str) -> str | None:
@@ -92,9 +101,15 @@ class GitLabAdapter:
             f"/api/v4/projects/{project_id}/merge_requests?{query}", token
         )
         if status != "completed":
+            # As before, no merge request is kept when the first list is cut short.
+            stop = self._stop_of(message)
+            merged = list_coverage(config, [], stop, limit=self._limit(stop)).record(MERGE_REQUESTS)
+            unread = Coverage(NOT_READ, 0, Window.times(config.since, config.until))
             return IntegrationResult(
-                "gitlab", project_path, "partial", self.capabilities, message=message
-            )
+                "gitlab", project_path, "partial", self.capabilities,
+                message=message if stop == StopReason.ERROR else merged["sentence"],
+                coverage=[merged, unread.record(ISSUES)],
+            )  # fmt: skip
         since = config.since.astimezone(UTC) if config.since else None
         until = config.until.astimezone(UTC) if config.until else None
         for item in merge_requests:
@@ -136,11 +151,13 @@ class GitLabAdapter:
                 )
             )
 
-        issues, issue_status, _ = self._collect_endpoint(
+        issues, issue_status, _issue_message = self._collect_endpoint(
             f"/api/v4/projects/{project_id}/issues?{query}", token
         )
+        issue_stop = None
         if issue_status != "completed":
             partial = True
+            issue_stop = self._stop_of(_issue_message)
         else:
             for item in issues:
                 created = _string_field(item, "created_at")
@@ -157,6 +174,16 @@ class GitLabAdapter:
                             updated_at=_string_field(item, "updated_at"),
                         )
                     )
+        merged = list_coverage(
+            config, [item.created_at for item in evidence if item.kind == "merge_request"], None
+        ).record(MERGE_REQUESTS)
+        issues_record = list_coverage(
+            config, [item.created_at for item in evidence if item.kind == "issue"], issue_stop,
+            limit=self._limit(issue_stop),
+        ).record(ISSUES)  # fmt: skip
+        # A failed issue list keeps its sanitised reason out of the message, as before; a
+        # stopped one says how much of the window was read.
+        stopped = issue_stop not in {None, StopReason.ERROR}
         return IntegrationResult(
             "gitlab",
             project_path,
@@ -167,13 +194,33 @@ class GitLabAdapter:
                 filter(
                     None,
                     [
-                        "Some approval or issue details were unavailable." if partial else None,
-                        budget_note(config.budget),
+                        DETAILS_MISSING if partial else None,
+                        issues_record["sentence"] if stopped else None,
                     ],
                 )
             )
             or None,
+            [merged, issues_record],
         )
+
+    def _stop_of(self, message: str | None) -> str:
+        """The stop behind a list's message: the rate limit, the page cap, the budget, or an
+        error."""
+        if message == RATE_LIMITED_MESSAGE:
+            return StopReason.RATE_LIMITED
+        if message == PAGE_CAP_MESSAGE:
+            return StopReason.PAGE_CAP
+        if (
+            self.budget is not None
+            and self.budget.budget_stop
+            and message == (self.budget.stopped_note())
+        ):
+            return self.budget.budget_stop
+        return StopReason.ERROR
+
+    @staticmethod
+    def _limit(stop: str | None) -> int | None:
+        return MAX_PAGES if stop == StopReason.PAGE_CAP else None
 
     @staticmethod
     def _in_window(created: str, since: datetime | None, until: datetime | None) -> bool:
@@ -218,7 +265,7 @@ class GitLabAdapter:
             next_url = self._next_link(link)
             if next_url is None:
                 return collected, "completed", None
-        return collected, "partial", "GitLab pagination reached the configured 20-page limit."
+        return collected, "partial", PAGE_CAP_MESSAGE
 
     def _request_json(self, url: str, token: str) -> object:
         payload, _ = self._request_json_with_link(url, token)
@@ -242,7 +289,7 @@ class GitLabAdapter:
             return json.loads(raw), link
         except urllib.error.HTTPError as exc:
             if exc.code == 429:
-                raise _ApiFailure("GitLab API rate limit was reached.") from None
+                raise _ApiFailure(RATE_LIMITED_MESSAGE) from None
             if exc.code in {401, 403}:
                 raise _ApiFailure(
                     "GitLab denied access; check the token's read_api scope."

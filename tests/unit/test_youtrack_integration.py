@@ -176,4 +176,8 @@ def test_youtrack_authentication_uses_bearer_header_and_page_limit(monkeypatch):
     )
     result = adapter.collect("PROJECT", "secret", IntegrationConfig("PROJECT"))
     assert result.status == "partial"
-    assert "20-page limit" in result.message
+    # The message names the cap in force (patched to one page here), not a fixed "20".
+    assert result.message == (
+        "Read 100 YouTrack issues; the provider did not report a total; stopped by the "
+        "configured 1-page limit."
+    )

@@ -484,7 +484,11 @@ def test_repositories_in_one_project_share_one_work_item_query(tmp_path):
     [
         ("/pullrequests?", "unavailable", "rate limit"),
         ("/threads?", "partial", "rate limit"),
-        ("/wit/wiql?", "partial", "Work items: Azure DevOps rate limit"),
+        (
+            "/wit/wiql?",
+            "partial",
+            "Work items: No work items were read; stopped by the API rate limit.",
+        ),
     ],
 )
 def test_rate_limit_stops_collection_and_reports_partial(tmp_path, fail_at, status, reason):
@@ -511,7 +515,12 @@ def test_retry_after_on_success_stops_paging(tmp_path):
     entry = _collect(tmp_path, fake)["repositories"][0]
 
     assert len(fake.urls("/pullrequests?")) == 1
-    assert entry["status"] == "partial" and "slow down" in entry["reason"]
+    # Retry-After on a successful page is Azure DevOps rate-limiting CodeSpyglass.
+    assert entry["status"] == "partial" and entry["reason"] == (
+        "Read 100 pull requests over 1 day (2026-05-01 to 2026-05-01); the provider did not "
+        "report a total; stopped by the API rate limit."
+    )
+    assert entry["coverage"][0]["stop"] == "rate_limited"
     assert entry["pull_requests"]["open"] == 100
 
 
