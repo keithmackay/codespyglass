@@ -82,7 +82,8 @@ example `--hosted-signals pr-checks,pipelines`, or `none`).
 
 Each group reads its whole window (for example every pull request merged in the last 90 days, or
 every workflow run of the last 365 days), not a fixed number of pages. One scan's GitHub requests,
-flow included, share one budget: `--hosted-max-requests N` (default 2,000, at most 50,000).
+flow included, share one budget: `--hosted-max-requests N` (default 2,000, at most 50,000). The
+budget is per provider: Azure DevOps gets its own budget of the same size, reported separately.
 Collection also stops when GitHub reports fewer than 10% of its hourly limit left (at least 100),
 so the token keeps room for other tools. A group is reported `partial` only when the budget, that
 reserve or the safety bound of 200 pages per list (counted in rows at the list's first page size)
@@ -114,11 +115,13 @@ Two more limits keep a busy repository from holding up the scan. `--hosted-max-r
 slice or page is read, the statistics cover the newest runs and the days they span, and the brief
 says so ("these figures cover the newest 4,980 runs over 21 days"); the `window` block records
 `run_cap`, `run_cap_reached`, `runs_read`, `runs_total`, `covered_days`, `complete: false` and
-`incomplete_reason`. `--hosted-max-seconds N` (default 900) is a wall-clock budget for the hosted
-stage: when it runs out, groups already read are kept, the group in progress keeps what it read and
+`incomplete_reason`. `--hosted-max-seconds N` (default 900, at most 86,400) is a wall-clock budget
+for the hosted stage, counted from when it starts and applied to every provider (GitHub and Azure
+DevOps): when it runs out, groups already read are kept, the group in progress keeps what it read and
 is `partial` with the reason, and groups not started are `skipped` with the reason
 (`github.request_budget.stopped_by` is `time`). During a long hosted read CodeSpyglass prints the
 repository label, the group and the requests used to standard error, at most every 30 seconds.
+`--hosted-max-runs` is GitHub-only (workflow runs).
 
 The GitHub CLI's default token covers everything except project boards. To add those, run
 `gh auth refresh -s read:project` (optional; verified live: with it CodeSpyglass reads the repository's
@@ -321,6 +324,19 @@ repositories, about 180 read-only requests); group reviewers, text review commen
 pull requests per repository and throttling were not exercised. The pipeline and policy groups
 added about 40 requests and 10 seconds on the same project, and also contact
 `analytics.dev.azure.com` and `advsec.dev.azure.com` when those scopes are granted.
+
+Azure DevOps has its own request budget, `--hosted-max-requests N` (default 2,000, at most 50,000),
+shared by the pull-request, review-thread and work-item reads and the pipeline and policy groups,
+and stops once `--hosted-max-seconds` (default 900) has passed since the hosted stage began. Each
+HTTP call, a retry included, counts. When either runs out, pull requests and work items already
+read are kept and the repository's reason says what stopped it ("Stopped by the request budget
+(2,000 requests, --hosted-max-requests); only the newest 1,000 pull requests were collected."), a
+repository not reached says "Not read: ...", the group in progress keeps what it read and is
+`partial`, and groups and projects not started are `skipped`, each with the reason.
+`azure_devops.request_budget` records `max_requests`, `used`, `stopped_by` (`budget`, `time`,
+`rate_limited` or null) and `max_seconds`, in the same shape as GitHub's (the GitHub-only
+`max_runs`, `rate_limit_reserve` and `lowest_rate_limit_remaining` are null). Progress goes to
+standard error at most every 30 seconds.
 
 [Executive brief, insights and AI review](docs/EXECUTIVE_BRIEF.md#azure-devops-setup-guide) has
 the endpoints, accepted remote URLs, troubleshooting and the older `codespyglass integrate` commands.

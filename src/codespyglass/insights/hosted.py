@@ -30,8 +30,16 @@ from pathlib import Path
 from statistics import median
 from typing import Any
 
+from codespyglass import hosted_budget as _hosted_budget
 from codespyglass.env_file import credential
-from codespyglass.hosted_paging import Page, PageCap, read_pages
+from codespyglass.hosted_budget import (
+    Budget,
+    check_bound,
+    request_phrase,
+    time_phrase,
+)
+from codespyglass.hosted_budget import not_read as _not_read
+from codespyglass.hosted_paging import Page, PageCap, StopReason, read_pages
 from codespyglass.insights.thresholds import Thresholds, default_thresholds
 from codespyglass.integrations.azure_devops_git import API_VERSION as AZURE_API_VERSION
 from codespyglass.integrations.azure_token import azure_devops_token
@@ -54,15 +62,16 @@ AZURE_MAX_PAGES = 10
 AZURE_MAX_WORK_ITEMS = 1000
 AZURE_BATCH_SIZE = 200
 DEFAULT_REVIEW_THREAD_LIMIT = 50
-# One shared budget of GitHub API requests per hosted run (--hosted-max-requests).
-DEFAULT_MAX_REQUESTS = 2000
-MAX_REQUESTS_CEILING = 50000
-# The newest workflow runs read for pipeline statistics (--hosted-max-runs).
+# The request and time budgets (--hosted-max-requests, --hosted-max-seconds) and their
+# defaults and ceilings come from codespyglass.hosted_budget; each provider gets its own
+# request budget. They are re-exported here for existing importers.
+DEFAULT_MAX_REQUESTS = _hosted_budget.DEFAULT_MAX_REQUESTS
+MAX_REQUESTS_CEILING = _hosted_budget.MAX_REQUESTS_CEILING
+DEFAULT_MAX_SECONDS = _hosted_budget.DEFAULT_MAX_SECONDS
+MAX_SECONDS_CEILING = _hosted_budget.MAX_SECONDS_CEILING
+# The newest GitHub workflow runs read for pipeline statistics (--hosted-max-runs).
 DEFAULT_MAX_RUNS = 5000
 MAX_RUNS_CEILING = 1_000_000
-# Wall-clock budget of the hosted stage, in seconds (--hosted-max-seconds).
-DEFAULT_MAX_SECONDS = 900
-MAX_SECONDS_CEILING = 86400
 AZURE_MAX_THREAD_FAILURES = 3
 
 _REMOTE = re.compile(
@@ -159,6 +168,22 @@ class HostedMalformedResponse(HostedError):
 
 class HostedRateLimited(HostedError):
     """The service throttled the request; collection stops instead of waiting."""
+
+
+class HostedBudgetStop(HostedError):
+    """The provider's request or time budget refused a request; none was made.
+
+    `reason` is "budget" or "time" and `phrase` names the budget ("the request budget
+    (2,000 requests, --hosted-max-requests)"). The message is the repository-level reason.
+    """
+
+    def __init__(self, reason: str, phrase: str):
+        self.reason = reason
+        self.phrase = phrase
+        super().__init__(self.not_read("this repository's pull requests and work items"))
+
+    def not_read(self, what: str) -> str:
+        return _not_read(self.reason, self.phrase, what)
 
 
 class HostedHttpError(HostedError):
@@ -882,6 +907,13 @@ def _azure_pull_requests(
         )
         try:
             payload = transport("GET", f"{url}?{query}", None, authorization)
+        except HostedBudgetStop as stop:
+            if not rows:
+                raise
+            return rows, (
+                f"Stopped by {stop.phrase}; only the newest {len(rows):,} pull requests were "
+                "collected."
+            )
         except HostedRateLimited:
             if not rows:
                 raise
@@ -993,6 +1025,8 @@ def _azure_threads(
     for identifier, node in merged[:limit]:
         try:
             payload = transport("GET", f"{url}/{identifier}/threads?{query}", None, authorization)
+        except HostedBudgetStop as stop:
+            return sampled, f"Stopped by {stop.phrase}. {fewer}"
         except HostedRateLimited:
             return sampled, f"Azure DevOps rate limit was reached. {fewer}"
         except HostedError as error:
@@ -1035,7 +1069,10 @@ def _azure_work_items(
         + ") ORDER BY [System.CreatedDate] DESC"
     )
     query = urllib.parse.urlencode({"$top": AZURE_MAX_WORK_ITEMS, "api-version": AZURE_API_VERSION})
-    payload = transport("POST", f"{base}/wit/wiql?{query}", {"query": wiql}, authorization)
+    try:
+        payload = transport("POST", f"{base}/wit/wiql?{query}", {"query": wiql}, authorization)
+    except HostedBudgetStop as stop:
+        raise HostedError(stop.not_read("the project's work items")) from None
     refs = payload.get("workItems")
     if not isinstance(refs, list):
         raise HostedError("Azure DevOps returned an unexpected work-item query response.")
@@ -1061,6 +1098,10 @@ def _azure_work_items(
         }
         try:
             batch = transport("POST", batch_url, body, authorization)
+        except HostedBudgetStop as stop:
+            if not nodes:
+                raise HostedError(stop.not_read("the project's work items")) from None
+            return nodes, f"Stopped by {stop.phrase}; only some work items were read."
         except HostedRateLimited:
             if not nodes:
                 raise
@@ -1322,6 +1363,13 @@ def _azure_limitations(review_limit: int) -> list[str]:
             "results instead of waiting."
         ),
         (
+            "Azure DevOps requests (pull requests, review threads, work items and pipeline and "
+            "policy evidence together) draw from their own request budget "
+            "(--hosted-max-requests), separate from GitHub's, and stop once the hosted stage's "
+            "time budget (--hosted-max-seconds) has passed; records already read are kept and "
+            "whatever was not read says why."
+        ),
+        (
             "Azure DevOps Server (on-premises) and legacy vs-ssh.visualstudio.com remotes are not "
             "supported."
         ),
@@ -1330,7 +1378,8 @@ def _azure_limitations(review_limit: int) -> list[str]:
 
 @dataclass(frozen=True)
 class HostedLimits:
-    """The GitHub limits of one hosted run: requests, workflow runs read and seconds.
+    """The limits of one hosted run: requests (one budget per provider), GitHub workflow runs
+    read and seconds (counted from when the hosted stage began, for every provider).
 
     `started` is the clock reading when the hosted stage began (default: when the groups
     start); `progress` receives a console line at most every 30 seconds of a long read.
@@ -1346,13 +1395,9 @@ class HostedLimits:
 
 def _check_limits(max_requests: int, max_runs: int, max_seconds: int) -> None:
     """Raise ValueError when a hosted limit is outside its accepted range."""
-    for what, value, ceiling in (
-        ("request budget", max_requests, MAX_REQUESTS_CEILING),
-        ("run cap", max_runs, MAX_RUNS_CEILING),
-        ("time budget (seconds)", max_seconds, MAX_SECONDS_CEILING),
-    ):
-        if not 1 <= value <= ceiling:
-            raise ValueError(f"The hosted {what} must be between 1 and {ceiling:,}; got {value}.")
+    check_bound("request budget", max_requests, MAX_REQUESTS_CEILING)
+    check_bound("run cap", max_runs, MAX_RUNS_CEILING)
+    check_bound("time budget (seconds)", max_seconds, MAX_SECONDS_CEILING)
 
 
 _SIGNALS_NOT_REQUESTED = (
@@ -1438,8 +1483,14 @@ def _azure_pipeline_evidence(
     now: datetime,
     thresholds: Thresholds | None,
     flow_requests: int,
+    budget: Budget | None = None,
 ) -> dict[str, Any]:
-    """Run the pipeline and policy groups once per project and attach per-repository facts."""
+    """Run the pipeline and policy groups once per project and attach per-repository facts.
+
+    The groups draw from what is left of Azure DevOps's own request budget after the
+    pull-request and work-item flow (`flow_requests`), and from what is left of the time
+    budget; `budget.record()` becomes the section's `request_budget`.
+    """
     from codespyglass.insights.ado_pipelines import (
         ProjectTarget,
         collect_azure_pipelines,
@@ -1466,10 +1517,12 @@ def _azure_pipeline_evidence(
     else:
         section, facts = collect_azure_pipelines(
             list(projects.values()), authorization, transport, groups=groups,
-            verified=verified, now=now, thresholds=thresholds,
+            verified=verified, now=now, thresholds=thresholds, budget=budget,
         )  # fmt: skip
         report["data_transfer"] += " " + data_transfer(section["hosts"])
         report["limitations"].extend(limitations())
+    if budget is not None:
+        section["request_budget"] = budget.record()
     section["requests"]["pull_requests_and_work_items"] = flow_requests
     section["requests"]["all_azure_devops"] = section["requests"]["total"] + flow_requests
     for row in entries:
@@ -1507,12 +1560,13 @@ def collect_hosted_activity(
     `azure_signals` names the Azure DevOps pipeline and policy groups to collect as well
     (see `codespyglass.insights.ado_pipelines.GROUPS`); they run once per project.
     `github_signals` does the same for GitHub (`codespyglass.insights.github_signals.GROUPS`),
-    once per repository, through `github_transport` (REST and GraphQL). Every GitHub
-    request of the run, flow and delivery evidence alike, draws from one budget of
-    `max_requests` (`--hosted-max-requests`). Pipeline statistics read at most the newest
-    `max_runs` workflow runs (`--hosted-max-runs`), and the GitHub requests stop once
-    `max_seconds` (`--hosted-max-seconds`) have passed on `clock` since this stage began;
-    `progress` receives a console line at most every 30 seconds of a long read.
+    once per repository, through `github_transport` (REST and GraphQL). Every request of a
+    provider in the run, flow and delivery evidence alike, draws from that provider's own
+    budget of `max_requests` (`--hosted-max-requests`): GitHub and Azure DevOps each get one,
+    reported as their section's `request_budget`. Pipeline statistics read at most the newest
+    `max_runs` GitHub workflow runs (`--hosted-max-runs`), and every provider's requests stop
+    once `max_seconds` (`--hosted-max-seconds`) have passed on `clock` since this stage
+    began; `progress` receives a console line at most every 30 seconds of a long read.
     """
     _check_limits(max_requests, max_runs, max_seconds)
     limits = HostedLimits(max_requests, max_runs, max_seconds, clock, clock(), progress)
@@ -1545,27 +1599,30 @@ def collect_hosted_activity(
     if "azure-devops" in selected:
         report["limitations"].extend(_azure_limitations(review_thread_limit))
     calls: Counter[str] = Counter()
+    azure_budget = Budget(
+        max_requests, max_seconds, clock, limits.started, progress, label="Azure DevOps"
+    )
 
     def counted(
         method: str, url: str, body: Mapping[str, Any] | None, authorization: str
     ) -> Mapping[str, Any]:
+        reason = azure_budget.take("pull requests and work items")
+        if reason is not None:
+            raise HostedBudgetStop(reason, azure_budget.phrase(reason))
         calls["requests"] += 1
-        return azure_transport(method, url, body, authorization)
+        payload = azure_transport(method, url, body, authorization)
+        azure_budget.crossed()
+        return payload
 
     def github_counted(
         query: str, variables: Mapping[str, Any], github_token: str
     ) -> Mapping[str, Any]:
+        # GitHub keeps its own count (the delivery evidence continues from it as `prior`).
+        what = "this repository's pull requests and issues"
         if calls["github"] >= max_requests:
-            raise HostedError(
-                f"Not read: the request budget ({max_requests:,} requests, "
-                "--hosted-max-requests) was used up before this repository's pull requests "
-                "and issues were read."
-            )
+            raise HostedError(_not_read(StopReason.BUDGET, request_phrase(max_requests), what))
         if clock() - (limits.started or 0.0) >= max_seconds:
-            raise HostedError(
-                f"Not read: the time budget ({max_seconds:,} seconds, --hosted-max-seconds) "
-                "ran out before this repository's pull requests and issues were read."
-            )
+            raise HostedError(_not_read(StopReason.TIME, time_phrase(max_seconds), what))
         calls["github"] += 1
         return transport(query, variables, github_token)
 
@@ -1659,7 +1716,7 @@ def collect_hosted_activity(
     if "azure-devops" in selected:
         report["azure_devops"] = _azure_pipeline_evidence(
             report, azure_targets, credentials.get("azure-devops"), azure_transport,
-            azure_signals, moment, thresholds, calls["requests"],
+            azure_signals, moment, thresholds, calls["requests"], azure_budget,
         )  # fmt: skip
     if "github" in selected:
         report["github"] = _github_pipeline_evidence(

@@ -27,6 +27,8 @@ from datetime import UTC, date, datetime, timedelta
 from statistics import median
 from typing import Any
 
+from codespyglass.hosted_budget import Budget
+from codespyglass.hosted_paging import StopReason
 from codespyglass.insights.hosted import (
     _AZURE_THROTTLED,
     AZURE_API,
@@ -134,7 +136,13 @@ class _Repo:
 
 @dataclass
 class _Session:
-    """One credential's requests in this run: counts per group, hosts and throttling."""
+    """One credential's requests in this run: counts per group, hosts and throttling.
+
+    With a `budget` (Azure DevOps's request and time budget, shared with the pull-request
+    and work-item flow) every HTTP call, a retry included, takes one request from it; a
+    refused call raises _Stop and records `cuts`. The response that uses up the request
+    budget is still used.
+    """
 
     authorization: str
     transport: AzureTransport
@@ -142,13 +150,36 @@ class _Session:
     counts: Counter[str] = field(default_factory=Counter)
     hosts: set[str] = field(default_factory=set)
     throttled: bool = False
+    budget: Budget | None = None
+    cuts: int = 0  # requests a budget stop refused
+    label: str = ""  # the project being read, for progress lines
 
     @property
     def total(self) -> int:
         return sum(self.counts.values())
 
+    @property
+    def budget_stop(self) -> str | None:
+        """ "budget" or "time" once that budget stopped collection, else None."""
+        return self.budget.budget_stop if self.budget is not None else None
+
+    def out_of_budget(self) -> bool:
+        """True when the request or time budget would refuse the next request."""
+        if self.budget is None:
+            return False
+        reason = self.budget.exhausted()
+        if reason is not None:
+            self.budget.halt(reason)
+        return self.budget_stop is not None
+
+    def stop_phrase(self) -> str:
+        return self.budget.phrase() if self.budget is not None else "the request budget"
+
     def get(self, group: str, url: str, *, retry: bool = True) -> Mapping[str, Any]:
         if self.throttled:
+            raise _Stop
+        if self.budget is not None and self.budget.take(f"{self.label}, {group}") is not None:
+            self.cuts += 1
             raise _Stop
         self.hosts.add(urllib.parse.urlsplit(url).hostname or "")
         self.counts[group] += 1
@@ -156,15 +187,31 @@ class _Session:
             payload = self.transport("GET", url, None, self.authorization)
         except HostedRateLimited:
             self.throttled = True
+            if self.budget is not None:
+                self.budget.halt(StopReason.RATE_LIMITED)
             raise _Stop from None
         except HostedHttpError as error:
             if not (retry and error.transient):
                 raise
             # One transient failure (a 503 was seen live on the pull-request path) is retried.
             return self.get(group, url, retry=False)
+        if self.budget is not None:
+            self.budget.crossed()  # use this response, then stop
         if payload.get(_AZURE_THROTTLED):
             self.throttled = True  # use this response, then stop
+            if self.budget is not None:
+                self.budget.halt(StopReason.RATE_LIMITED)
         return payload
+
+    def list_ends(self) -> bool:
+        """A list ends after the page just read: throttled, or out of budget (which counts
+        as a cut, because the rest of the list is not read)."""
+        if self.throttled:
+            return True
+        if self.budget_stop is None:
+            return False
+        self.cuts += 1
+        return True
 
 
 def _q(value: str) -> str:
@@ -212,15 +259,32 @@ def _paged(
     token: str | None = None
     for _ in range(MAX_PAGES):
         page = url + (f"&continuationToken={_q(token)}" if token else "")
-        payload = session.get(group, page)
+        payload = _kept(session, group, page, rows)
+        if payload is None:
+            return rows, False
         rows.extend(_rows(payload, what))
         raw = payload.get(AZURE_CONTINUATION)
         token = raw if isinstance(raw, str) and raw else None
         if token is None:
             return rows, True
-        if session.throttled:
+        if session.list_ends():
             return rows, False
     return rows, False
+
+
+def _kept(
+    session: _Session, group: str, url: str, rows: Sequence[Mapping[str, Any]]
+) -> Mapping[str, Any] | None:
+    """One page of a list; None when the budget refused a later page (the rows read stay).
+
+    A refused first page, and any page after a rate limit, raise _Stop as before.
+    """
+    try:
+        return session.get(group, url)
+    except _Stop:
+        if rows and not session.throttled and session.budget_stop is not None:
+            return None
+        raise
 
 
 def _odata(
@@ -229,12 +293,14 @@ def _odata(
     """Analytics pages linked by @odata.nextLink, which must stay on the Analytics host."""
     rows: list[Mapping[str, Any]] = []
     for _ in range(MAX_PAGES):
-        payload = session.get(group, url)
+        payload = _kept(session, group, url, rows)
+        if payload is None:
+            return rows, False
         rows.extend(_rows(payload, what))
         link = payload.get("@odata.nextLink")
         if not isinstance(link, str) or not link.startswith(ANALYTICS_API + "/"):
             return rows, True
-        if session.throttled:
+        if session.list_ends():
             return rows, False
         url = link
     return rows, False
@@ -884,11 +950,16 @@ def _approvals(state: _Project) -> tuple[dict[str, Any], str | None]:
             latest.setdefault(pipeline, row)
     sample = [row for row in latest.values() if isinstance(row.get("id"), int)][:APPROVAL_SAMPLE]
     waits: list[float] = []
-    gated = failures = 0
-    for row in sample:
+    gated = failures = unread = 0
+    for index, row in enumerate(sample):
         timeline = f"{state.base}/build/builds/{row['id']}/timeline?api-version={API}"
         try:
             records = state.session.get("approvals", timeline).get("records")
+        except _Stop:
+            if state.session.budget_stop is None:
+                raise
+            unread = len(sample) - index  # the budget ended the sample; keep what was read
+            break
         except HostedHttpError as error:
             if error.denied:
                 raise
@@ -912,7 +983,7 @@ def _approvals(state: _Project) -> tuple[dict[str, Any], str | None]:
     data = {
         "pending": len(pending),
         "pending_age_days": _stats(ages),
-        "sampled_runs": len(sample) - failures,
+        "sampled_runs": len(sample) - failures - unread,
         "runs_with_approval": gated,
         "gate_wait_hours": _stats(waits),
         "basis": "Pending approvals now, and Checkpoint.Approval records in the timelines of the "
@@ -920,7 +991,10 @@ def _approvals(state: _Project) -> tuple[dict[str, Any], str | None]:
         "API. Approver identities are not read. A run's total duration includes these waits, "
         "so it is not reported as build speed.",
     }
-    return data, f"{failures} timeline read(s) failed." if failures else None
+    notes = [f"{failures} timeline read(s) failed."] if failures else []
+    if unread:
+        notes.append(f"{unread} sampled timeline(s) were not read.")
+    return data, " ".join(notes) or None
 
 
 # --- deploys -------------------------------------------------------------------------------
@@ -1123,13 +1197,34 @@ _COLLECTORS: dict[str, _Collector] = {
 }
 
 
+def _skipped_reason(session: _Session, what: str = "group") -> str:
+    return f"Not collected: stopped by {session.stop_phrase()} before this {what} was started."
+
+
+def _group_stub(group: str, status: str, reason: str) -> dict[str, Any]:
+    spec = GROUP_SPECS[group]
+    return {"title": spec.title, "scopes": list(spec.scopes), "status": status, "reason": reason}
+
+
 def _run_group(state: _Project, group: str, scanned: Collection[str]) -> dict[str, Any]:
+    """One group's result. Once the request or time budget is spent, a group not yet started
+    is skipped; the group in progress keeps what it read (partial) when it can, else says it
+    was stopped before it was read."""
     spec = GROUP_SPECS[group]
     entry: dict[str, Any] = {"title": spec.title, "scopes": list(spec.scopes)}
+    session = state.session
+    if not session.throttled and session.out_of_budget():
+        return _group_stub(group, "skipped", _skipped_reason(session))
+    made, cuts = session.total, session.cuts
     try:
         data, note = _COLLECTORS[group](state, scanned)
     except _Stop:
-        return {**entry, "status": "unavailable", "reason": _STOPPED}
+        if session.throttled or session.budget_stop is None:
+            return {**entry, "status": "unavailable", "reason": _STOPPED}
+        if session.total == made:
+            return {**entry, "status": "skipped", "reason": _skipped_reason(session)}
+        reason = f"Not collected: stopped by {session.stop_phrase()} before this group was read."
+        return {**entry, "status": "unavailable", "reason": reason}
     except HostedHttpError as error:
         if error.denied:
             scope = _scope_for(group, state)
@@ -1138,6 +1233,9 @@ def _run_group(state: _Project, group: str, scanned: Collection[str]) -> dict[st
         return {**entry, "status": "unavailable", "reason": str(error)}
     except HostedError as error:
         return {**entry, "status": "unavailable", "reason": str(error)}
+    if session.cuts > cuts:
+        # The budget refused a request of this group or cut one of its lists short.
+        note = " ".join(filter(None, [note, f"Stopped by {session.stop_phrase()}."]))
     status = "partial" if note or state.session.throttled else "completed"
     if state.session.throttled and not note:
         note = "Azure DevOps asked CodeSpyglass to slow down; later requests were not made."
@@ -1166,14 +1264,18 @@ def collect_azure_pipelines(
     verified: bool = False,
     now: datetime | None = None,
     thresholds: Thresholds | None = None,
+    budget: Budget | None = None,
 ) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
     """Run the selected groups once per project.
 
     Returns the report section and per scanned path facts. `verified` says whether a
-    required-scope call (pull requests) has already succeeded with this credential.
+    required-scope call (pull requests) has already succeeded with this credential. With a
+    `budget`, every request takes one from it; once its requests or seconds are spent the
+    group in progress keeps what it read (partial) and groups and projects not started are
+    skipped, each with the reason. Without one, only the page and lookup caps bound the read.
     """
     selected = [group for group in GROUPS if group in set(groups)]
-    session = _Session(authorization, transport, verified=verified)
+    session = _Session(authorization, transport, verified=verified, budget=budget)
     moment = now or datetime.now(UTC)
     t = thresholds or default_thresholds()
     started = time.monotonic()
@@ -1188,16 +1290,22 @@ def collect_azure_pipelines(
             target.organization, target.project, f"project {index}", session, moment, t
         )
         entry: dict[str, Any] = {"label": state.label, "repositories": sorted(target.repositories)}
+        session.label = state.label
         try:
             _repositories(state)
         except (_Stop, HostedError) as error:
             # The repository list needs Code (Read), a required scope: a refusal here is a
-            # credential problem, never reported as a missing optional scope.
-            reason = _STOPPED if isinstance(error, _Stop) else str(error)
-            entry.update(status="unavailable", reason=reason, groups={
-                group: {"title": GROUP_SPECS[group].title, "scopes": list(GROUP_SPECS[group].scopes),
-                        "status": "unavailable", "reason": reason}
-                for group in selected
+            # credential problem, never reported as a missing optional scope. Its one request
+            # refused by the budget means the project never started.
+            status, reason, group_reason = "unavailable", str(error), str(error)
+            if isinstance(error, _Stop):
+                status, reason, group_reason = "unavailable", _STOPPED, _STOPPED
+                if not session.throttled and session.budget_stop is not None:
+                    status = "skipped"
+                    reason = _skipped_reason(session, "project")
+                    group_reason = _skipped_reason(session)
+            entry.update(status=status, reason=reason, groups={
+                group: _group_stub(group, status, group_reason) for group in selected
             })  # fmt: skip
             section["projects"].append(entry)
             continue

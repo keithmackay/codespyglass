@@ -12,7 +12,7 @@ Some providers return reviewer or author names. By default, those names appear i
 
 ## Shared paging contract
 
-`codespyglass.hosted_paging` holds the provider-neutral paging, page shrinking, throttling and stop-reason logic. GitHub delivery evidence (`insights/github_signals.py`) and the GitHub pull-request and issue flow (`insights/hosted.py`) use it today; the other adapters still have their own fixed page loops and will move to it one provider at a time.
+`codespyglass.hosted_paging` holds the provider-neutral paging, page shrinking, throttling and stop-reason logic. GitHub delivery evidence (`insights/github_signals.py`) and the GitHub pull-request and issue flow (`insights/hosted.py`) use it today; the other adapters still have their own fixed page loops and will move to it one provider at a time. Request and time budgets are shared too; see the shared budget contract below.
 
 An adapter plugs in by passing a fetch callable to `read_pages`:
 
@@ -29,6 +29,18 @@ The pager guarantees:
 - It opens no connections and keeps no response bodies; the adapter keeps every provider-specific rule (authentication, URLs, response parsing, GitHub's 10% rate-limit reserve arithmetic and its partial-reason wording).
 
 Stop reasons (`StopReason`) are the strings written to `results.json` (for example `request_budget.stopped_by`): `complete`, `budget` (`--hosted-max-requests`), `time` (`--hosted-max-seconds`), `rate_limited`, `reserve`, `page_cap`, `timeout` and `error`. A session that has not stopped records `null`. An adapter may also return its own value from `after_page` (GitHub uses one for its workflow-run cap) and must turn every stop into a reason a reader can act on.
+
+## Shared budget contract
+
+`codespyglass.hosted_budget.Budget` is the provider-neutral request and time budget behind `--hosted-max-requests` and `--hosted-max-seconds`. It holds `max_requests`, `max_seconds`, an injectable `clock`, `started` (the clock reading when the hosted stage began), `used` and `stop` (the first `StopReason` recorded). Bounds are 1 to 50,000 requests and 1 to 86,400 seconds; the scan defaults are 2,000 and 900.
+
+- **Per provider.** In `codespyglass scan --hosted`, GitHub and Azure DevOps each get their own request budget of `--hosted-max-requests`, reported separately as `github.request_budget` and `azure_devops.request_budget`; the time budget counts from the start of the hosted stage on one clock, so it bounds the stage as a whole. Within a provider, the pull-request/issue (or work-item) flow and the delivery-evidence groups share the budget. `--hosted-max-runs` stays GitHub-only: it caps the workflow runs read for statistics across GitHub's date slices. Azure DevOps pipeline runs are read as Analytics OData pages bounded by the 5-page list cap, which the request budget already limits, so there is no separate run cap; revisiting that belongs with the Azure DevOps paging work.
+- **Before each HTTP request** the adapter calls `take(where)`: it returns `None` and spends one request, or returns the stop (`time` once the seconds have passed, else `budget` once every request is used) without making the request. A retried request is a request. After a response, `crossed()` records `budget` once the last request is spent, so that response is still used and the next request is refused (GitHub's behaviour). `halt(reason)` records a stop the adapter observed itself, such as a rate limit.
+- **What a stop does.** Rows already read are kept. The list or group in progress is `partial` with a reason naming the budget ("Stopped by the request budget (2,000 requests, --hosted-max-requests)"); work never started is `skipped` (groups, projects) or "Not read: the request budget (...) was used up before ... were read." (a repository's flow), the GitHub wording. `request_budget` records `max_requests`, `used`, `stopped_by` and `max_seconds`, plus GitHub's `max_runs`, `rate_limit_reserve` and `lowest_rate_limit_remaining`, which are `null` for other providers.
+- **Progress.** `report_progress(where)` passes one line ("Azure DevOps: project 1, pipelines; 120 of 2,000 requests used, 31 of 900 seconds.") to the provider's progress callable at most every 30 seconds; the CLI prints it to standard error.
+- GitHub keeps its own counters in `insights/github_signals.py` (they also track the rate-limit reserve and the flow's requests) and uses this module's wording and 30-second interval, so its output is unchanged.
+
+The `integrate` adapters (GitLab, Bitbucket Cloud, Azure DevOps Git and TFVC, Azure Boards, Jira Cloud and YouTrack) accept an optional budget through `IntegrationConfig.budget` and the `--hosted-max-requests N` / `--hosted-max-seconds N` options of each `codespyglass integrate` subcommand (the GitHub `integrate` command does not take them yet). Without either option there is no budget and behaviour is unchanged: the 20-page cap and 15-second request timeout bound the read. With one, each request of the adapter's page loops is taken from the budget first; once it is spent the result is `partial`, keeps the evidence already read (GitLab, as before, keeps no merge requests when its first list is cut short) and its `message` says "Stopped by the request budget (N requests, --hosted-max-requests); later requests were not made." (or the time budget). An option given alone leaves the other at its ceiling.
 
 ## Product matrix
 
