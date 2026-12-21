@@ -293,11 +293,12 @@ Dependency records carry the same additive `origin` field (`vendored` only when 
 | `trees[]` | One row per tree: `id`, `path`, `detection` (`declared` or `conventional`), `rule`, `files`, `loc`, `lines`, `advisories` by severity, `advisories_shared`, `secrets`, `cryptography`, `other_findings`, `licence`, `upstream` and `details` (at most `detail_row_limit` rows of each kind). |
 | `trees[].advisories_shared` | Matches in this tree that are counted under another lockfile. They are not part of `advisories`, so rows never count a match twice. |
 | `trees[].upstream` | What the tree states about its origin: `project` (`host/owner/name`) and `pin`, each with its source (`marker_file`, `submodule` or `manifest`) and path. Null when nothing is recorded. Not checked against the upstream project. |
-| `trees[].licence` | Licence files nearest the tree root, each with a recognized identifier or null, and licences `declared` in the manifests nearest the root. |
+| `trees[].licence` | Licence files nearest the tree root, each with a recognized identifier or null, and licences `declared` in the manifests nearest the root (null when manifests were not checked). Null when no file of the tree is in the inventory, so nothing was read. |
+| `partial_checks` | Checks that ran but did not finish (`advisories`, `secrets`, `cryptography`); their counts may be too low. |
 | `combined` | The vendored totals for the whole scan. |
 | `not_attributed` | Secret and cryptography matches in `combined` with no row, because `secrets_crypto_review` keeps a limited number of rows. |
 
-A count is null when its check did not run. Generated files inside a vendored tree keep their `generated` label and are not counted in these rows. `vendored_trees` is null when the breakdown itself failed.
+A count is null when its check did not run, or when the advisory lookup failed without returning a match. Generated files inside a vendored tree keep their `generated` label and are not counted in these rows. `vendored_trees` is null when the breakdown itself failed.
 
 ## Secret and cryptography review origins
 

@@ -1458,6 +1458,7 @@ def write_scan(
             analyzers=analyzers,
             declared_licences=declared_package_licenses,
             secrets_crypto=secrets_crypto.section,
+            advisory_status=vulnerability_result.status,
         ),
         None,
     )

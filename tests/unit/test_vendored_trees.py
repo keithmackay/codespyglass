@@ -2,6 +2,7 @@
 
 import json
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -21,7 +22,9 @@ from codespyglass.renderers.origin_trees import (
 from codespyglass.scan import write_scan
 from codespyglass.vendored_trees import (
     TreeIndex,
+    _marker_upstream,
     build_vendored_trees,
+    licence_expression,
     recognize_licence,
     upstream_identity,
 )
@@ -168,7 +171,9 @@ def test_checks_that_did_not_run_are_not_shown_as_zero(project, tmp_path, monkey
         report_sections=("composition",),
     )
     (beta,) = results["project_structure"]["vendored_trees"]["trees"]
-    assert beta["advisories"] is None and beta["secrets"] is None and beta["cryptography"] is None
+    for key in ("advisories", "secrets", "cryptography", "other_findings"):
+        assert beta[key] is None
+    assert beta["licence"]["declared"] is None
     assert "Not checked" in (output / "report.md").read_text(encoding="utf-8")
 
 
@@ -183,6 +188,8 @@ def test_checks_that_did_not_run_are_not_shown_as_zero(project, tmp_path, monkey
         (("libs", "libs/sdk"), "libs/other/a.py", "libs"),
         (("third_party/foo/sub",), "third_party/foo/sub/a.c", "third_party/foo/sub"),
         (("copied/*.c",), "copied/one.c", "copied"),
+        (("libs/sdk", "*.c"), "libs/sdk/src/a.c", "libs/sdk"),
+        (("**",), "src/deep/a.py", "."),
         (("one.c",), "one.c", "."),
         ((), "third_party/foo/a.c", "third_party/foo"),
         ((), "app/third_party/a.c", "app/third_party"),
@@ -297,3 +304,91 @@ def test_licence_recognition():
     assert recognize_licence("SPDX-License-Identifier: BSD-3-Clause\n") == "BSD-3-Clause"
     assert recognize_licence("GNU LESSER GENERAL PUBLIC LICENSE\nVersion 2.1") == "LGPL-2.1"
     assert recognize_licence("nothing known") is None
+    assert recognize_licence("SPDX-License-Identifier: MIT OR Apache-2.0\n") == "MIT OR Apache-2.0"
+
+
+@pytest.mark.parametrize("value", ["MIT", "(MIT OR Apache-2.0)", "MIT License", "BSD 3-Clause"])
+def test_declared_licence_names_are_kept(value):
+    assert licence_expression(value) == value
+
+
+def test_declared_licence_text_is_never_copied(tmp_path):
+    root = _write(
+        tmp_path / "project",
+        {
+            "third_party/x/pyproject.toml": (
+                '[project]\nname = "x"\nversion = "1"\nlicense = {text = """' + MIT + '"""}\n'
+            ),
+            "third_party/y/package.json": json.dumps(
+                {"name": "y", "version": "1.0.0", "license": "Copyright (c) Private Holder"}
+            ),
+        },
+    )
+    output = tmp_path / "out"
+    write_scan(root, output, vulnerability_mode=None, include_package_licenses=False)
+    results = json.loads((output / "results.json").read_text(encoding="utf-8"))
+    data = results["project_structure"]["vendored_trees"]
+    assert [tree["licence"]["declared"] for tree in data["trees"]] == [
+        ["MIT"],
+        ["Unrecognized licence text"],
+    ]
+    assert "Private Holder" not in json.dumps(data)
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["\n" * 250_000, "a." * 125_000, "a-" * 125_000, " " * 250_000, "commit" + " " * 250_000]
+    + [("a." * 240 + "\n") * 500, ("x@" * 240 + "\n") * 500],
+)
+def test_hostile_metadata_does_not_stall_the_scan(tmp_path, text):
+    root = _write(
+        tmp_path,
+        {
+            "third_party/x/UPSTREAM": text,
+            "third_party/x/go.mod": text,
+            "third_party/x/LICENSE": text,
+        },
+    )
+    (root / ".gitmodules").write_text('[submodule "x"]\n\tpath =' + text, encoding="utf-8")
+    started = time.perf_counter()
+    build_vendored_trees(root, _items(root))
+    assert time.perf_counter() - started < 5
+
+
+def test_marker_ignores_licence_links_and_values_that_are_not_pins():
+    text = (
+        "License: https://opensource.org/licenses/MIT\nversion: ghp_abcdef1234567890\n"
+        "Source: https://example.org/acme/sdk\n- **Tag**: release-1.2.3\n"
+    )
+    assert _marker_upstream(text) == ("example.org/acme/sdk", "release-1.2.3")
+
+
+@pytest.mark.parametrize("status", ["partial", "failed", "skipped"])
+def test_a_lookup_that_did_not_finish_is_not_a_clean_result(project, tmp_path, monkeypatch, status):
+    root, payload = project
+    found = normalize_osv_results(payload, root)
+    unfinished = build_vendored_trees(root, _items(root), advisory_status=status)
+    assert {tree["advisories"] is None for tree in unfinished["trees"]} == {True}
+    assert unfinished["combined"]["advisories"] is None
+    some = build_vendored_trees(
+        root, _items(root), vulnerabilities=found, advisory_status="partial"
+    )
+    assert some["partial_checks"] == ["advisories"]
+    assert "did not finish" in render_vendored_trees_html(some, escape=str)
+    clean = build_vendored_trees(root, _items(root), advisory_status="completed")
+    assert sum(clean["combined"]["advisories"].values()) == 0
+
+
+def test_tree_outside_the_inventory_says_its_metadata_was_not_read(tmp_path):
+    root = _write(tmp_path, {"vendor/foo/LICENSE": MIT})
+    row = {"rule_id": "SECRET-1", "severity": "high", "path": "vendor/foo/a.py", "line": 3}
+    data = build_vendored_trees(
+        root,
+        [],
+        analyzers=[AnalyzerStatus("secret_scan", "completed")],
+        secrets_crypto={"secrets": {"findings": [row], "counts": {"by_origin": {"vendored": 1}}}},
+    )
+    (tree,) = data["trees"]
+    assert tree["licence"] is None
+    markdown = "\n".join(render_vendored_trees_markdown(data, cell=str))
+    assert "Not inventoried" in markdown and "| Not read | Not read |" in markdown

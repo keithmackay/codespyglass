@@ -37,11 +37,16 @@ SEVERITIES = ("critical", "high", "medium", "low", "unknown")
 MAX_DETAIL_ROWS = 100
 MAX_READ_BYTES = 256 * 1024
 MAX_LICENCE_FILES = 5
+MAX_LINES = 2_000
+MAX_LINE_CHARS = 500
+UNRECOGNIZED_LICENCE = "Unrecognized licence text"
 GIT_TIMEOUT_SECONDS = 10.0
 _COPY_FOLDERS = {"vendor", "third_party", "third-party", "3rdparty"}
 _LIBRARY_PARENTS = {("wwwroot", "lib"), ("public", "lib"), ("public", "libs")}
 _LICENCE_NAME = re.compile(
-    r"(?:licen[cs]e|copying)(?:[-_.][\w-]+)?(?:\.(?:txt|md|rst))?", re.IGNORECASE
+    r"(?:licen[cs]e|copying)(?:[-_][\w-]{1,40}|\.(?:mit|apache|bsd|gpl|lgpl|mpl|isc))?"
+    r"(?:\.(?:txt|md|rst))?",
+    re.IGNORECASE,
 )
 _MARKER_NAMES = {
     "upstream",
@@ -54,19 +59,52 @@ _MARKER_NAMES = {
     "readme.chromium",
 }
 _MANIFEST_NAMES = ("package.json", "cargo.toml", "pyproject.toml", "go.mod")
+# Applied to one bounded line at a time, with bounded repeats: these files are untrusted.
 _IDENTITY = re.compile(
-    r"(?:(?:git\+)?(?:https?|ssh|git)://(?:[^\s/@]*@)?|\b[\w.-]+@)"
-    r"(?P<host>[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)(?::\d+)?[/:]"
-    r"(?P<owner>[\w.-]+)/(?P<name>[\w.-]+)"
+    r"(?:(?:https?|ssh|git)://(?:[^\s/@]{1,200}@)?|(?<![\w.-])[\w.-]{1,64}@)"
+    r"(?P<host>[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63}){1,8})(?::\d{1,5})?[/:]"
+    r"(?P<owner>[\w.-]{1,100})/(?P<name>[\w.-]{1,100})"
 )
-_PIN_LINE = re.compile(
-    r"^[\s>*#-]*(?:upstream[ _-]+)?(?:commit|revision|rev|sha|tag|release|version|pin(?:ned)?|ref)"
-    r"(?:[ _-]+(?:hash|sha|id))?\**\s*[:=]\s*[\"'`]?(?P<pin>[\w.+-]{1,64})[\"'`,]*\s*$",
-    re.IGNORECASE | re.MULTILINE,
+_PIN_KEY = re.compile(
+    r"(?:upstream[ _-]?)?(?:commit|revision|rev|sha|tag|release|version|pin|pinned|ref)"
+    r"(?:[ _-](?:hash|sha|id))?",
+    re.IGNORECASE,
 )
-_COMMIT = re.compile(r"\b[0-9a-f]{40}\b")
-_PIN_VALUE = re.compile(r"v?\d[\w.+-]{0,63}|[0-9a-f]{7,64}|[\w.-]*\d[\w.+-]*", re.IGNORECASE)
-_SPDX_LINE = re.compile(r"SPDX-License-Identifier:\s*([A-Za-z0-9.+-]{2,40})")
+_COMMIT = re.compile(r"(?<![0-9A-Za-z])[0-9a-f]{40}(?![0-9A-Za-z])")
+# A version, a commit, or a tag such as release-1.2.3. Anything else could be any text.
+_PIN_VALUE = re.compile(
+    r"v?\d{1,8}(?:\.\d{1,8}){1,4}(?:[-+.][A-Za-z0-9.]{1,20})?|v?\d{1,8}"
+    r"|[0-9a-f]{7,40}|[0-9a-f]{64}|[A-Za-z]{1,20}[-_]v?\d{1,8}(?:\.\d{1,8}){1,4}"
+)
+_SPDX_LINE = re.compile(r"SPDX-License-Identifier:[ \t]{0,8}([^\r\n]{2,100})")
+_LICENCE_TOKEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9.+-]{1,39}")
+_LICENCE_WORDS = frozenset(
+    [
+        "the",
+        "mit",
+        "isc",
+        "apache",
+        "bsd",
+        "mozilla",
+        "public",
+        "gnu",
+        "general",
+        "lesser",
+        "affero",
+        "license",
+        "licence",
+        "version",
+        "software",
+        "foundation",
+        "clause",
+        "or",
+        "later",
+        "only",
+        "new",
+        "simplified",
+        "revised",
+    ]
+)
 # (identifier, phrases that must all appear); the first match wins.
 _LICENCE_TEXTS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("Apache-2.0", ("apache license", "version 2.0")),
@@ -105,15 +143,21 @@ class TreeRoot:
 
 
 def _declared_root(parts: Sequence[str], patterns: Iterable[str]) -> TreeRoot | None:
-    """The outermost folder each glob matches; the most specific glob owns the path."""
+    """The outermost folder each glob matches; the most specific folder glob owns the path."""
     best: TreeRoot | None = None
+    best_rank = (False, -1)
     for pattern in patterns:
-        for length in range(1, len(parts) + 1):
-            if matches_glob("/".join(parts[:length]), pattern):
-                # A glob that names a file itself describes the folder the file is in.
-                folder = "/".join(parts[: min(length, len(parts) - 1)]) or "."
-                if best is None or folder.count("/") > best.path.count("/"):
-                    best = TreeRoot(folder, "declared", pattern)
+        # A child report inside a vendored folder gets "**": all of it is one tree.
+        whole = not pattern.replace("\\", "/").replace("*", "").strip("/.") and "**" in pattern
+        for length in range(0 if whole else 1, len(parts) + 1):
+            if whole or matches_glob("/".join(parts[:length]), pattern):
+                # A glob that only names files describes the folder they are in, and
+                # does not split a tree that a folder glob already covers.
+                is_folder = length < len(parts)
+                depth = min(length, len(parts) - 1)
+                if best is None or (is_folder, depth) > best_rank:
+                    best = TreeRoot("/".join(parts[:depth]) or ".", "declared", pattern)
+                    best_rank = (is_folder, depth)
                 break
     return best
 
@@ -177,8 +221,9 @@ class VendoredTree:
     advisories_shared: int | None = None
     secrets: int | None = None
     cryptography: int | None = None
-    other_findings: int = 0
-    licence: dict[str, Any] = field(default_factory=dict)
+    other_findings: int | None = None
+    # None when no file of the tree is in the inventory, so nothing was read.
+    licence: dict[str, Any] | None = None
     upstream: dict[str, Any] | None = None
     details: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
 
@@ -202,11 +247,16 @@ def _read(root: Path, relative: str) -> str:
         return ""
 
 
+def _lines(text: str) -> list[str]:
+    """Bounded lines of an untrusted file; an over-long line is skipped."""
+    return [line for line in text.splitlines()[:MAX_LINES] if len(line) <= MAX_LINE_CHARS]
+
+
 def upstream_identity(value: object) -> str | None:
     """``host/owner/name`` from a repository URL, without credentials, query or fragment."""
     if not isinstance(value, str):
         return None
-    match = _IDENTITY.search(value)
+    match = _IDENTITY.search(value[:MAX_LINE_CHARS])
     if match is None:
         return None
     name = match["name"].rstrip(".").removesuffix(".git")
@@ -215,23 +265,29 @@ def upstream_identity(value: object) -> str | None:
 
 def _pin(value: object) -> str | None:
     text = value.strip() if isinstance(value, str) else ""
-    return text if len(text) <= 64 and _PIN_VALUE.fullmatch(text) else None
+    return text if _PIN_VALUE.fullmatch(text) else None
 
 
 def _marker_upstream(text: str) -> tuple[str | None, str | None]:
-    pin = next((found for m in _PIN_LINE.finditer(text) if (found := _pin(m["pin"]))), None)
-    if pin is None and (commit := _COMMIT.search(text)):
-        pin = commit[0]
-    return upstream_identity(text), pin
+    project = pin = commit = None
+    for line in _lines(text):
+        # A link to the licence is not the upstream.
+        if project is None and not re.search(r"licen[cs]e", line, re.IGNORECASE):
+            project = upstream_identity(line)
+        key, separator, value = line.partition(":" if ":" in line else "=")
+        if pin is None and separator and _PIN_KEY.fullmatch(key.strip(" \t>*#-")):
+            pin = _pin(value.strip(" \t\"'`,*"))
+        if commit is None and (found := _COMMIT.search(line)):
+            commit = found[0]
+    return project, pin or commit
 
 
 def _manifest_upstream(name: str, text: str) -> tuple[str | None, str | None]:
     try:
         if name == "go.mod":
-            module = re.search(
-                r"^module\s+\"?([\w.-]+\.[\w-]+/[\w.-]+/[\w.-]+)", text, re.MULTILINE
-            )
-            return (module[1] if module else None), None
+            pattern = r"module[ \t]{1,8}\"?([\w-]{1,63}(?:\.[\w-]{1,63}){1,8}/[\w.-]{1,100}/[\w.-]{1,100})"
+            modules = (re.match(pattern, line) for line in _lines(text))
+            return next((match[1] for match in modules if match), None), None
         if name == "package.json":
             data = json.loads(text)
             repository = data.get("repository")
@@ -256,10 +312,18 @@ def _manifest_upstream(name: str, text: str) -> tuple[str | None, str | None]:
 def _submodules(root: Path) -> dict[str, str | None]:
     """Submodule path to upstream identity, from the scan root's ``.gitmodules``."""
     found: dict[str, str | None] = {}
-    for section in re.split(r"^\s*\[", _read(root, ".gitmodules"), flags=re.MULTILINE)[1:]:
-        values = dict(re.findall(r"^\s*(path|url)\s*=\s*(.+?)\s*$", section, re.MULTILINE))
-        if values.get("path"):
-            found[values["path"].strip('"/')] = upstream_identity(values.get("url"))
+    path = url = ""
+    for line in [*_lines(_read(root, ".gitmodules")), "["]:
+        if line.lstrip().startswith("["):
+            if path:
+                found[path] = upstream_identity(url)
+            path = url = ""
+            continue
+        key, _, value = line.partition("=")
+        if key.strip() == "path":
+            path = value.strip().strip('"/')
+        elif key.strip() == "url":
+            url = value.strip()
     return found
 
 
@@ -314,10 +378,29 @@ def _upstream(
     }
 
 
+def licence_expression(value: str) -> str | None:
+    """The value when it is only a licence identifier, expression or common name."""
+    text = " ".join(value.split()) if len(value) <= 100 else ""
+    words = re.sub(r"[(),/]", " ", text).split()
+    if not words:
+        return None
+    if all(
+        _LICENCE_TOKEN.fullmatch(word) if index % 2 == 0 else word.upper() in {"OR", "AND", "WITH"}
+        for index, word in enumerate(words)
+    ):
+        return text
+    known = all(
+        word.casefold() in _LICENCE_WORDS
+        or re.fullmatch(r"v?\d[\d.]{0,5}(?:-clause)?", word, re.IGNORECASE)
+        for word in words
+    )
+    return text if known else None
+
+
 def recognize_licence(text: str) -> str | None:
     """An SPDX-style identifier for common licence wording, or None."""
-    if spdx := _SPDX_LINE.search(text):
-        return spdx[1]
+    if (spdx := _SPDX_LINE.search(text)) and (found := licence_expression(spdx[1])):
+        return found
     # The start is enough, and avoids licences quoted later in the file.
     normalized = " ".join(text[:4000].casefold().split())
     return next(
@@ -332,23 +415,49 @@ def _nearest(paths: Iterable[str]) -> list[str]:
 
 
 def _licence(
-    root: Path, paths: Sequence[str], declared: Sequence[DeclaredPackageLicense]
+    root: Path, paths: Sequence[str], declared: Sequence[DeclaredPackageLicense] | None
 ) -> dict[str, Any]:
     files = _nearest(p for p in paths if _LICENCE_NAME.fullmatch(p.rsplit("/", 1)[-1]))
-    nearest = set(_nearest(item.source_path for item in declared))
+    nearest = set(_nearest(item.source_path for item in declared or ()))
     return {
         "files": [
             {"path": path, "identifier": recognize_licence(_read(root, path))}
             for path in files[:MAX_LICENCE_FILES]
         ],
         "files_total": len(files),
-        "declared": sorted({item.license for item in declared if item.source_path in nearest}),
+        # A manifest may hold a whole licence text; only an identifier or name is kept.
+        "declared": sorted(
+            {
+                licence_expression(item.license)
+                or recognize_licence(item.license)
+                or UNRECOGNIZED_LICENCE
+                for item in declared
+                if item.source_path in nearest
+            }
+        )
+        if declared is not None
+        else None,
     }
 
 
+# Analyzers whose findings can name a file outside the secret and cryptography reviews.
+_FINDING_ANALYZERS = (
+    "source_security",
+    "repository_hygiene",
+    "complexity",
+    "observability_standards",
+    "data_layer",
+    "frontend_accessibility",
+    "process_artifacts",
+)
+
+
+def _status(analyzers: Sequence[AnalyzerStatus], name: str) -> str:
+    return next((item.status for item in analyzers if item.name == name), "skipped")
+
+
 def _ran(analyzers: Sequence[AnalyzerStatus], name: str) -> bool:
-    status = next((item.status for item in analyzers if item.name == name), None)
-    return status in {"completed", "partial"}
+    return _status(analyzers, name) in {"completed", "partial"}
 
 
 def _review_rows(review: Mapping[str, Any] | None, key: str) -> list[dict[str, Any]]:
@@ -371,15 +480,31 @@ def build_vendored_trees(
     analyzers: Sequence[AnalyzerStatus] = (),
     declared_licences: Sequence[DeclaredPackageLicense] = (),
     secrets_crypto: Mapping[str, Any] | None = None,
+    advisory_status: str = "skipped",
 ) -> dict[str, Any]:
-    """The per-tree breakdown, the combined vendored totals and what could not be attributed."""
+    """The per-tree breakdown, the combined vendored totals and what could not be attributed.
+
+    ``advisory_status`` is the lookup's own outcome. The analyzer status cannot be used: a
+    successful offline lookup and one that never finished are both ``partial`` there.
+    """
     index = TreeIndex()
     trees: dict[str, VendoredTree] = {}
     paths: dict[str, list[str]] = defaultdict(list)
     licences: dict[str, list[DeclaredPackageLicense]] = defaultdict(list)
-    has_advisories = bool(vulnerabilities) or _ran(analyzers, "vulnerability_lookup")
+    has_advisories = bool(vulnerabilities) or advisory_status == "completed"
     has_secrets = _ran(analyzers, "secret_scan")
     has_crypto = _ran(analyzers, "crypto_review")
+    has_findings = any(_ran(analyzers, name) for name in _FINDING_ANALYZERS)
+    has_declared = _ran(analyzers, "declared_package_licenses")
+    partial_checks = [
+        label
+        for label, partial in (
+            ("advisories", has_advisories and advisory_status != "completed"),
+            ("secrets", _status(analyzers, "secret_scan") == "partial"),
+            ("cryptography", _status(analyzers, "crypto_review") == "partial"),
+        )
+        if partial
+    ]
 
     def tree_of(path: str | None) -> VendoredTree | None:
         found = index.tree_for(path)
@@ -395,6 +520,7 @@ def build_vendored_trees(
                 advisories_shared=0 if has_advisories else None,
                 secrets=0 if has_secrets else None,
                 cryptography=0 if has_crypto else None,
+                other_findings=0 if has_findings else None,
                 details={"advisories": [], "secrets": [], "cryptography": [], "other_findings": []},
             )
         return trees[found.path]
@@ -459,7 +585,7 @@ def build_vendored_trees(
             continue  # Counted from the review rows above.
         for evidence in finding.evidence:
             if tree := tree_of(evidence.path):
-                tree.other_findings += 1
+                tree.other_findings = (tree.other_findings or 0) + 1
                 add_detail(
                     tree,
                     "other_findings",
@@ -476,7 +602,8 @@ def build_vendored_trees(
             for name in paths[path]
             if (name.rpartition("/")[0] or ".") == path
         }
-        tree.licence = _licence(root, paths[path], licences[path])
+        if paths[path]:
+            tree.licence = _licence(root, paths[path], licences[path] if has_declared else None)
         tree.upstream = _upstream(root, index.roots[path], top_files, submodules)
 
     rows = sorted(trees.values(), key=lambda tree: tree.path)
@@ -493,12 +620,16 @@ def build_vendored_trees(
         else None,
         "secrets": _review_total(secrets_crypto, "secrets") if has_secrets else None,
         "cryptography": _review_total(secrets_crypto, "cryptography") if has_crypto else None,
-        "other_findings": sum(tree.other_findings for tree in rows),
+        "other_findings": sum(tree.other_findings or 0 for tree in rows)
+        if any(tree.other_findings is not None for tree in rows)
+        else None,
     }
     return {
         "contract_version": CONTRACT_VERSION,
         "trees": [asdict(tree) for tree in rows],
         "combined": combined,
+        # Checks that ran but did not finish: their counts may be too low.
+        "partial_checks": partial_checks,
         # Report rows for secrets and cryptography are capped; their totals are not.
         "not_attributed": {
             "secrets": max((combined["secrets"] or 0) - sum(tree.secrets or 0 for tree in rows), 0),

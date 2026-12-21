@@ -30,6 +30,10 @@ INTRO = (
 )
 
 
+def _name(tree: Mapping[str, Any]) -> str:
+    return "Whole scanned folder" if tree["path"] == "." else str(tree["path"])
+
+
 def _number(value: object) -> str:
     return f"{value:,}" if isinstance(value, int) else "Not checked"
 
@@ -52,17 +56,21 @@ def _advisories(counts: Mapping[str, int] | None, shared: int | None = 0) -> str
 
 def _licence(tree: Mapping[str, Any]) -> str:
     licence = tree["licence"]
+    if licence is None:
+        return "Not read"
     parts = [
         item["identifier"] or f"Unrecognized text in {item['path']}" for item in licence["files"]
     ]
-    parts += [f"{value} (declared in manifest)" for value in licence["declared"]]
+    parts += [f"{value} (declared in manifest)" for value in licence["declared"] or ()]
+    if not parts and licence["declared"] is None:
+        return "No licence file found; manifests not checked"
     return "; ".join(dict.fromkeys(parts)) or "None found"
 
 
 def _upstream(tree: Mapping[str, Any]) -> str:
     upstream = tree["upstream"]
     if upstream is None:
-        return "Not recorded"
+        return "Not recorded" if tree["files"] else "Not read"
     project = (
         f"{upstream['project']} ({_SOURCES[upstream['project_source']]})"
         if upstream["project"]
@@ -105,6 +113,11 @@ def _total_cells(combined: Mapping[str, Any]) -> list[str]:
 def _notes(data: Mapping[str, Any]) -> list[str]:
     missing = data["not_attributed"]
     notes = []
+    if data["partial_checks"]:
+        notes.append(
+            f"These checks did not finish, so their counts may be too low: "
+            f"{', '.join(data['partial_checks'])}."
+        )
     if missing["secrets"] or missing["cryptography"]:
         notes.append(
             f"{missing['secrets']:,} secret candidate(s) and {missing['cryptography']:,} "
@@ -153,7 +166,7 @@ def _omitted(tree: Mapping[str, Any]) -> int:
     counted: int = (
         sum((tree["advisories"] or {}).values())
         + sum(tree[key] or 0 for key in ("advisories_shared", "secrets", "cryptography"))
-        + tree["other_findings"]
+        + (tree["other_findings"] or 0)
     )
     return max(counted - sum(len(rows) for rows in tree["details"].values()), 0)
 
@@ -177,7 +190,7 @@ def render_vendored_trees_html(
     ]
     for tree in data["trees"]:
         out.append(
-            f'<tr><th scope="row"><a href="#{e(tree["id"])}">{e(tree["path"])}</a></th>'
+            f'<tr><th scope="row"><a href="#{e(tree["id"])}">{e(_name(tree))}</a></th>'
             + "".join(f"<td>{e(cell)}</td>" for cell in _cells(tree))
             + "</tr>"
         )
@@ -193,7 +206,7 @@ def render_vendored_trees_html(
             else f"Found in the conventional third-party folder {tree['rule']}."
         )
         out.append(
-            f'<details id="{e(tree["id"])}"><summary>Details: {e(tree["path"])}</summary>'
+            f'<details id="{e(tree["id"])}"><summary>Details: {e(_name(tree))}</summary>'
             f"<p>{e(rule)}</p>"
         )
         lines = _detail_lines(tree)
@@ -234,7 +247,7 @@ def render_vendored_trees_markdown(
         "|---|---:|---:|---|---|---|---:|---:|---:|",
     ]
     for tree in data["trees"]:
-        name = f"[{cell(tree['path'])}](#{tree['id']})"
+        name = f"[{cell(_name(tree))}](#{tree['id']})"
         lines.append(f"| {name} | " + " | ".join(cell(value) for value in _cells(tree)) + " |")
     lines.append(
         "| All vendored code | "
@@ -242,7 +255,7 @@ def render_vendored_trees_markdown(
         + " |"
     )
     for tree in data["trees"]:
-        lines += ["", f'<a id="{tree["id"]}"></a>', "", f"### {cell(tree['path'])}", ""]
+        lines += ["", f'<a id="{tree["id"]}"></a>', "", f"### {cell(_name(tree))}", ""]
         items = _detail_lines(tree)
         for label, text, url in items:
             lines.append(f"- {f'[{cell(label)}]({url})' if url else cell(label)}: {cell(text)}")
