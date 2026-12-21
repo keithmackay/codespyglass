@@ -89,7 +89,7 @@ These grade repository-level evidence (dependencies, tests, CI, documentation, s
 | Grade | Criterion |
 |---|---|
 | A | The working tree and all reachable Git history were scanned with no candidate; the named rules do not detect every credential format. |
-| B | Only test, example or placeholder candidates remain, or the working tree is clean but Git history was not fully scanned. |
+| B | Only test, example or placeholder candidates or names of secrets remain, or the working tree is clean but Git history was not fully scanned. |
 | C | Only heuristic candidates (secret-named literals or high-entropy values) or medium-severity confirmed formats remain outside test, example and placeholder use. |
 | D | A live-looking credential matches another confirmed token, URL-credential or connection-string format. |
 | F | A live-looking private key or cloud credential matches a confirmed key format in the working tree or scanned Git history; a match is not proof the credential is valid. |

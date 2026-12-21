@@ -94,7 +94,7 @@ def test_secret_values_never_reach_any_artifact_log_or_bundle(tmp_path, capsys, 
 
     results = json.loads(artifacts["results.json"])
     review = results["secrets_crypto_review"]
-    assert results["secrets_crypto_review_contract_version"] == "1.1"
+    assert results["secrets_crypto_review_contract_version"] == "1.2"
     rows = review["secrets"]["findings"]
     rules = {row["rule_id"] for row in rows}
     assert {

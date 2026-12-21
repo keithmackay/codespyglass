@@ -19,6 +19,7 @@ from codespyglass.analyzers.dependencies import Dependency
 from codespyglass.analyzers.inventory import FileInventory
 from codespyglass.analyzers.osv_scanner import PackageLicense, Vulnerability
 from codespyglass.analyzers.package_licenses import DeclaredPackageLicense
+from codespyglass.analyzers.secrets_crypto import secret_assessment
 from codespyglass.file_classification import counts_as_team_code
 
 # Code copied from upstream or produced by a generator (see the cryptography grading rule).
@@ -190,7 +191,7 @@ RUBRICS = {
         "A live-looking private key or cloud credential matches a confirmed key format in the working tree or scanned Git history; a match is not proof the credential is valid.",
         "A live-looking credential matches another confirmed token, URL-credential or connection-string format.",
         "Only heuristic candidates (secret-named literals or high-entropy values) or medium-severity confirmed formats remain outside test, example and placeholder use.",
-        "Only test, example or placeholder candidates remain, or the working tree is clean but Git history was not fully scanned.",
+        "Only test, example or placeholder candidates or names of secrets remain, or the working tree is clean but Git history was not fully scanned.",
         "The working tree and all reachable Git history were scanned with no candidate; the named rules do not detect every credential format.",
     ),
     "security.cryptography": _criteria(
@@ -1216,7 +1217,7 @@ def _exposed_secrets(review: Mapping[str, Any] | None) -> PriorityAssessment:
         summary = (
             f"{total} secret candidate(s): {looking} live-looking"
             + _confirmed_breakdown(part.get("counts"), looking)
-            + f" and {marked} marked test, example or placeholder"
+            + f" and {marked} marked test, example, placeholder or secret name"
             + (f" (the {len(rows)} highest-priority are listed)" if len(rows) < total else "")
             + _origin_breakdown(part.get("counts"), "by_origin")
             + ". A secret is rated the same in team, vendored, generated or unknown-origin "
@@ -1245,11 +1246,7 @@ def _exposed_secrets(review: Mapping[str, Any] | None) -> PriorityAssessment:
             + ("Git history" if row.get("source") == "history" else "working tree")
             + _origin_note(row)
             + "); "
-            + (
-                "live-looking"
-                if row.get("live_looking") is True
-                else "test, example or placeholder"
-            )
+            + secret_assessment(row)
             + "; the value is not recorded.",
             f"finding:{row.get('rule_id')}",
         )

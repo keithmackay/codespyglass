@@ -140,7 +140,7 @@ The engine selects the highest applicable concern (the lowest number), subject t
 | 1 | A live-looking private key or cloud credential matches a confirmed key format in the working tree or scanned Git history; a match is not proof the credential is valid. |
 | 2 | A live-looking credential matches another confirmed token, URL-credential or connection-string format. |
 | 3 | Only heuristic candidates (secret-named literals or high-entropy values) or medium-severity confirmed formats remain outside test, example and placeholder use. |
-| 4 | Only test, example or placeholder candidates remain, or the working tree is clean but Git history was not fully scanned. |
+| 4 | Only test, example or placeholder candidates or names of secrets remain, or the working tree is clean but Git history was not fully scanned. |
 | 5 | The working tree and all reachable Git history were scanned with no candidate; the named rules do not detect every credential format. |
 
 **Origin rule.** Every origin is scanned and every row carries an `origin` label (`team`, `vendored`, `generated` or `unknown`). Origin never changes a secret's level: a live-looking confirmed private key or cloud credential is level 1 (Must fix) in team, vendored, generated or unknown-origin code alike, because a committed credential is exposed wherever it sits. Rows in vendored code also get the hint to update or replace the upstream copy (or report it upstream); rows in generated code, to fix the generator or its source and regenerate.
