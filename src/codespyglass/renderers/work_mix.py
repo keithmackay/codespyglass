@@ -238,6 +238,11 @@ def _coverage(mix: Mapping[str, Any], label: int) -> tuple[str, str]:
             f"The Git history that was read does not cover the full {days:,} days, so this is a "
             "partial view of that period."
         )
+    elif window.get("history_starts_in_window") is True:
+        notes.append(
+            f"The history starts less than {days:,} days ago, so this is a partial view of "
+            "that period."
+        )
     counted = f"{label:,} of {total:,} commits sampled" if sampled else f"{total:,} commits"
     return f"last {days:,} days: {counted}", " ".join(notes)
 

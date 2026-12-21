@@ -14,6 +14,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
+from codespyglass.insights.activity_period import bracketed
 from codespyglass.insights.thresholds import Thresholds, default_thresholds
 
 CONTRACT_VERSION = "1.0"
@@ -517,16 +518,18 @@ def delivery_signals(
     recent = people.get("recent") or {}
     accounts, bus_factor = recent.get("author_accounts"), recent.get("bus_factor")
     window = _window(t.integer("history.recent_days"))
+    periods = (delivery or {}).get("activity_periods") or {}
     bus_best = t.integer("team.bus_factor_best")
     team_target = (
         f"At least {bus_best} author accounts are needed to cover half of the commits in {window}."
     )
     if accounts:
         detail = (
-            f"In {window} {accounts} author account(s) committed; the top account wrote "
+            f"In {window}{bracketed(periods.get('contributors'))} {accounts} author account(s) "
+            "committed; the top account wrote "
             f"{_pct(recent.get('top_author_share'))} of commits, and "
             f"{people.get('active_last_90_days', 0)} were active in the final "
-            f"{t.integer('team.active_days')} days."
+            f"{t.integer('team.active_days')} days{bracketed(periods.get('active_accounts'))}."
         )
         if bus_factor == 1:
             signals.append(
@@ -582,8 +585,9 @@ def delivery_signals(
                 2,
                 "Most of the code was written by people who are no longer active",
                 f"{_pct(inactive)} of changed lines came from accounts with no commit in the last "
-                f"{inactive_days} days of history. Aliases are not merged, so a changed e-mail can "
-                "inflate this.",
+                f"{inactive_days} days of history{bracketed(periods.get('inactive_accounts'))}. "
+                f"Lines are counted over all history read{bracketed(periods.get('history'))}. "
+                "Aliases are not merged, so a changed e-mail can inflate this.",
                 basis="heuristic",
                 action="Recover knowledge of inherited code",
                 how="Identify the areas the current team has not touched, schedule walkthroughs "
@@ -701,8 +705,8 @@ def structure_signals(
                 2 if len(hotspots) >= t.integer("hotspots.many_files") else 3,
                 "Complex files are also the most frequently changed",
                 f"{len(hotspots)} file(s) combine high complexity with frequent change; "
-                f"{worst['path']} changed {worst['recent_commits']} times in {window} with "
-                f"a decision score of {worst['max_decision_score']}. This is where defects are "
+                f"{worst['path']} changed {worst['recent_commits']} times in {window}"
+                f"{bracketed(worst.get('period'))} with a decision score of {worst['max_decision_score']}. This is where defects are "
                 "most likely.",
                 action="Stabilize the high-churn, high-complexity files first",
                 how="Before refactoring, pin current behaviour with tests; then extract the "
@@ -1149,6 +1153,7 @@ def shop_profile(
         )
     people = aggregate.get("people") or {}
     recent = people.get("recent") or {}
+    periods = (delivery or {}).get("activity_periods") or {}
     if recent.get("author_accounts"):
         bus = recent.get("bus_factor")
         tile(
@@ -1156,9 +1161,11 @@ def shop_profile(
             "Who does the work",
             f"{bus} account(s) make half of commits" if bus else "Unknown",
             f"{recent['author_accounts']} author accounts in "
-            f"{_window(t.integer('history.recent_days'))}; "
+            f"{_window(t.integer('history.recent_days'))}"
+            f"{bracketed(periods.get('contributors'))}; "
             f"{people.get('active_last_90_days', 0)} active in the final "
-            f"{t.integer('team.active_days')} days. Top account: "
+            f"{t.integer('team.active_days')} days"
+            f"{bracketed(periods.get('active_accounts'))}. Top account: "
             f"{_pct(recent.get('top_author_share'))} of commits.",
             "bad" if bus == 1 else "warn" if bus == 2 else "good",
         )

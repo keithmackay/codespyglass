@@ -193,3 +193,54 @@ def test_shallow_clone_does_not_claim_to_cover_the_window(tmp_path):
     info = _window(tmp_path, "shallow")
     assert info["commits_in_window"] == 12 and info["history_covers_window"] is False
     assert info["from"] == "2026-05-09"
+
+
+def test_activity_figures_record_the_dates_they_cover(tmp_path, monkeypatch):
+    recent = [f"2026-05-{day:02d}T10:00:00+00:00" for day in range(1, 21)]
+    _history(tmp_path, "busy", ["2024-01-01T10:00:00+00:00", *recent])
+
+    def periods(**kwargs):
+        report = collect_delivery_insights(tmp_path, ["busy"], now=NOW, **kwargs).report
+        return report["activity_periods"]
+
+    full = periods()
+    assert set(full) == {
+        "contributors",
+        "active_accounts",
+        "inactive_accounts",
+        "change_frequency",
+        "history",
+    }
+    assert full["contributors"]["status"] == full["change_frequency"]["status"] == "completed"
+    assert (full["contributors"]["from"], full["contributors"]["to"]) == (
+        "2025-05-20",
+        "2026-05-20",
+    )
+    assert full["history"] == {"from": "2024-01-01", "to": "2026-05-20"}
+    assert periods(since="2026-05-10")["active_accounts"]["reason"] == "not_read"
+
+    monkeypatch.setattr(delivery, "COMMIT_LIMIT", 15)
+    cut = periods()["contributors"]
+    assert cut["status"] == "partial" and cut["reason"] == "not_read"
+    assert cut["from"] == "2026-05-06"
+
+
+def test_file_change_counts_carry_their_own_repository_period(tmp_path):
+    for name, date in (("a", "2024-03-01"), ("b", "2026-05-01")):
+        root = _history(tmp_path, name, [])
+        _commit(root, "core.py", "feat: start", f"{date}T10:00:00+00:00")
+    stats = collect_delivery_insights(
+        tmp_path, ["a", "b"], ["a/core.py", "b/core.py"], now=NOW
+    ).file_stats
+
+    assert stats["a/core.py"].period["to"] == "2024-03-01"
+    assert stats["b/core.py"].period["to"] == "2026-05-01"
+
+
+def test_work_mix_window_says_when_the_history_starts_inside_it(tmp_path):
+    recent = [f"2026-05-{day:02d}T10:00:00+00:00" for day in range(1, 21)]
+    _history(tmp_path, "young", recent)
+    _history(tmp_path, "old", ["2024-01-01T10:00:00+00:00", *recent])
+
+    assert _window(tmp_path, "young")["history_starts_in_window"] is True
+    assert _window(tmp_path, "old")["history_starts_in_window"] is False

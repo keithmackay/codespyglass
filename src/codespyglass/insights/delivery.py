@@ -28,6 +28,7 @@ from codespyglass.git_partial_clone import (
     unreadable_reason,
 )
 from codespyglass.git_stream import GitLogStream, StreamOutcome, stream_notes
+from codespyglass.insights.activity_period import DAY, HistorySpan, measure_period
 from codespyglass.insights.thresholds import Thresholds, default_thresholds
 from codespyglass.repository_activity import _git, _GitResult
 
@@ -139,6 +140,8 @@ class FileStat:
     lines: int = 0
     last_change: int = 0
     author_lines: Counter[str] = field(default_factory=Counter)
+    # Dates recent_commits covers in this file's repository.
+    period: dict[str, Any] | None = None
 
 
 @dataclass
@@ -667,7 +670,10 @@ def _summarize(repos: Sequence[_Repo], now: int, thresholds: Thresholds) -> dict
 
 
 def _file_stats(
-    repos: Sequence[_Repo], source_paths: frozenset[str], thresholds: Thresholds
+    repos: Sequence[_Repo],
+    source_paths: frozenset[str],
+    thresholds: Thresholds,
+    since: int | None = None,
 ) -> tuple[dict[str, FileStat], list[dict[str, Any]]]:
     recent_days = thresholds.integer("history.recent_days")
     min_together = thresholds.integer("coupling.min_commits_together")
@@ -679,6 +685,7 @@ def _file_stats(
             continue
         prefix = "" if repo.path == "." else repo.path.rstrip("/") + "/"
         cutoff = max(commit.committed for commit in repo.commits) - recent_days * 86400
+        period = measure_period([_span(repo)], recent_days, since=since)
         for commit in repo.commits:
             if len(commit.parents) > 1:
                 continue
@@ -690,6 +697,7 @@ def _file_stats(
                 touched.append(full)
                 stat = stats[full]
                 stat.commits += 1
+                stat.period = period
                 stat.recent_commits += commit.committed >= cutoff
                 stat.lines += lines
                 stat.last_change = max(stat.last_change, commit.committed)
@@ -715,6 +723,34 @@ def _file_stats(
             )
     couplings.sort(key=lambda item: (-item["commits_together"], item["left"], item["right"]))
     return dict(stats), couplings
+
+
+def _span(repo: _Repo) -> HistorySpan:
+    stamps = [commit.committed for commit in repo.commits]
+    return HistorySpan(min(stamps, default=None), max(stamps, default=None), repo.history_cut)
+
+
+def _activity_periods(
+    repos: Sequence[_Repo], thresholds: Thresholds, since: int | None
+) -> dict[str, Any]:
+    """Dates behind the contributor and change-frequency figures."""
+    spans = [_span(repo) for repo in repos]
+    recent_days = thresholds.integer("history.recent_days")
+    firsts = [span.first for span in spans if span.first is not None]
+    lasts = [span.last for span in spans if span.last is not None]
+    return {
+        "contributors": measure_period(spans, recent_days, since=since),
+        "active_accounts": measure_period(
+            spans, thresholds.integer("team.active_days"), since=since
+        ),
+        "inactive_accounts": measure_period(
+            spans, thresholds.integer("team.inactive_days"), since=since
+        ),
+        "change_frequency": measure_period(spans, recent_days, since=since, shared_end=False),
+        "history": {"from": _iso(min(firsts))[:10], "to": _iso(max(lasts))[:10]}
+        if firsts and lasts
+        else None,
+    }
 
 
 def _requested_epoch(value: str, *, end: bool) -> int | None:
@@ -808,7 +844,8 @@ def collect_delivery_insights(
         repo.reviewed, repo.reviewed_status = reviewed_labels(
             root if repo.path == "." else root / repo.path
         )
-    stats, couplings = _file_stats(usable, frozenset(source_paths), limits)
+    since_epoch = _requested_epoch(since, end=False) if since else None
+    stats, couplings = _file_stats(usable, frozenset(source_paths), limits, since_epoch)
     report: dict[str, Any] = {
         "version": CONTRACT_VERSION,
         "status": "unavailable"
@@ -826,6 +863,7 @@ def collect_delivery_insights(
             }
             for repo in repos
         ],
+        "activity_periods": _activity_periods(repos, limits, since_epoch),
         "co_change": couplings[:200],
         "work_mix_estimate": build_work_estimate(usable, work_mix_exclude),
         "limitations": [
@@ -861,4 +899,9 @@ def collect_delivery_insights(
         stamp,
         truncated=_period_cut(repos, stamp - WORK_SAMPLE_DAYS * 86400, stamp, since, until),
     )
+    firsts = [commit.committed for repo in usable for commit in repo.commits]
+    if subject_window.get("history_covers_window") and firsts:
+        subject_window["history_starts_in_window"] = (
+            min(firsts) - (stamp - WORK_SAMPLE_DAYS * DAY) >= DAY
+        )
     return DeliveryCollection(report, stats, subjects, subject_window)

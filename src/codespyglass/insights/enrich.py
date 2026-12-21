@@ -96,6 +96,7 @@ def _hotspots(
             "recent_commits": stat.recent_commits,
             "max_decision_score": metrics[path],
             "author_accounts": len(stat.author_lines),
+            "period": stat.period,
             "score": stat.recent_commits * metrics[path],
         }
         for path, stat in stats.items()
