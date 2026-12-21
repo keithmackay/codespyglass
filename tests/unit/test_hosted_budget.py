@@ -509,7 +509,9 @@ def test_bitbucket_budget_stop_keeps_the_pull_requests_read(monkeypatch):
     monkeypatch.setattr(adapter, "_get_json", lambda *_args: (page, "completed", None))
     result = adapter.collect("w", "r", IntegrationConfig("w/r", budget=Budget(1, 900, clock=Clock())), "secret")  # fmt: skip
     assert result.status == "partial" and result.message == (
-        "Read 1 Bitbucket pull request; the provider did not report a total; " + _stopped(1)
+        # Read newest first (sort=-created_on), so the span read is known.
+        "Read 1 Bitbucket pull request over 1 day (2026-01-01 to 2026-01-01); the provider "
+        "did not report a total; " + _stopped(1)
     )
     assert [record.identifier for record in result.evidence] == ["7"]
 
