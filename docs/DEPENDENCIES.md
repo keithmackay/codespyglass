@@ -120,3 +120,35 @@ Advisory matches are by exact package version. CodeSpyglass does not determine w
 The catalog is `src/codespyglass/data/reachability-tools-v1.json` (schema 2.0), validated by `codespyglass.reachability_tools`: a missing field or provenance date, an unknown flag, a non-https/credentialed/query URL, a manifest name containing a path separator, a control character or a duplicate id rejects the whole file, and then nothing is shown. Rendering is render-time only; the `remediation_plan` JSON contract and review overlays are unchanged. CodeSpyglass never runs these tools. Refreshing the catalog is described in `docs/ANALYZER_TOOL_CATALOG.md`.
 
 Snapshot of the catalog as of 2026-12-18: open-source reachability tools (govulncheck for Go; OSV-Scanner call analysis for Rust, experimental; OWASP dep-scan for JVM, JavaScript/TypeScript, Python, PHP, Rust and C#/.NET), open-source advisory-list tools per ecosystem (cargo-audit, cargo-deny, npm/pnpm/yarn audit, pip-audit, `dotnet list package --vulnerable`, composer audit, bundler-audit, Trivy, Grype, OWASP Dependency-Check), tools with caveats (reachsec, Jelly, Eclipse Steady) and commercial or hosted services (Snyk, Semgrep Supply Chain, GitHub Dependabot alerts and its reachability preview, GitLab static reachability, Socket including Coana, Endor Labs, Mend, Sonatype Lifecycle, JFrog Xray, Checkmarx SCA, Black Duck). No open-source reachability tool was verified for Ruby/RubyGems.
+
+## Recorded advisory exceptions
+
+A team may have reviewed an advisory and accepted it for a stated reason. CodeSpyglass reads that record, lists the advisory as **Accepted (recorded)** with its reason and re-check date, and leaves it out of the open count and the dependency grade. The number accepted is stated beside the grade. CodeSpyglass does not judge the reasons.
+
+An exception is applied only when it has a reason and its re-check date has not passed (the date itself still counts as current; an exception without a date is applied and shown as having none). A lapsed exception, one with no reason, or one whose date cannot be read leaves the advisory open and is named in the report. An exception that matches no advisory in a completed lookup is listed as stale; after an incomplete lookup it is listed as not checked.
+
+These records are found automatically, at the scan root and beside in-scope dependency manifests:
+
+| File | What is read |
+|---|---|
+| `osv-scanner.toml` | `[[IgnoredVulns]]`: `id`, `reason`, `ignoreUntil` or `effectiveUntil` |
+| `.trivyignore` | One advisory ID per line, with `exp:YYYY-MM-DD`; the comment block directly above, or on the same line, is the reason. Other Trivy rule IDs are skipped |
+| `.nsprc` | JSON only: `notes`, `expiry`, `active` |
+| `audit-ci.json`, `.jsonc`, `.json5` | `allowlist` entries with `notes`, `expiry`, `active`, by advisory ID or package. An entry without notes has no reason. An entry limited to one dependency path (`ID\|a>b`) is not applied, because the lookup does not record paths |
+| Markdown or CSV table | At the root or in `docs/`, `doc/`, `.github/` or `security/`, named such as `advisory-exceptions.md`, `security-exceptions.csv` or `dependency-advisory-ledger.md` |
+
+A table needs an advisory column (`Advisory`, `ID`, `CVE`) and a `Reason` or `Re-check date` column; a `Package` column (`name`, `name@version` or `ecosystem:name`) is optional and limits the row to that package. Other columns, such as an approver's name, are not copied into the report. Write dates as `YYYY-MM-DD`:
+
+```markdown
+| Advisory | Package | Reason | Re-check date |
+|---|---|---|---|
+| CVE-2019-10906 | jinja2 | Sandboxed templates are not used | 2027-06-30 |
+```
+
+`--advisory-exceptions PATH` adds one more record in any of these formats, from anywhere on disk; a file that cannot be read stops the scan before analysis starts. An automatically found file that cannot be read is named in the report and none of its exceptions are applied.
+
+- An ID also covers its aliases, so a CVE accepts the matching GHSA record.
+- A record at the root or named with `--advisory-exceptions` covers the whole scan, including each project report of a nested layout. One in a subfolder covers that folder and below; if the same package version is also locked outside it, the advisory stays open. In a child project report, a repository-wide exception that matches nothing there is not listed as stale.
+- OSV-Scanner applies an `osv-scanner.toml` beside a lockfile itself and drops those advisories. When such a file has `IgnoredVulns`, CodeSpyglass runs a second lookup with an empty configuration to list them. Advisories hidden by other settings, such as `PackageOverrides`, stay out as before and are counted in the analyzer status.
+
+`results.json` holds the outcome under `advisory_exceptions` (see [Output schema](OUTPUT_SCHEMA.md)). Without a record, nothing in the reports changes.

@@ -13,6 +13,7 @@ from html import escape
 from typing import Any
 
 from codespyglass.advisories import vulnerability_sort_key
+from codespyglass.advisory_exceptions import exceptions_note
 from codespyglass.analyzers.application_layers import (
     LayerClassification,
     application_layer_summary,
@@ -28,6 +29,7 @@ from codespyglass.languages.runner import LIMITATIONS, SourceAnalysis, summaries
 from codespyglass.models import AnalyzerStatus, Finding, MetricAssessment, MetricCoverage, ScanScope
 from codespyglass.priorities import PriorityAssessment, build_priority_assessments
 from codespyglass.renderers.advisory_details import advisory_anchor, render_advisory_preview
+from codespyglass.renderers.advisory_exceptions import render_exceptions
 from codespyglass.renderers.brief import (
     BRIEF_SCRIPT,
     BRIEF_STYLE,
@@ -433,6 +435,7 @@ def render_html_report(
     findings: Sequence[Finding] = (),
     dependencies: Sequence[Dependency] = (),
     vulnerabilities: Sequence[Vulnerability] = (),
+    advisory_exceptions: Mapping[str, Any] | None = None,
     analyzers: Sequence[AnalyzerStatus] = (),
     package_licenses: Sequence[PackageLicense] = (),
     declared_package_licenses: Sequence[DeclaredPackageLicense] = (),
@@ -628,6 +631,8 @@ def render_html_report(
         if vendored_vulnerabilities
         else ""
     )
+    if accepted_note := exceptions_note(advisory_exceptions):
+        vendored_note += f" {accepted_note}"
     if vulnerability_lookup_state == "completed":
         vulnerability_summary = (
             f"{len(vulnerabilities):,} known advisory match(es) "
@@ -1216,6 +1221,8 @@ def render_html_report(
             )
         if group.id == "security-privacy" and vulnerabilities:
             out.append(render_advisory_preview(vulnerabilities, escape=_e))
+        if group.id == "security-privacy" and advisory_exceptions:
+            out.append(render_exceptions(advisory_exceptions))
         if group.id == "dependency-sustainability":
             if dependencies:
                 out.append(

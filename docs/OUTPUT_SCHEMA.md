@@ -26,6 +26,24 @@ Vulnerability results are absent when scanning is disabled or incomplete; check 
 
 Dependency records include `source_path` for a primary manifest and `source_paths` for all manifests that contributed the same ecosystem/package/version/version-kind record.
 
+## Advisory exceptions contract 1.0
+
+Optional top-level `advisory_exceptions` is present only when the repository or
+`--advisory-exceptions` supplies a record of accepted advisories. `vulnerabilities`
+and every count and grade then hold open matches only. The object contains
+`contract_version`, `checked_on` (the UTC date re-check dates were compared with),
+`files` (path, format, folder covered, number of exceptions, read error),
+`open_count` and `accepted_count` (distinct package-version/advisory pairs, aliases
+counted once), and these lists:
+
+- `accepted`: the match, its `exception` (`advisory_ids`, `package`, `reason`,
+  `recheck_on`, `source`) and the full `vulnerabilities` records it removed.
+- `not_applied`: an exception with `status` (`lapsed`, `no_reason`, `unusable` or
+  `outside_folder`), a `detail` sentence and the `matches` it named.
+- `stale` and `not_checked`: exceptions that matched nothing in a completed lookup,
+  or that an incomplete lookup could not check.
+- `notes`: limits of this run, such as advisories hidden by other scanner settings.
+
 ## Run contact metadata
 
 Optional top-level `run_contact` contains exactly `name`, `email`, and `phone`

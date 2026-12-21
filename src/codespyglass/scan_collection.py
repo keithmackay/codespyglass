@@ -13,6 +13,7 @@ from html import escape
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from codespyglass.advisory_exceptions import inherited_exception_files
 from codespyglass.analyzers.inventory import FileInventory
 from codespyglass.discovery import is_excluded_path
 from codespyglass.path_globs import matches_glob_subtree
@@ -443,6 +444,8 @@ def write_scan_collection(
     _preflight(output, plans, force=bool(scan_kwargs.get("force", False)))
     output.mkdir(parents=True, exist_ok=True)
     started = datetime.now(UTC).isoformat()
+    # Repository-wide advisory exceptions also apply inside each child project's report.
+    exceptions = inherited_exception_files(root, scan_kwargs.get("advisory_exceptions"), excludes)
     records: list[dict[str, Any]] = []
     for plan in plans:
         try:
@@ -492,6 +495,8 @@ def write_scan_collection(
                     [], "completed", [], plan.project.is_git_repository, 1
                 ),
                 _collection_dispatch=False,
+                advisory_exceptions=None,
+                _inherited_exceptions=exceptions,
                 _collection_exclude_paths=tuple(dict.fromkeys(extra_paths)),
             )
             if plan.project.id == "root":
