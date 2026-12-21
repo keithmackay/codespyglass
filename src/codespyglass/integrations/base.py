@@ -6,16 +6,26 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from typing import Any, Literal, Protocol
 
+from codespyglass.hosted_budget import Budget
+
 IntegrationState = Literal["completed", "partial", "skipped", "failed"]
 
 
 @dataclass(frozen=True)
 class IntegrationConfig:
-    """Explicit target and time window; credentials are resolved separately."""
+    """Explicit target and time window; credentials are resolved separately.
+
+    `budget` (optional) is the request and time budget (`--hosted-max-requests`,
+    `--hosted-max-seconds` on `codespyglass integrate`):
+    each request of the adapter's page loops takes one from it, and once it is spent the
+    read stops as partial with the reason in the result's message. Without one, only the
+    adapter's page cap and request timeout bound the read.
+    """
 
     target: str
     since: datetime | None = None
     until: datetime | None = None
+    budget: Budget | None = field(default=None, compare=False, repr=False)
 
 
 @dataclass(frozen=True)

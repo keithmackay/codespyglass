@@ -9,6 +9,7 @@ import urllib.parse
 import urllib.request
 from datetime import UTC, datetime
 
+from codespyglass.hosted_budget import Budget, take_or_note
 from codespyglass.integrations.azure_token import azure_devops_token
 from codespyglass.integrations.base import (
     HostedEvidence,
@@ -98,6 +99,16 @@ class AzureDevOpsGitAdapter:
                     "api-version": API_VERSION,
                 }
             )
+            stopped = take_or_note(config.budget, "Azure DevOps Git pull requests")
+            if stopped is not None:
+                return IntegrationResult(
+                    "azure_devops_git",
+                    target,
+                    "partial",
+                    self.capabilities,
+                    evidence=evidence,
+                    message=stopped,
+                )
             payload, status, message = self._get_json(f"{base_url}?{query}", token)
             if status != "completed":
                 return IntegrationResult(
@@ -244,12 +255,16 @@ def collect_azure_devops_git(
     since: datetime | None = None,
     until: datetime | None = None,
     token: str | None = None,
+    budget: Budget | None = None,
 ) -> IntegrationResult:
-    """Run explicit Azure DevOps Git collection using `ADO_TOKEN` by default."""
+    """Run explicit Azure DevOps Git collection using `ADO_TOKEN` by default.
+
+    `budget` (optional) bounds the requests and seconds; see IntegrationConfig.
+    """
     return AzureDevOpsGitAdapter().collect(
         organization,
         project,
         repository,
-        IntegrationConfig(target=repository, since=since, until=until),
+        IntegrationConfig(target=repository, since=since, until=until, budget=budget),
         token or azure_devops_token(),
     )

@@ -82,7 +82,8 @@ example `--hosted-signals pr-checks,pipelines`, or `none`).
 
 Each group reads its whole window (for example every pull request merged in the last 90 days, or
 every workflow run of the last 365 days), not a fixed number of pages. One scan's GitHub requests,
-flow included, share one budget: `--hosted-max-requests N` (default 2,000, at most 50,000).
+flow included, share one budget: `--hosted-max-requests N` (default 2,000, at most 50,000). The
+budget is per provider: Azure DevOps gets its own budget of the same size, reported separately.
 Collection also stops when GitHub reports fewer than 10% of its hourly limit left (at least 100),
 so the token keeps room for other tools. A group is reported `partial` only when the budget, that
 reserve or the safety bound of 200 pages per list (counted in rows at the list's first page size)
@@ -114,11 +115,13 @@ Two more limits keep a busy repository from holding up the scan. `--hosted-max-r
 slice or page is read, the statistics cover the newest runs and the days they span, and the brief
 says so ("these figures cover the newest 4,980 runs over 21 days"); the `window` block records
 `run_cap`, `run_cap_reached`, `runs_read`, `runs_total`, `covered_days`, `complete: false` and
-`incomplete_reason`. `--hosted-max-seconds N` (default 900) is a wall-clock budget for the hosted
-stage: when it runs out, groups already read are kept, the group in progress keeps what it read and
+`incomplete_reason`. `--hosted-max-seconds N` (default 900, at most 86,400) is a wall-clock budget
+for the hosted stage, counted from when it starts and applied to every provider (GitHub and Azure
+DevOps): when it runs out, groups already read are kept, the group in progress keeps what it read and
 is `partial` with the reason, and groups not started are `skipped` with the reason
 (`github.request_budget.stopped_by` is `time`). During a long hosted read CodeSpyglass prints the
 repository label, the group and the requests used to standard error, at most every 30 seconds.
+`--hosted-max-runs` is GitHub-only (workflow runs).
 
 The GitHub CLI's default token covers everything except project boards. To add those, run
 `gh auth refresh -s read:project` (optional; verified live: with it CodeSpyglass reads the repository's
@@ -322,6 +325,19 @@ pull requests per repository and throttling were not exercised. The pipeline and
 added about 40 requests and 10 seconds on the same project, and also contact
 `analytics.dev.azure.com` and `advsec.dev.azure.com` when those scopes are granted.
 
+Azure DevOps has its own request budget, `--hosted-max-requests N` (default 2,000, at most 50,000),
+shared by the pull-request, review-thread and work-item reads and the pipeline and policy groups,
+and stops once `--hosted-max-seconds` (default 900) has passed since the hosted stage began. Each
+HTTP call, a retry included, counts. When either runs out, pull requests and work items already
+read are kept and the repository's reason says what stopped it ("Stopped by the request budget
+(2,000 requests, --hosted-max-requests); only the newest 1,000 pull requests were collected."), a
+repository not reached says "Not read: ...", the group in progress keeps what it read and is
+`partial`, and groups and projects not started are `skipped`, each with the reason.
+`azure_devops.request_budget` records `max_requests`, `used`, `stopped_by` (`budget`, `time`,
+`rate_limited` or null) and `max_seconds`, in the same shape as GitHub's (the GitHub-only
+`max_runs`, `rate_limit_reserve` and `lowest_rate_limit_remaining` are null). Progress goes to
+standard error at most every 30 seconds.
+
 [Executive brief, insights and AI review](docs/EXECUTIVE_BRIEF.md#azure-devops-setup-guide) has
 the endpoints, accepted remote URLs, troubleshooting and the older `codespyglass integrate` commands.
 
@@ -451,14 +467,29 @@ for the full table of what the model adds, step by step.
 
 For direct website-only CLI runs (outside the guided combined flow), no source
 code or website login is needed. Install Node.js 22.19 or newer, then prepare
-the optional tools once:
+the optional tools once (run it again after upgrading CodeSpyglass, because the tools cache changes with the runner):
 
 ```bash
 bash codespyglass.sh web tools prepare
 bash codespyglass.sh web --interactive --open
+bash codespyglass.sh web https://example.com --device desktop --output website-report
 ```
 
-On Windows use `CodeSpyglass.cmd web` with the same arguments. Installed Python packages also provide `codespyglass-web` directly. Local Lighthouse and axe-core run by default; `--all` additionally sends the public URL to Google PageSpeed Insights. Each selected check has its own findings, coverage, versions and limits in a portable HTML/JSON report. See [Website assessment](docs/WEBSITE_ASSESSMENT.md) for unattended runs, API keys, installation prerequisites and license details.
+On Windows use `CodeSpyglass.cmd web` with the same arguments. Installed Python packages also provide `codespyglass-web` directly. Local Lighthouse and axe-core run by default. Each selected check has its own findings, coverage, versions and limits in a portable HTML/JSON report, plus a Markdown copy (`report.md`). See [Website assessment](docs/WEBSITE_ASSESSMENT.md) for unattended runs, API keys, installation prerequisites and license details.
+
+| Option | What it does |
+|---|---|
+| `--lighthouse`, `--axe` | Run only the named local check (both run by default). |
+| `--pagespeed`, `--all` | Also run Google PageSpeed Insights, which **sends the public URL to Google**. `--all` is the local checks plus PageSpeed. |
+| `--device mobile\|desktop` | Device profile for the lab run; the "good" thresholds shown with each metric follow the device. |
+| `--finding-detail` | Opt in to page-specific evidence for each local finding (see below). Off by default. |
+| `--browser PATH` | Use an alternate Chromium executable; its actual version and comparison limits are recorded. |
+| `--interactive`, `--open` | Prompt for the URL, optional hosted check and contact; open the report when done. |
+| `--contact-name`, `--contact-email`, `--contact-phone`, `--use-saved-contact` | The run contact shown in the report header, as for repository scans. |
+
+**Why each fix was flagged.** Every fix in the report, in the opening "Fix in this order" list and in the full findings, carries a **Why this was flagged for this site** block. For Lighthouse and PageSpeed it shows the measured value and any potential savings, and for the five lab metrics (first contentful paint, largest contentful paint, Speed Index, total blocking time, cumulative layout shift) the device's "good" threshold. For axe it lists the failing checks for each of the first affected elements with a short explanation of each check. This default detail uses only numbers and fixed wording: no page text, URLs or attribute values are stored.
+
+**Opt-in finding detail.** `--finding-detail` (or answering yes in the interactive flow) adds bounded, cleaned page evidence: element selectors, short HTML excerpts, resource URLs with query strings and credentials removed, axe failure summaries and the top Lighthouse detail items. It is pattern-cleaned, not guaranteed free of sensitive text, so review a detailed report before emailing or uploading it. The report and `results.json` state whether detail was included, so its absence is never read as "nothing found". The guided `codespyglass start` flow does not offer it yet, and PageSpeed results never include page evidence. See [Privacy](docs/PRIVACY.md#website-reports-and-opt-in-finding-detail).
 
 ## Advanced installation and language coverage
 

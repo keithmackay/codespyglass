@@ -10,6 +10,7 @@ import urllib.parse
 import urllib.request
 from datetime import UTC, datetime
 
+from codespyglass.hosted_budget import Budget, budget_note, take_or_note
 from codespyglass.integrations.base import (
     HostedEvidence,
     IntegrationCapabilities,
@@ -48,6 +49,7 @@ class GitLabAdapter:
         if parsed.path not in {"", "/"} or parsed.query or parsed.fragment:
             raise ValueError("GitLab host must be an HTTPS origin without credentials or a path")
         self.origin = f"https://{parsed.netloc.lower()}"
+        self.budget: Budget | None = None  # the current collection's budget (IntegrationConfig)
 
     def collect(
         self,
@@ -85,6 +87,7 @@ class GitLabAdapter:
         query = urllib.parse.urlencode({"state": "all", "scope": "all", "per_page": PAGE_SIZE})
         evidence: list[HostedEvidence] = []
         partial = False
+        self.budget = config.budget
         merge_requests, status, message = self._collect_endpoint(
             f"/api/v4/projects/{project_id}/merge_requests?{query}", token
         )
@@ -160,7 +163,16 @@ class GitLabAdapter:
             "partial" if partial else "completed",
             self.capabilities,
             sorted(evidence, key=lambda record: (record.kind, record.identifier)),
-            "Some approval or issue details were unavailable." if partial else None,
+            " ".join(
+                filter(
+                    None,
+                    [
+                        "Some approval or issue details were unavailable." if partial else None,
+                        budget_note(config.budget),
+                    ],
+                )
+            )
+            or None,
         )
 
     @staticmethod
@@ -172,6 +184,9 @@ class GitLabAdapter:
         return not ((since and timestamp < since) or (until and timestamp > until))
 
     def _collect_object(self, path: str, token: str) -> tuple[dict[str, object], str, str | None]:
+        stopped = take_or_note(self.budget, "GitLab approvals")
+        if stopped is not None:
+            return {}, "partial", stopped
         try:
             payload = self._request_json(f"{self.origin}{path}", token)
         except _ApiFailure as exc:
@@ -190,6 +205,9 @@ class GitLabAdapter:
                 return collected, "completed", None
             if not self._same_origin(next_url):
                 return collected, "partial", "GitLab pagination returned an unexpected host."
+            stopped = take_or_note(self.budget, "GitLab lists")
+            if stopped is not None:
+                return collected, "partial", stopped
             try:
                 payload, link = self._request_json_with_link(next_url, token)
             except _ApiFailure as exc:
@@ -268,9 +286,13 @@ def collect_gitlab(
     until: datetime | None = None,
     host: str = "https://gitlab.com",
     token: str | None = None,
+    budget: Budget | None = None,
 ) -> IntegrationResult:
-    """Run explicit GitLab collection using `GITLAB_TOKEN` by default."""
+    """Run explicit GitLab collection using `GITLAB_TOKEN` by default.
+
+    `budget` (optional) bounds the requests and seconds; see IntegrationConfig.
+    """
     return GitLabAdapter(host).collect(
-        IntegrationConfig(target=project, since=since, until=until),
+        IntegrationConfig(target=project, since=since, until=until, budget=budget),
         token or os.environ.get("GITLAB_TOKEN"),
     )

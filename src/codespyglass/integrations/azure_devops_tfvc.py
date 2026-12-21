@@ -9,6 +9,7 @@ import urllib.parse
 import urllib.request
 from datetime import UTC, datetime
 
+from codespyglass.hosted_budget import Budget, take_or_note
 from codespyglass.integrations.azure_token import azure_devops_token
 from codespyglass.integrations.base import (
     HostedEvidence,
@@ -95,6 +96,16 @@ class AzureDevOpsTfvcAdapter:
             if until:
                 params["searchCriteria.toDate"] = until.isoformat().replace("+00:00", "Z")
             query = urllib.parse.urlencode(params)
+            stopped = take_or_note(config.budget, "TFVC changesets")
+            if stopped is not None:
+                return IntegrationResult(
+                    "azure_devops_tfvc",
+                    target,
+                    "partial",
+                    self.capabilities,
+                    evidence=evidence,
+                    message=stopped,
+                )
             payload, status, message = self._get_json(f"{endpoint}?{query}", token)
             if status != "completed":
                 return IntegrationResult(
@@ -222,12 +233,18 @@ def collect_azure_devops_tfvc(
     until: datetime | None = None,
     token: str | None = None,
     host: str | None = None,
+    budget: Budget | None = None,
 ) -> IntegrationResult:
-    """Collect TFVC changeset metadata for one explicitly selected project."""
+    """Collect TFVC changeset metadata for one explicitly selected project.
+
+    `budget` (optional) bounds the requests and seconds; see IntegrationConfig.
+    """
     return AzureDevOpsTfvcAdapter().collect(
         organization,
         project,
-        IntegrationConfig(target=f"{organization}/{project}", since=since, until=until),
+        IntegrationConfig(
+            target=f"{organization}/{project}", since=since, until=until, budget=budget
+        ),
         token or azure_devops_token(),
         host,
     )
