@@ -1,217 +1,234 @@
-"""HTML and Markdown for the separate assessment of vendored trees."""
+"""HTML and Markdown for vendored trees assessed in their own right."""
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
-from html import escape
+from collections.abc import Callable, Mapping
 from typing import Any
 
-from codespyglass.renderers.markdown_text import escape_markdown
-
-TITLE = "Vendored code, assessed separately"
+TITLE = "Vendored trees, assessed separately"
+INTRO = (
+    "These trees are vendored code. Nothing here counts toward the grades, totals or hotspots of "
+    "the team's own code. Function ratings use the same 1-5 scale as first-party code, where 5 is "
+    "best."
+)
 Table = tuple[str, list[str], list[list[str]]]
 
 
-def _count(listing: Mapping[str, Any]) -> str:
-    return f"{'at least ' if listing.get('at_least') else ''}{int(listing.get('total') or 0):,}"
+def _name(tree: Mapping[str, Any]) -> str:
+    return "Whole scanned folder" if tree["path"] == "." else str(tree["path"])
 
 
 def _place(row: Mapping[str, Any]) -> str:
-    line = row.get("line")
-    return f"{row.get('path')}:{line}" if line else str(row.get("path"))
+    return f"{row['path']}:{row['line']}" if row.get("line") else str(row["path"])
 
 
-def _checked(listing: Mapping[str, Any], noun: str) -> str:
-    """A zero is only stated for a check that ran to completion."""
-    status = listing.get("status")
-    if status in {"skipped", "not_run", "unavailable", "failed"} and not listing.get("total"):
-        return f"{noun}: not checked in this scan."
-    note = "" if status == "completed" else " The check was incomplete, so there may be more."
-    return f"{noun}: {_count(listing)}.{note}"
+def _recorded(row: Mapping[str, Any], partial: list[str]) -> list[str]:
+    """Counts the per-tree breakdown already holds; a check that did not run is never 0."""
+    advisories = row["advisories"]
+    counts = (
+        ("Advisory matches", "advisories", sum(advisories.values()) if advisories else advisories),
+        ("Secret candidates", "secrets", row["secrets"]),
+        ("Cryptography matches", "cryptography", row["cryptography"]),
+    )
+    facts = [
+        f"Size: {row['files']:,} files, {row['lines']:,} lines ({row['loc']:,} not blank).",
+        *(
+            f"{label}: not checked."
+            if count is None
+            else f"{label}: {count:,}."
+            + (" The check did not finish, so there may be more." if key in partial else "")
+            for label, key, count in counts
+        ),
+    ]
+    if row["advisories_shared"]:
+        facts.append(
+            f"Advisory matches counted under another lockfile: {row['advisories_shared']:,}."
+        )
+    return facts
 
 
 def _facts(tree: Mapping[str, Any]) -> list[str]:
-    size, complexity = tree["size"], tree["complexity"]
-    formats = ", ".join(
-        f"{row['name']} {row['nonblank_lines']:,}" for row in size["formats"][:5]
-    )
+    complexity, patterns = tree["complexity"], tree["code_patterns"]
     facts = [
-        f"Size: {size['files']:,} files, {size['nonblank_lines']:,} nonblank lines"
-        + (f" ({formats})." if formats else ".")
+        f"Complexity: {complexity['functions']:,} functions measured; "
+        f"{complexity['files_measured']:,} of {complexity['files_with_functions']:,} files with "
+        "functions were fully measured."
+        if complexity["functions"]
+        else "Complexity: no function could be measured in this tree."
     ]
-    if tree["generated_files_left_out"]:
-        facts.append(
-            f"{tree['generated_files_left_out']:,} generated or build-output file(s) in this "
-            "tree are left out."
-        )
-    if complexity["functions"]:
-        facts.append(
-            f"Complexity: {complexity['functions']:,} functions measured in "
-            f"{complexity['files_measured']:,} of {complexity['files_with_functions']:,} files."
-        )
-    else:
-        facts.append("Complexity: no function could be measured in this tree.")
-    hotspots = tree["hotspots"]
-    if hotspots["status"] != "completed":
+    if tree["hotspots"] is None:
         facts.append("Change hotspots: not checked, because Git history was not read.")
-    elif not hotspots["rows"]:
+    elif not tree["hotspots"]:
         facts.append(
-            "Change hotspots: no file is both complex and often changed in this repository's "
-            "history. Changes made upstream are not visible here."
+            "Change hotspots: no file is both complex and often changed in this repository. "
+            "Changes made in the upstream project are not visible here."
         )
-    facts.append(f"Duplicate code: not measured. {tree['duplication']['reason']}")
-    checked, total = tree["source_files_checked"], tree["source_files"]
     facts.append(
-        f"Risky code patterns to review: {_count(tree['source_patterns'])} "
-        f"({checked:,} of {total:,} source files checked)."
-        if checked
-        else "Risky code patterns: not checked; no source file in this tree has a rule set."
+        f"Risky code patterns to review: {patterns['total']:,} "
+        f"({patterns['files_checked']:,} of {tree['source_files']:,} source files checked)."
+        if patterns["files_checked"]
+        else "Risky code patterns: not checked; no source file in this tree could be checked."
     )
-    facts.append(_checked(tree["dependencies"], "Declared dependencies"))
-    facts.append(_checked(tree["advisories"], "Known advisories"))
-    facts.append(_checked(tree["secrets"], "Possible secrets"))
-    facts.append(_checked(tree["cryptography"], "Cryptography findings"))
+    dependencies = tree["dependencies"]
+    facts.append(
+        "Declared dependencies: not checked."
+        if dependencies is None
+        else f"Declared dependencies: {dependencies['total']:,}."
+    )
+    facts.append(f"Duplicate code: not measured. {tree['duplication']['reason']}")
     return facts
 
 
 def _tables(tree: Mapping[str, Any]) -> list[Table]:
-    tables: list[Table] = []
-    checks = [row for row in tree["complexity"]["checks"] if row["worst"] is not None]
-    if checks:
-        tables.append(
-            (
-                "Function checks",
-                ["Check", "Rating (1-5, 5 is best)", "Worst", "Over the review limit"],
-                [
-                    [
-                        row["title"],
-                        "not rated" if row["level"] is None else str(row["level"]),
-                        f"{row['worst']:,} {row['unit']}",
-                        f"{row['over_limit']:,} (limit {row['review_limit']:,})",
-                    ]
-                    for row in checks
-                ],
-            )
-        )
-        examples = [
-            [row["title"], _place(example), f"{example['value']:,} {row['unit']}"]
-            for row in checks
-            for example in row["examples"]
-        ]
-        if examples:
-            tables.append(("Functions to look at first", ["Check", "Where", "Value"], examples))
-    if tree["hotspots"]["rows"]:
-        tables.append(
-            (
-                "Change hotspots",
-                ["File", "Changes", "Worst decision score", "Authors"],
-                [
-                    [
-                        str(row["path"]),
-                        str(row["recent_commits"]),
-                        str(row["max_decision_score"]),
-                        str(row["author_accounts"]),
-                    ]
-                    for row in tree["hotspots"]["rows"]
-                ],
-            )
-        )
-    for key, title, columns in (
-        ("source_patterns", "Risky code patterns to review", ("rule_id",)),
-        ("advisories", "Known advisories", ("advisory_id", "package", "version", "severity")),
-        ("secrets", "Possible secrets", ("title", "severity", "source")),
-        ("cryptography", "Cryptography findings", ("title", "severity")),
-    ):
-        listing = tree[key]
-        if not listing["rows"]:
-            continue
+    checks = tree["complexity"]["checks"]
+    listed = tree["code_patterns"], tree["dependencies"] or {"rows": [], "total": 0}
+
+    def heading(title: str, listing: Mapping[str, Any]) -> str:
         shown = len(listing["rows"])
-        heading = title if shown == listing["total"] else f"{title} (first {shown})"
-        tables.append(
-            (
-                heading,
-                ["Where", *(name.replace("_", " ").capitalize() for name in columns)],
+        return title if shown == listing["total"] else f"{title} (first {shown})"
+
+    tables: list[Table] = [
+        (
+            "Function checks",
+            ["Check", "Rating", "Worst", "Over the review limit"],
+            [
                 [
-                    [
-                        str(row["source_path"]) if key == "advisories" else _place(row),
-                        *(str(row.get(name) or "unknown") for name in columns),
-                    ]
-                    for row in listing["rows"]
-                ],
-            )
-        )
-    return tables
-
-
-def _trees(insights: Mapping[str, Any]) -> tuple[str, Sequence[Mapping[str, Any]]]:
-    section = insights.get("vendored_assessment")
-    if not isinstance(section, Mapping):
-        return "", []
-    return str(section.get("basis") or ""), section.get("trees") or []
-
-
-def _name(tree: Mapping[str, Any]) -> str:
-    # A nested project report inside a vendored folder is assessed whole.
-    return "Everything in this report" if tree["pattern"] == "**" else str(tree["pattern"])
-
-
-def render_vendored_assessment(insights: Mapping[str, Any]) -> str:
-    """The section, or an empty string when no tree was selected for assessment."""
-    basis, trees = _trees(insights)
-    if not trees:
-        return ""
-    out = [
-        '<section id="vendored-assessment" aria-labelledby="vendored-assessment-heading">'
-        f'<h3 id="vendored-assessment-heading">{escape(TITLE)}</h3>'
-        f'<p class="brief-note">{escape(basis)}</p>'
-    ]
-    for tree in trees:
-        out.append(
-            "<details class=brief-more open><summary>Vendored: "
-            f"<code>{escape(_name(tree))}</code></summary>"
-        )
-        if tree["reason"]:
-            out.append(f"<p>{escape(tree['reason'])}</p>")
-        out.append(
-            "<ul>" + "".join(f"<li>{escape(fact)}</li>" for fact in _facts(tree)) + "</ul>"
-        )
-        for title, header, rows in _tables(tree):
-            head = "".join(f'<th scope="col">{escape(name)}</th>' for name in header)
-            body = "".join(
-                "<tr>" + "".join(f"<td>{escape(cell)}</td>" for cell in row) + "</tr>"
-                for row in rows
-            )
-            out.append(
-                f"<table><caption>{escape(title)}</caption><thead><tr>{head}</tr></thead>"
-                f"<tbody>{body}</tbody></table>"
-            )
-        out.append("</details>")
-    out.append("</section>")
-    return "".join(out)
-
-
-def render_vendored_assessment_markdown(insights: Mapping[str, Any]) -> list[str]:
-    basis, trees = _trees(insights)
-    if not trees:
-        return []
-    lines = [f"### {TITLE}", "", escape_markdown(basis), ""]
-    for tree in trees:
-        lines.extend([f"#### Vendored: {escape_markdown(_name(tree))}", ""])
-        if tree["reason"]:
-            lines.extend([escape_markdown(tree["reason"]), ""])
-        lines.extend(f"- {escape_markdown(fact)}" for fact in _facts(tree))
-        lines.append("")
-        for title, header, rows in _tables(tree):
-            lines.extend(
-                [
-                    f"**{escape_markdown(title)}**",
-                    "",
-                    f"| {' | '.join(header)} |",
-                    "|" + "---|" * len(header),
+                    check["title"],
+                    "Not rated" if check["level"] is None else f"{check['level']} of 5",
+                    f"{check['worst']:,} {check['unit']}",
+                    f"{check['over_limit']:,} (limit {check['review_limit']:,})",
                 ]
+                for check in checks
+            ],
+        ),
+        (
+            "Functions to look at first",
+            ["Check", "Where", "Value"],
+            [
+                [check["title"], _place(example), f"{example['value']:,} {check['unit']}"]
+                for check in checks
+                for example in check["examples"]
+            ],
+        ),
+        (
+            "Change hotspots",
+            ["File", "Changes", "Worst decision score", "Authors"],
+            [
+                [
+                    str(row[key])
+                    for key in ("path", "recent_commits", "max_decision_score", "author_accounts")
+                ]
+                for row in tree["hotspots"] or ()
+            ],
+        ),
+        (
+            heading("Risky code patterns to review", listed[0]),
+            ["Rule", "Where"],
+            [[str(row["rule_id"]), _place(row)] for row in listed[0]["rows"]],
+        ),
+        (
+            heading("Declared dependencies", listed[1]),
+            ["Package", "Version", "Ecosystem"],
+            [
+                [str(row[key] or "Not stated") for key in ("name", "version", "ecosystem")]
+                for row in listed[1]["rows"]
+            ],
+        ),
+    ]
+    return [table for table in tables if table[2]]
+
+
+def _unmatched(data: Mapping[str, Any]) -> list[str]:
+    return [
+        f"No inventoried vendored file matched --assess-vendored {pattern}. Folders such as "
+        "vendor/ and node_modules/ are not inventoried."
+        for pattern in data["unmatched_patterns"]
+    ]
+
+
+def _parts(
+    insights: Mapping[str, Any] | None, breakdown: Mapping[str, Any] | None
+) -> tuple[Mapping[str, Any], dict[str, Mapping[str, Any]], list[str]] | None:
+    data = (insights or {}).get("vendored_assessment")
+    if not isinstance(data, Mapping):
+        return None
+    rows = {row["id"]: row for row in (breakdown or {}).get("trees", ())}
+    return data, rows, list((breakdown or {}).get("partial_checks", ()))
+
+
+def render_vendored_assessment_html(
+    insights: Mapping[str, Any] | None,
+    breakdown: Mapping[str, Any] | None,
+    *,
+    escape: Callable[[object], str],
+) -> str:
+    """The section, or an empty string when no tree was selected for assessment."""
+    parts = _parts(insights, breakdown)
+    if parts is None:
+        return ""
+    data, rows, partial = parts
+    e = escape
+    out = [
+        (
+            '<section class="section" id="vendored-assessment" '
+            'aria-labelledby="vendored-assessment-heading">'
+        ),
+        f'<h2 id="vendored-assessment-heading">{e(TITLE)}</h2>',
+        f"<p>{e(INTRO)}</p>",
+        *(f"<p>{e(note)}</p>" for note in _unmatched(data)),
+    ]
+    for tree in data["trees"]:
+        row = rows.get(tree["tree_id"])
+        facts = [*(_recorded(row, partial) if row else ()), *_facts(tree)]
+        out.append(f"<h3>Vendored: {e(_name(tree))}</h3><ul>")
+        out.extend(f"<li>{e(fact)}</li>" for fact in facts)
+        out.append("</ul>")
+        if row:
+            out.append(
+                f'<p><a href="#{e(row["id"])}">Advisories, secrets and cryptography matches in '
+                f"{e(_name(tree))}</a></p>"
             )
-            lines.extend(
-                f"| {' | '.join(escape_markdown(cell) for cell in row)} |" for row in rows
+        for title, header, body in _tables(tree):
+            out.append(
+                f'<div class="table-wrap" role="group" aria-label="{e(title)}" tabindex="0">'
+                f"<table><caption>{e(title)}</caption><thead><tr>"
+                + "".join(f'<th scope="col">{e(name)}</th>' for name in header)
+                + "</tr></thead><tbody>"
+                + "".join(
+                    "<tr>" + "".join(f"<td>{e(cell)}</td>" for cell in cells) + "</tr>"
+                    for cells in body
+                )
+                + "</tbody></table></div>"
             )
-            lines.append("")
+    out.append("</section>")
+    return "\n".join(out)
+
+
+def render_vendored_assessment_markdown(
+    insights: Mapping[str, Any] | None,
+    breakdown: Mapping[str, Any] | None,
+    *,
+    cell: Callable[[str], str],
+) -> list[str]:
+    """The same section for ``report.md``."""
+    parts = _parts(insights, breakdown)
+    if parts is None:
+        return []
+    data, rows, partial = parts
+    lines = ["", f"## {TITLE}", "", cell(INTRO)]
+    for note in _unmatched(data):
+        lines += ["", cell(note)]
+    for tree in data["trees"]:
+        row = rows.get(tree["tree_id"])
+        facts = [*(_recorded(row, partial) if row else ()), *_facts(tree)]
+        lines += ["", f"### Vendored: {cell(_name(tree))}", "", *(f"- {cell(f)}" for f in facts)]
+        if row:
+            lines += [
+                "",
+                f"[Advisories, secrets and cryptography matches in this tree](#{row['id']})",
+            ]
+        for title, header, body in _tables(tree):
+            lines += ["", f"**{cell(title)}**", "", f"| {' | '.join(header)} |"]
+            lines.append("|" + "---|" * len(header))
+            lines += [f"| {' | '.join(cell(value) for value in cells)} |" for cells in body]
     return lines

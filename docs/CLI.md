@@ -33,7 +33,7 @@ of Y files; first-party coverage N%" in the Security area of the brief.
 
 ```shell
 codespyglass --version
-codespyglass scan PATH [--output DIR] [--exclude PATTERN] [--vendored PATTERN] [--include-hidden] [--force] [--since YYYY-MM-DD] [--until YYYY-MM-DD]
+codespyglass scan PATH [--output DIR] [--exclude PATTERN] [--vendored PATTERN] [--assess-vendored PATTERN] [--include-hidden] [--force] [--since YYYY-MM-DD] [--until YYYY-MM-DD]
 codespyglass scan PATH [--minimal]
 codespyglass scan PATH --extra-tool ID [--tool-max-files N] [--tool-max-bytes SIZE]
 codespyglass scan PATH --report-layout overall|subprojects|both [--activity-view separate|aggregate] [--save-project-preferences]
@@ -64,6 +64,8 @@ The report automatically prioritizes supported metric evidence on the user-autho
 Invalid paths, invalid option combinations, and protected existing output use exit code `2`. Output-writing failures use exit code `1`. Individual analyzer failures are recorded in the artifacts; the scan continues and returns `0` when the artifacts are written successfully.
 
 CodeSpyglass skips common generated/vendor folders (the secret and cryptography review still reads files committed in them, and labels their findings) and does not follow symlinks. Standard scans make online OSV.dev and deps.dev lookups; `--minimal` suppresses these and developer tracking. CodeSpyglass does not execute target project code. The report identifies the selected profile and individual analyzer statuses.
+
+`--assess-vendored PATTERN` (repeatable) does everything `--vendored PATTERN` does and also adds a **Vendored trees, assessed separately** section to `report.html` and `report.md`. Each vendored tree holding a matching file gets function checks (branching, length, nesting) on the first-party 1-5 scale, change hotspots from this repository's Git history, code patterns to review and declared dependencies. Size, advisory, secret and cryptography counts come from the **Vendored code by tree** table. There is no duplicate-code check for any code, and the section says so. First-party grades, totals and hotspots are the same as with `--vendored`. The assessed code is not sent to `--llm`. Folders ignored by default, such as `vendor/`, are not inventoried and cannot be assessed; a pattern that matches nothing is named in the section.
 
 `report.html`, `report.md`, and `results.json` record the scan scope: whether hidden files were included, explicit `--exclude` patterns, declared `--vendored` patterns (`scope.vendored_patterns`), default ignored directories, and symlink handling. Without `--include-hidden`, the scope also records the conventional CI paths admitted by convention (`conventional_ci_paths`), how many files they admitted (`conventional_ci_files_admitted`) and how many a user `--exclude` removed (`conventional_ci_files_excluded`). When the CI configuration pack finds nothing because `--exclude` removed the CI files, its status says how many were excluded and why rather than "nothing to parse".
 

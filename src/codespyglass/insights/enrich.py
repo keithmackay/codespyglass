@@ -39,7 +39,7 @@ from codespyglass.insights.module_graph import (
 )
 from codespyglass.insights.thresholds import Thresholds, default_thresholds
 from codespyglass.insights.vendored_assessment import (
-    assessed_source_paths,
+    AssessedTrees,
     build_vendored_assessment,
 )
 from codespyglass.priorities import CI_PATH_MARKERS
@@ -222,6 +222,7 @@ def build_insights(
     source = [row for row in files if row.get("file_category") == "source_code"]
     source_paths = [str(row["path"]) for row in source if not row.get("is_binary")]
     thresholds = options.thresholds or default_thresholds()
+    assessed = AssessedTrees(payload, options.assess_vendored)
 
     collection = (
         collect_delivery_insights(
@@ -232,7 +233,7 @@ def build_insights(
             until=until,
             thresholds=thresholds,
             work_mix_exclude=options.work_mix_exclude,
-            separate_paths=assessed_source_paths(payload, options.assess_vendored),
+            separate_paths=assessed.source_paths(),
         )
         if options.delivery and repository_paths
         else DeliveryCollection({"status": "not_requested", "aggregate": None, "repositories": []})
@@ -354,7 +355,7 @@ def build_insights(
             {
                 "vendored_assessment": build_vendored_assessment(
                     payload,
-                    options.assess_vendored,
+                    assessed,
                     hotspots=(
                         lambda scores: _hotspots(scores, collection.separate_stats, thresholds)
                     )

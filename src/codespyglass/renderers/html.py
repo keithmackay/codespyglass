@@ -74,6 +74,7 @@ from codespyglass.renderers.system_sections import (
     render_repository_activity,
     render_system_overview,
 )
+from codespyglass.renderers.vendored_assessment import render_vendored_assessment_html
 from codespyglass.report_context import build_report_context
 from codespyglass.report_links import SiblingReportLink
 from codespyglass.run_contact import RunContact, RunContactError, parse_run_contact
@@ -759,6 +760,9 @@ def render_html_report(
             ),
         ),
         render_vendored_trees_html(project_structure.get("vendored_trees"), escape=_e),
+        render_vendored_assessment_html(
+            insights, project_structure.get("vendored_trees"), escape=_e
+        ),
         render_language_scorecards(project_structure, escape=_e),
         render_external_tool_results(external_tool_runs or (), escape=_e),
         render_missing_evidence(
