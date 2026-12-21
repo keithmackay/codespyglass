@@ -37,6 +37,7 @@ codespyglass scan PATH [--output DIR] [--exclude PATTERN] [--vendored PATTERN] [
 codespyglass scan PATH [--minimal]
 codespyglass scan PATH --extra-tool ID [--tool-max-files N] [--tool-max-bytes SIZE]
 codespyglass scan PATH --report-layout overall|subprojects|both [--activity-view separate|aggregate] [--save-project-preferences]
+codespyglass scan PATH --ai-delivery auto|yes|no [--save-project-preferences]
 codespyglass scan PATH --vulnerability-scan offline --no-license-scan --no-developer-tracking
 codespyglass tools preflight [--format text|json] [--timeout-seconds SECONDS]
 codespyglass tools list [--catalog FILE] [--format text|json]
@@ -92,6 +93,8 @@ mapping keys. The decoder selects scan-local mode unless
 See [developer reporting, limits and mapping format](DEVELOPER_ACTIVITY.md).
 
 `--report-layout overall|subprojects|both` chooses one overall report with per-project breakdowns, independent child bundles, or both. `--activity-view separate|aggregate` chooses repository-level activity or combined repository-commit records with per-repository drilldowns. Discovery recognizes nested Git/worktree markers and conservative package-root clues; it does not run package managers or project configuration.
+
+`--ai-delivery` says whether AI agents deliver the project's changes under a shared account. `auto` (default) infers it and shows the evidence; `yes` grades Team & knowledge on written knowledge and operators instead of commit concentration; `no` reads commits as people's work. The report records an answer set by the user. `--save-project-preferences` remembers it for this scan root, a later scan says when it uses the saved answer, and `--ai-delivery auto --save-project-preferences` clears it. See [AI-assisted delivery](EXECUTIVE_BRIEF.md#ai-assisted-delivery).
 
 When nested scopes are found, an interactive terminal asks for missing choices and remembers the result locally. Unattended overall/both scans must supply explicit or saved layout and activity preferences; a missing choice returns actionable instructions. Subproject-only layout defaults activity to separate when unspecified. Explicit flags override saved values for the current run; add `--save-project-preferences` to retain those overrides. Preferences are keyed by a hash of the canonical root in CodeSpyglass-owned user configuration, outside the scanned checkout; `CODESPYGLASS_CONFIG_DIR` can choose an absolute configuration directory. No absolute target path or encryption seed is stored in the preference JSON.
 

@@ -14,6 +14,7 @@ from typing import Literal
 
 ReportLayout = Literal["overall", "subprojects", "both"]
 ActivityView = Literal["separate", "aggregate"]
+AiDelivery = Literal["auto", "yes", "no"]
 MAX_PREFERENCE_BYTES = 8 * 1024
 
 
@@ -25,6 +26,7 @@ class ProjectPreferencesError(ValueError):
 class ProjectPreferences:
     report_layout: ReportLayout
     activity_view: ActivityView
+    ai_delivery: AiDelivery = "auto"
 
     def __post_init__(self) -> None:
         if not isinstance(self.report_layout, str) or self.report_layout not in {
@@ -38,6 +40,8 @@ class ProjectPreferences:
             "aggregate",
         }:
             raise ProjectPreferencesError("invalid activity view in project preferences")
+        if self.ai_delivery not in ("auto", "yes", "no"):
+            raise ProjectPreferencesError("invalid AI delivery choice in project preferences")
 
 
 def default_config_dir(
@@ -111,7 +115,8 @@ def load_project_preferences(root: Path) -> ProjectPreferences | None:
         raise ProjectPreferencesError("saved project preferences contain invalid JSON") from exc
     if (
         not isinstance(value, dict)
-        or set(value) != {"schema_version", "report_layout", "activity_view"}
+        or set(value) - {"ai_delivery"} != {"schema_version", "report_layout", "activity_view"}
+        or value.get("ai_delivery", "auto") not in ("auto", "yes", "no")
         or value.get("schema_version") != "1.0"
         or not isinstance(value.get("report_layout"), str)
         or not isinstance(value.get("activity_view"), str)
@@ -119,7 +124,9 @@ def load_project_preferences(root: Path) -> ProjectPreferences | None:
         or value.get("activity_view") not in {"separate", "aggregate"}
     ):
         raise ProjectPreferencesError("saved project preferences have an unsupported format")
-    return ProjectPreferences(value["report_layout"], value["activity_view"])
+    return ProjectPreferences(
+        value["report_layout"], value["activity_view"], value.get("ai_delivery", "auto")
+    )
 
 
 def save_project_preferences(root: Path, preferences: ProjectPreferences) -> Path:
@@ -128,6 +135,9 @@ def save_project_preferences(root: Path, preferences: ProjectPreferences) -> Pat
         raise ProjectPreferencesError("saved project preferences must not be a symbolic link")
     if path.exists() and not stat.S_ISREG(path.stat().st_mode):
         raise ProjectPreferencesError("saved project preferences must be a regular file")
+    content = {"schema_version": "1.0", **asdict(preferences)}
+    if preferences.ai_delivery == "auto":
+        del content["ai_delivery"]  # the default stays readable by earlier versions
     temporary: str | None = None
     try:
         path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -139,9 +149,7 @@ def save_project_preferences(root: Path, preferences: ProjectPreferences) -> Pat
             )
         descriptor, temporary = tempfile.mkstemp(prefix=".preferences-", dir=path.parent)
         with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
-            stream.write(
-                json.dumps({"schema_version": "1.0", **asdict(preferences)}, indent=2) + "\n"
-            )
+            stream.write(json.dumps(content, indent=2) + "\n")
             stream.flush()
             os.fsync(stream.fileno())
         os.replace(temporary, path)

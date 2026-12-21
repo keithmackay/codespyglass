@@ -25,7 +25,7 @@ import urllib.request
 from collections import Counter
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from statistics import median
 from typing import Any
@@ -124,6 +124,7 @@ _AZURE_WORK_ITEM_FIELDS = (
     "Microsoft.VSTS.Common.ClosedDate",
     "System.CommentCount",
 )
+_DEPENDENCY_BOT = re.compile(r"dependabot|renovate", re.IGNORECASE)
 _BUG_LABEL = re.compile(r"bug|defect|regression|incident|crash", re.IGNORECASE)
 _FEATURE_LABEL = re.compile(r"feature|enhancement|story|improvement", re.IGNORECASE)
 
@@ -132,9 +133,9 @@ query($owner:String!,$name:String!,$cursor:String){repository(owner:$owner,name:
 pullRequests(first:__PAGE__,after:$cursor,orderBy:{field:CREATED_AT,direction:DESC}){
 pageInfo{hasNextPage endCursor}
 nodes{createdAt mergedAt closedAt state isDraft additions deletions changedFiles
-author{__typename login} mergedBy{login}
+author{__typename login} mergedBy{__typename login}
 closingIssuesReferences{totalCount}
-reviews(first:30){nodes{submittedAt state author{login}}}}}}}
+reviews(first:30){nodes{submittedAt state author{__typename login}}}}}}}
 """.replace("__PAGE__", str(PAGE_SIZE))
 _ISSUES_QUERY = """
 query($owner:String!,$name:String!,$cursor:String){repository(owner:$owner,name:$name){
@@ -615,17 +616,54 @@ def _share(part: int, whole: int) -> float | None:
     return round(part / whole, 4) if whole else None
 
 
+def _is_bot(value: object) -> bool:
+    return isinstance(value, dict) and value.get("__typename") == "Bot"
+
+
+def _operators(nodes: Sequence[Mapping[str, Any]], since: datetime) -> dict[str, int | None]:
+    """Distinct accounts not marked as bots that approved or merged; logins stay in memory."""
+    approving: set[str] = set()
+    merging: set[str] = set()
+    known = False
+    for node in nodes:
+        merged_at = _time(node.get("mergedAt"))
+        if merged_at is None or merged_at < since:
+            continue
+        author, merger = _login(node.get("author")), node.get("mergedBy")
+        block = node.get("reviews")
+        for review in block.get("nodes") or [] if isinstance(block, dict) else []:
+            reviewer = review.get("author") if isinstance(review, dict) else None
+            login = _login(reviewer)
+            if login in {None, author} or review.get("state") != "APPROVED":
+                continue
+            known = True
+            if login and not _is_bot(reviewer):
+                approving.add(login)
+        login = _login(merger)
+        if login is not None:
+            known = True
+            if not _is_bot(merger):
+                merging.add(login)
+    return {
+        "operator_accounts": len(approving | merging) if known else None,
+        "approving_accounts": len(approving) if known else None,
+        "merging_accounts": len(merging) if known else None,
+    }
+
+
 def summarize_pull_requests(
     nodes: Sequence[Mapping[str, Any]], now: datetime, thresholds: Thresholds | None = None
 ) -> dict[str, Any]:
     """Reduce pull-request records to aggregate flow and review metrics."""
-    large_lines = (thresholds or default_thresholds()).integer("pull_requests.large_lines")
+    limits = thresholds or default_thresholds()
+    large_lines = limits.integer("pull_requests.large_lines")
+    operator_days = limits.integer("history.recent_days")
     cycle: list[float] = []
     first_review: list[float] = []
     sizes: list[float] = []
     open_ages: list[float] = []
     months: dict[str, Counter[str]] = {}
-    merged = closed_unmerged = open_count = bots = 0
+    merged = closed_unmerged = open_count = bots = automation = 0
     reviewed = self_merged = merger_known = linked = large = 0
     for node in nodes:
         created = _time(node.get("createdAt"))
@@ -633,8 +671,9 @@ def summarize_pull_requests(
             continue
         author = _login(node.get("author"))
         author_block = node.get("author")
-        is_bot = isinstance(author_block, dict) and author_block.get("__typename") == "Bot"
+        is_bot = _is_bot(author_block)
         bots += is_bot
+        automation += is_bot and not _DEPENDENCY_BOT.search(author or "")
         months.setdefault(created.strftime("%Y-%m"), Counter())["opened"] += 1
         merged_at = _time(node.get("mergedAt"))
         state = node.get("state")
@@ -689,6 +728,9 @@ def summarize_pull_requests(
         "closed_unmerged": closed_unmerged,
         "open": open_count,
         "bot_authored": bots,
+        "automation_authored": automation,
+        **_operators(nodes, now - timedelta(days=operator_days)),
+        "operator_window_days": operator_days,
         "cycle_time_hours": _stats(cycle),
         "time_to_first_review_hours": _stats(first_review),
         "merged_size_lines": _stats(sizes, 0),
@@ -1161,7 +1203,7 @@ def _azure_pull_summary(
     }
     pulls.update(
         merged_size_lines=None, over_1000_lines_share=None, linked_issue_share=None,
-        bot_authored=None, basis=_AZURE_PULL_BASIS,
+        bot_authored=None, automation_authored=None, basis=_AZURE_PULL_BASIS,
     )  # fmt: skip
     if review_limit > 0:
         pulls["time_to_first_review_basis"] = (

@@ -256,6 +256,8 @@ Aggregate mode adds repositories-total/measured coverage, nullable `commit_recor
 
 ## Hosted request budgets
 
+`insights.ai_delivery` (version 1.0, additive) records the AI-assisted delivery inference: `status` (`likely`, `possible`, `not_seen` or `unavailable`), `reading` (`ai_delivery` or `people`, the one the grades use), `set_by` (`detection` or `user`), `choice`, `choice_saved`, `signals` (`id`, `found` as true, false or null when not measured, `detail`), `agent_rule_files` (relative paths), `document_kinds`, `summary` and `basis`. The counts behind it are in `insights.delivery.aggregate.automation`; no account is identified. Hosted `pull_requests` add `automation_authored`, `operator_accounts`, `approving_accounts`, `merging_accounts` (null when not reported) and `operator_window_days`, and GitHub `merge_gates` add `merge_queue`. See [AI-assisted delivery](EXECUTIVE_BRIEF.md#ai-assisted-delivery).
+
 With `--hosted`, `insights.hosted.github` and `insights.hosted.azure_devops` (present when that provider was selected) each carry a `request_budget` object of the same shape, one per provider:
 
 | Key | Meaning |

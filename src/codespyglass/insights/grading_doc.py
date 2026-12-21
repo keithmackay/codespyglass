@@ -245,6 +245,10 @@ class SignalRule:
     note: str = ""
 
 
+_AI_READING = "Heuristic. Only under the AI-assisted delivery reading."
+_PEOPLE_READING = "Not graded under the AI-assisted delivery reading."
+
+
 def _history(t: Thresholds) -> str:
     days = t.integer("history.recent_days")
     return "the last year" if days == 365 else f"the last {days:,} days"
@@ -756,13 +760,14 @@ def _flow_rules() -> list[SignalRule]:
             2,
             lambda t: f"One account covers half of the commits in {_history(t)} (bus factor 1).",
             "Shown as 'A single maintainer carries all of the work' when only one account "
-            "committed.",
+            "committed. " + _PEOPLE_READING,
         ),
         SignalRule(
             "team",
             "Knowledge is concentrated in two people",
             3,
             lambda t: f"Two accounts cover half of the commits in {_history(t)}.",
+            _PEOPLE_READING,
         ),
         SignalRule(
             "team",
@@ -772,6 +777,7 @@ def _flow_rules() -> list[SignalRule]:
                 f"At least 3 and fewer than {t.integer('team.bus_factor_best')} accounts are "
                 f"needed to cover half of the commits in {_history(t)}."
             ),
+            _PEOPLE_READING,
         ),
         SignalRule(
             "team",
@@ -781,6 +787,7 @@ def _flow_rules() -> list[SignalRule]:
                 f"At least {t.integer('team.bus_factor_best')} accounts are needed to "
                 f"cover half of the commits in {_history(t)}."
             ),
+            _PEOPLE_READING,
         ),
         SignalRule(
             "team",
@@ -805,6 +812,7 @@ def _flow_rules() -> list[SignalRule]:
                 "modules hold less than "
                 f"{_share(t.number('knowledge.solo_line_share_high'))} of source lines."
             ),
+            _PEOPLE_READING,
         ),
         SignalRule(
             "team",
@@ -814,6 +822,154 @@ def _flow_rules() -> list[SignalRule]:
                 "Single-author modules hold at least "
                 f"{_share(t.number('knowledge.solo_line_share_high'))} of source lines."
             ),
+            _PEOPLE_READING,
+        ),
+        SignalRule(
+            "team",
+            "Operating knowledge is documented",
+            5,
+            lambda t: "Entry points, architecture, decision records and runbooks are all found.",
+            _AI_READING,
+        ),
+        SignalRule(
+            "team",
+            "Operating knowledge is documented",
+            4,
+            lambda t: "Three of those four kinds of document are found.",
+            _AI_READING,
+        ),
+        SignalRule(
+            "team",
+            "Operating knowledge has documentation gaps",
+            3,
+            lambda t: "Two of the four kinds are found.",
+            _AI_READING,
+        ),
+        SignalRule(
+            "team",
+            "Operating knowledge has documentation gaps",
+            2,
+            lambda t: "One or none of the four kinds is found.",
+            _AI_READING,
+        ),
+        SignalRule(
+            "team",
+            "Documentation changes alongside code",
+            5,
+            lambda t: (
+                f"At least {_share(t.number('ai_delivery.docs_share_best'))} of recent source-changing commits also change documentation."
+            ),
+            _AI_READING,
+        ),
+        SignalRule(
+            "team",
+            "Documentation changes alongside code",
+            4,
+            lambda t: f"The share is at least {_share(t.number('ai_delivery.docs_share_ok'))}.",
+            _AI_READING,
+        ),
+        SignalRule(
+            "team",
+            "Documentation rarely changes with the code",
+            3,
+            lambda t: f"The share is below {_share(t.number('ai_delivery.docs_share_ok'))}.",
+            _AI_READING,
+        ),
+        SignalRule(
+            "team",
+            "The agents' operating rules are written down and current",
+            5,
+            lambda t: (
+                f"Agent instruction files exist and changed within {t.integer('ai_delivery.rules_stale_days')} days of the latest commit."
+            ),
+            _AI_READING,
+        ),
+        SignalRule(
+            "team",
+            "The agents' operating rules are written down",
+            4,
+            lambda t: "Agent instruction files exist but no commit read changes them.",
+            _AI_READING,
+        ),
+        SignalRule(
+            "team",
+            "The agents' operating rules may be out of date",
+            3,
+            lambda t: (
+                f"They last changed more than {t.integer('ai_delivery.rules_stale_days')} days before the latest commit."
+            ),
+            _AI_READING,
+        ),
+        SignalRule(
+            "team",
+            "The agents' operating rules are not written down",
+            2,
+            lambda t: "No agent instruction file is found at a repository root.",
+            _AI_READING,
+        ),
+        SignalRule(
+            "team",
+            "Changes trace back to an issue or pull request",
+            5,
+            lambda t: (
+                f"At least {_share(t.number('ai_delivery.traceable_share_best'))} of recent commits reference an issue or pull request, directly or through their merge."
+            ),
+            _AI_READING,
+        ),
+        SignalRule(
+            "team",
+            "Changes trace back to an issue or pull request",
+            4,
+            lambda t: (
+                f"The share is at least {_share(t.number('ai_delivery.traceable_share_ok'))}."
+            ),
+            _AI_READING,
+        ),
+        SignalRule(
+            "team",
+            "Many changes cannot be traced to an issue or pull request",
+            3,
+            lambda t: (
+                f"The share is at least {_share(t.number('ai_delivery.traceable_share_low'))}."
+            ),
+            _AI_READING,
+        ),
+        SignalRule(
+            "team",
+            "Many changes cannot be traced to an issue or pull request",
+            2,
+            lambda t: f"The share is below {_share(t.number('ai_delivery.traceable_share_low'))}.",
+            _AI_READING,
+        ),
+        SignalRule(
+            "team",
+            "Several people can operate the system",
+            5,
+            lambda t: (
+                f"At least {t.integer('ai_delivery.operators_best')} accounts not marked as bots approved or merged pull requests."
+            ),
+            _AI_READING,
+        ),
+        SignalRule(
+            "team",
+            "Several people can operate the system",
+            4,
+            lambda t: "More than one, and fewer than that.",
+            _AI_READING,
+        ),
+        SignalRule(
+            "team",
+            "One person operates the system",
+            2,
+            lambda t: "Exactly one such account.",
+            _AI_READING,
+        ),
+        SignalRule(
+            "team",
+            "No human operator is visible",
+            2,
+            lambda t: "Only accounts marked as bots approved or merged.",
+            _AI_READING,
         ),
         SignalRule(
             "architecture",

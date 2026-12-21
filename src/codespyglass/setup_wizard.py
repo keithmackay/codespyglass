@@ -244,7 +244,9 @@ def _reporting(
             )
             else "separate"
         )
-    return ProjectPreferences(cast(ReportLayout, answer), activity)
+    return ProjectPreferences(
+        cast(ReportLayout, answer), activity, saved.ai_delivery if saved else "auto"
+    )
 
 
 def _choose_tools(
@@ -750,8 +752,14 @@ def run_setup_wizard(
         if "ai-review" in sections:
             ai_provider, ai_excerpts = _choose_ai_review(root, saved_profile, ask, tell, secret)
         insight_options = (
-            InsightOptions(hosted=hosted, llm_provider=ai_provider, llm_excerpts=ai_excerpts)
-            if hosted or ai_provider
+            InsightOptions(
+                hosted=hosted,
+                llm_provider=ai_provider,
+                llm_excerpts=ai_excerpts,
+                ai_delivery=reporting.ai_delivery,
+                ai_delivery_saved=reporting.ai_delivery != "auto",
+            )
+            if hosted or ai_provider or reporting.ai_delivery != "auto"
             else None
         )
         remembered_ai = (

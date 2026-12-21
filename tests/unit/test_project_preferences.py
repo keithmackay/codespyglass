@@ -358,3 +358,19 @@ def test_exclusions_and_hidden_scope_are_forwarded_to_boundary_discovery(tmp_pat
     assert main(_arguments(root, output) + ["--include-hidden", "--exclude", "archive"]) == 0
     assert observed["discovery_kwargs"]["include_hidden"] is True
     assert observed["discovery_kwargs"]["excludes"] == ("archive",)
+
+
+def test_ai_delivery_answer_roundtrips_and_the_default_is_not_written(tmp_path):
+    root = tmp_path / "target"
+    root.mkdir()
+    chosen = ProjectPreferences("overall", "separate", "yes")
+    path = save_project_preferences(root, chosen)
+    assert load_project_preferences(root) == chosen
+    save_project_preferences(root, ProjectPreferences("overall", "separate"))
+    assert "ai_delivery" not in json.loads(path.read_text())
+    path.write_text(
+        '{"schema_version":"1.0","report_layout":"both","activity_view":"separate",'
+        '"ai_delivery":["yes"]}'
+    )
+    with pytest.raises(ProjectPreferencesError):
+        load_project_preferences(root)

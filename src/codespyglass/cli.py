@@ -10,6 +10,7 @@ import json
 import re
 import sys
 from collections.abc import Sequence
+from dataclasses import replace
 from datetime import UTC, date, datetime, time
 from importlib import resources
 from pathlib import Path
@@ -82,6 +83,7 @@ from codespyglass.optional_tools import (
 )
 from codespyglass.project_preferences import (
     ActivityView,
+    AiDelivery,
     ProjectPreferences,
     ProjectPreferencesError,
     ReportLayout,
@@ -341,6 +343,14 @@ def build_parser() -> argparse.ArgumentParser:
         "--save-project-preferences",
         action="store_true",
         help="remember report/activity choices locally for this scan root; interactive choices are remembered automatically",
+    )
+    scan.add_argument(
+        "--ai-delivery",
+        choices=("auto", "yes", "no"),
+        help="whether AI agents deliver this project's changes under a shared account: auto "
+        "(default) infers it and shows the evidence; yes grades Team & knowledge on written "
+        "knowledge and operators instead of commit concentration; no reads commits as people's "
+        "work. --save-project-preferences remembers the answer",
     )
     scan.add_argument(
         "--exclude",
@@ -1048,6 +1058,7 @@ def _resolve_project_reporting(
     report_layout: ReportLayout | None,
     activity_view: ActivityView | None,
     save_preferences: bool,
+    ai_delivery: AiDelivery | None = None,
 ) -> tuple[ProjectPreferences, SubprojectDiscovery]:
     discovery = discover_subprojects(
         root,
@@ -1110,10 +1121,19 @@ def _resolve_project_reporting(
                 ),
             )
             prompted = True
-    preferences = ProjectPreferences(selected_layout or "overall", selected_activity or "separate")
+    remembered = saved.ai_delivery if saved else "auto"
+    preferences = ProjectPreferences(
+        selected_layout or "overall", selected_activity or "separate", ai_delivery or remembered
+    )
+    if ai_delivery is None and remembered != "auto":
+        print(f"codespyglass: using the saved --ai-delivery {remembered}", file=sys.stderr)
     if prompted or save_preferences:
         try:
-            save_project_preferences(root, preferences)
+            # A prompted layout choice alone never saves this run's --ai-delivery answer.
+            save_project_preferences(
+                root,
+                preferences if save_preferences else replace(preferences, ai_delivery=remembered),
+            )
         except ProjectPreferencesError:
             if save_preferences:
                 raise
@@ -1442,6 +1462,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 report_layout=args.report_layout,
                 activity_view=args.activity_view,
                 save_preferences=args.save_project_preferences,
+                ai_delivery=args.ai_delivery,
             )
         except (ProjectPreferencesError, OSError) as exc:
             print(f"codespyglass: {exc}", file=sys.stderr)
@@ -1550,6 +1571,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                     llm_excerpts=args.llm_excerpts,
                     thresholds=thresholds,
                     work_mix_exclude=tuple(args.work_mix_exclude),
+                    ai_delivery=reporting.ai_delivery,
+                    ai_delivery_saved=args.ai_delivery is None and reporting.ai_delivery != "auto",
                 ),
                 vendored=tuple(args.vendored),
                 lookup_timeout=args.lookup_timeout,

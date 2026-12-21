@@ -10,6 +10,13 @@ from typing import Any
 
 from codespyglass.file_classification import counts_as_team_code
 from codespyglass.insights import llm
+from codespyglass.insights.ai_delivery import (
+    AiDeliveryChoice,
+    AiDeliveryEvidence,
+    assess_ai_delivery,
+    document_kinds,
+    find_agent_rules,
+)
 from codespyglass.insights.brief import build_brief
 from codespyglass.insights.delivery import (
     _TEST_PATH,
@@ -61,6 +68,9 @@ class InsightOptions:
     thresholds: Thresholds | None = None
     # File types left out of the work-mix estimate's default view (report filters still list them).
     work_mix_exclude: tuple[str, ...] = ()
+    # "auto" uses the inference; "yes" and "no" are the user's own answer.
+    ai_delivery: AiDeliveryChoice = "auto"
+    ai_delivery_saved: bool = False
 
 
 def _hosted_progress(message: str) -> None:
@@ -270,6 +280,18 @@ def build_insights(
     hotspots = _hotspots(metrics, collection.file_stats, thresholds)
     knowledge = _knowledge(graph, thresholds)
     hidden = _hidden_coupling(collection.report.get("co_change") or [], assignments, graph)
+    excludes = (payload.get("scope") or {}).get("exclude_patterns") or ()
+    ai_delivery = assess_ai_delivery(
+        collection.report,
+        hosted,
+        AiDeliveryEvidence(
+            find_agent_rules(root, repository_paths or ["."], tuple(map(str, excludes))),
+            document_kinds(files),
+        ),
+        thresholds,
+        choice=options.ai_delivery,
+        saved=options.ai_delivery_saved,
+    )
     brief = build_brief(
         payload.get("priority_assessments") or [],
         delivery=collection.report,
@@ -281,6 +303,7 @@ def build_insights(
         thresholds=thresholds,
         external_tool_runs=payload.get("external_tool_runs") or (),
         coverage_gaps=brief_coverage_gaps(payload.get("scope") or {}),
+        ai_delivery=ai_delivery,
     )
     _annotate_advisory_action(brief, usage)
     model = llm.not_requested()
@@ -340,6 +363,7 @@ def build_insights(
         "dependency_usage": usage,
         "hotspots": hotspots,
         "knowledge": knowledge,
+        "ai_delivery": ai_delivery,
         "hidden_coupling": hidden,
         "llm": model,
         "thresholds": thresholds.report(),

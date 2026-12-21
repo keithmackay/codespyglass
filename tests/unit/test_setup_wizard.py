@@ -766,3 +766,14 @@ def test_guided_choices_reach_write_scan_identically_with_and_without_website(
         assert combined.get(key) == direct.get(key), key
     assert combined["vulnerability_mode"] == ("online" if osv_ready else None)
     assert combined["include_package_licenses"] is (osv_ready and "licenses" in sections)
+
+
+def test_guided_run_keeps_and_applies_the_saved_ai_delivery_answer(session):
+    root, calls = session
+    saved = ProjectPreferences("overall", "aggregate", "yes")
+    save_project_preferences(root, saved)
+    assert _run([*CONTACT, "n"], initial=root)[0] == 0
+
+    options = calls[0]["insight_options"]
+    assert (options.ai_delivery, options.ai_delivery_saved) == ("yes", True)
+    assert load_project_preferences(root) == saved

@@ -525,6 +525,8 @@ codespyglass scan PATH --minimal --output OUTPUT_DIR
 codespyglass scan PATH --report-layout overall --activity-view aggregate --save-project-preferences --output OUTPUT_DIR
 # Folders that are vendored copies of upstream projects: not the team's code, still checked for advisories
 codespyglass scan PATH --vendored upstream-sdk --vendored 'libs/**/flags-service' --output OUTPUT_DIR
+# AI agents deliver the changes under a shared account: grade written knowledge, not commit concentration
+codespyglass scan PATH --ai-delivery yes --save-project-preferences --output OUTPUT_DIR
 codespyglass integrate github OWNER/REPOSITORY --output hosted/github.json
 ```
 
