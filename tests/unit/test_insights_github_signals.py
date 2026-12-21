@@ -818,6 +818,26 @@ def test_too_few_merged_pull_requests_are_not_graded():
     assert not any("pull requests" in title.casefold() for title in levels)
 
 
+def test_pull_request_groups_measure_the_share_of_changes_that_use_pull_requests(tmp_path):
+    from codespyglass.insights.github_signals import _PULLS_QUERY
+
+    assert "mergeCommit{oid}" in _PULLS_QUERY and "totalCount nodes{commit" in _PULLS_QUERY
+    report = _hosted(tmp_path, FakeGitHub())
+    for group in ("pr-checks", "reviews"):  # the fixture checkout has no commits
+        assert _group(report, group)["change_path"] == {
+            "status": "unavailable", "window_days": 90,
+            "reason": "the default branch is not in the scanned checkout",
+        }  # fmt: skip
+    assert _facts(report)["pr_checks"]["change_path"]["status"] == "unavailable"
+    tile = next(t for t in pipeline_tiles(report) if t["id"] == "gh-pr-checks")
+    assert "share of changes that use pull requests is unknown" in tile["detail"]
+    facts = _facts(report)["pr_checks"]["change_path"]
+    facts.update(status="measured", mainline_commits=400, through_pull_requests=12, share=0.03)
+    _facts(report)["pr_checks"].update(into_default=12, passed=6, unchecked_share=0.5)
+    signal = next(s for s in pipeline_signals(report) if "without passing checks" in s.title)
+    assert "12 of 400 first-parent commits" in signal.detail and "minority" in signal.detail
+
+
 def test_review_concern_boundary_and_override():
     title = "Pull requests merge with open review concerns"
     assert title not in _levels(_github(total=100, passed=100, concern=10))
@@ -1385,26 +1405,6 @@ def test_only_dependabot_high_alerts_name_dependabot_alone(tmp_path):
     )
     assert signal.action == "Resolve open Dependabot (dependencies) alerts"
     assert "fix the flagged code" not in signal.how and "merge the Dependabot" in signal.how
-
-
-def test_pull_request_groups_measure_the_share_of_changes_that_use_pull_requests(tmp_path):
-    from codespyglass.insights.github_signals import _PULLS_QUERY
-
-    assert "mergeCommit{oid}" in _PULLS_QUERY and "totalCount nodes{commit" in _PULLS_QUERY
-    report = _hosted(tmp_path, FakeGitHub())
-    for group in ("pr-checks", "reviews"):  # the fixture checkout has no commits
-        assert _group(report, group)["change_path"] == {
-            "status": "unavailable", "window_days": 90,
-            "reason": "the default branch is not in the scanned checkout",
-        }  # fmt: skip
-    assert _facts(report)["pr_checks"]["change_path"]["status"] == "unavailable"
-    tile = next(t for t in pipeline_tiles(report) if t["id"] == "gh-pr-checks")
-    assert "share of changes that use pull requests is unknown" in tile["detail"]
-    facts = _facts(report)["pr_checks"]["change_path"]
-    facts.update(status="measured", mainline_commits=400, through_pull_requests=12, share=0.03)
-    _facts(report)["pr_checks"].update(into_default=12, passed=6, unchecked_share=0.5)
-    signal = next(s for s in pipeline_signals(report) if "without passing checks" in s.title)
-    assert "12 of 400 first-parent commits" in signal.detail and "minority" in signal.detail
 
 
 def test_older_alert_facts_without_sources_keep_a_labelled_combined_total():
