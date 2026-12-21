@@ -23,7 +23,7 @@ from codespyglass.integrations.azure_devops_tfvc import AzureDevOpsTfvcAdapter
 from codespyglass.integrations.base import IntegrationConfig, IntegrationResult
 from codespyglass.integrations.bitbucket import BitbucketCloudAdapter
 from codespyglass.integrations.github import GitHubAdapter
-from codespyglass.integrations.gitlab import GitLabAdapter
+from codespyglass.integrations.gitlab import GitLabAdapter, _ApiFailure
 from codespyglass.integrations.jira import JiraCloudAdapter
 from codespyglass.integrations.privacy import protect_integration_identities
 from codespyglass.integrations.youtrack import YouTrackAdapter
@@ -451,26 +451,40 @@ def test_gitlab_page_cap_and_rate_limit(monkeypatch):
     monkeypatch.setattr("codespyglass.integrations.gitlab.MAX_PAGES", 1)
     link = '<https://gitlab.com/api/v4/next>; rel="next"'
     rows = [{"iid": 3, "created_at": STAMP}]
-    monkeypatch.setattr(adapter, "_request_json_with_link", lambda *_a: (rows, link))
+
+    def request(url, _token):
+        return ({}, "") if "/approvals" in url else (rows, link)
+
+    monkeypatch.setattr(adapter, "_request_json_with_link", request)
     result = adapter.collect(WINDOW, "secret")
     merged, issues = result.coverage
-    # As before, a merge-request list cut short keeps no merge requests.
-    assert (merged["state"], merged["stop"], merged["limit"]) == ("not_read", "page_cap", 1)
-    assert (issues["state"], issues["stop"]) == ("not_read", None)
-    assert result.message == merged["sentence"]
+    # The page cap is now a per-list safety bound: the rows read are kept and the issue list
+    # is still read (it stops at the same bound).
+    assert (merged["state"], merged["stop"], merged["limit"], merged["read"]) == (
+        "partial", "page_cap", 1, 1,
+    )  # fmt: skip
+    assert (issues["state"], issues["stop"], issues["limit"]) == ("partial", "page_cap", 1)
+    assert result.message == " ".join(
+        ["Some approval or issue details were unavailable.", merged["sentence"],
+         issues["sentence"]]
+    )  # fmt: skip
     _validate_schema(result.coverage)
     monkeypatch.undo()
     _rate_limited("gitlab", monkeypatch)
-    limited = GitLabAdapter().collect(WINDOW, "x")
+    limited = GitLabAdapter(sleep=NO_SLEEP).collect(WINDOW, "x")
     assert limited.coverage[0]["stop"] == "rate_limited"
     assert "stopped by the API rate limit" in limited.message
 
 
 def test_gitlab_issue_list_stop_is_named_after_the_merge_requests(monkeypatch):
-    adapter = GitLabAdapter()
-    lists = iter([([{"iid": 3, "created_at": STAMP}], "completed", None),
-                  ([], "partial", "GitLab API rate limit was reached.")])  # fmt: skip
-    monkeypatch.setattr(adapter, "_collect_endpoint", lambda *_a: next(lists))
+    adapter = GitLabAdapter(sleep=NO_SLEEP)
+
+    def request(url, _token):
+        if "/issues?" in url:
+            raise _ApiFailure("GitLab API rate limit was reached.", throttled=True)
+        return [{"iid": 3, "created_at": STAMP}], ""
+
+    monkeypatch.setattr(adapter, "_request_json_with_link", request)
     monkeypatch.setattr(adapter, "_collect_object", lambda *_a: ({}, "completed", None))
     result = adapter.collect(WINDOW, "secret")
     merged, issues = result.coverage
