@@ -40,12 +40,12 @@ class Vulnerability:
     cvss_score: float | None = None
     cvss_vector: str | None = None
     severity_source: str | None = None
+    # Other lockfiles with this same match; the match itself is counted once.
+    other_source_paths: list[str] = field(default_factory=list)
     # The shared classifier's label for the source lockfile: team, vendored, generated
     # or unknown, with its reason. Metadata only; it never removes a match.
     code_origin: str = "unknown"
     code_origin_reason: str | None = None
-    # Other lockfiles with this same match; the match itself is counted once.
-    other_source_paths: list[str] = field(default_factory=list)
 
     @property
     def vendored(self) -> bool:
