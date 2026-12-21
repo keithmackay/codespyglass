@@ -254,7 +254,9 @@ def test_unreadable_repository_marks_the_period_partial_but_an_empty_one_does_no
     head = subprocess.run(
         ["git", "-C", str(broken), "rev-parse", "HEAD"], check=True, capture_output=True, text=True
     ).stdout.strip()
-    (broken / ".git/objects" / head[:2] / head[2:]).unlink()
+    stored = broken / ".git/objects" / head[:2] / head[2:]
+    stored.chmod(0o644)  # Git writes objects read-only, and Windows will not delete those.
+    stored.unlink()
     bad_ref = _history(tmp_path, "bad-ref", dates)
     (bad_ref / ".git/refs/heads/main").write_text("garbage\n")
     refused = _history(tmp_path, "refused", dates)
