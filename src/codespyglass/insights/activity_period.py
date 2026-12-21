@@ -12,6 +12,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
+from codespyglass.insights.thresholds import Thresholds
+
 DAY = 86400
 
 
@@ -23,6 +25,10 @@ class HistorySpan:
     last: int | None
     # Older commits may exist that were not read.
     cut: bool
+
+
+def history_span(stamps: Sequence[int], cut: bool) -> HistorySpan:
+    return HistorySpan(min(stamps, default=None), max(stamps, default=None), cut)
 
 
 def _day(stamp: int) -> str:
@@ -63,6 +69,28 @@ def measure_period(
         "reason": reason,
         "repositories": len(read) + sum(span.cut for span in spans if span.first is None),
         "repositories_short": unread or (late if reason else 0),
+    }
+
+
+def activity_periods(
+    spans: Sequence[HistorySpan], thresholds: Thresholds, since: int | None = None
+) -> dict[str, Any]:
+    """Dates behind the contributor and change-frequency figures of all repositories."""
+    recent_days = thresholds.integer("history.recent_days")
+    firsts = [span.first for span in spans if span.first is not None]
+    lasts = [span.last for span in spans if span.last is not None]
+    return {
+        "contributors": measure_period(spans, recent_days, since=since),
+        "active_accounts": measure_period(
+            spans, thresholds.integer("team.active_days"), since=since
+        ),
+        "inactive_accounts": measure_period(
+            spans, thresholds.integer("team.inactive_days"), since=since
+        ),
+        "change_frequency": measure_period(spans, recent_days, since=since, shared_end=False),
+        "history": {"from": _day(min(firsts)), "to": _day(max(lasts))}
+        if firsts and lasts
+        else None,
     }
 
 

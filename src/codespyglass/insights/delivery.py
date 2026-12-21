@@ -28,7 +28,6 @@ from codespyglass.git_partial_clone import (
     unreadable_reason,
 )
 from codespyglass.git_stream import GitLogStream, StreamOutcome, stream_notes
-from codespyglass.insights.activity_period import DAY, HistorySpan, measure_period
 from codespyglass.insights.thresholds import Thresholds, default_thresholds
 from codespyglass.repository_activity import _git, _GitResult
 
@@ -675,6 +674,8 @@ def _file_stats(
     thresholds: Thresholds,
     since: int | None = None,
 ) -> tuple[dict[str, FileStat], list[dict[str, Any]]]:
+    from codespyglass.insights.activity_period import history_span, measure_period
+
     recent_days = thresholds.integer("history.recent_days")
     min_together = thresholds.integer("coupling.min_commits_together")
     min_strength = thresholds.number("coupling.min_strength")
@@ -685,7 +686,9 @@ def _file_stats(
             continue
         prefix = "" if repo.path == "." else repo.path.rstrip("/") + "/"
         cutoff = max(commit.committed for commit in repo.commits) - recent_days * 86400
-        period = measure_period([_span(repo)], recent_days, since=since)
+        period = measure_period(
+            [history_span(_committed(repo), repo.history_cut)], recent_days, since=since
+        )
         for commit in repo.commits:
             if len(commit.parents) > 1:
                 continue
@@ -725,32 +728,8 @@ def _file_stats(
     return dict(stats), couplings
 
 
-def _span(repo: _Repo) -> HistorySpan:
-    stamps = [commit.committed for commit in repo.commits]
-    return HistorySpan(min(stamps, default=None), max(stamps, default=None), repo.history_cut)
-
-
-def _activity_periods(
-    repos: Sequence[_Repo], thresholds: Thresholds, since: int | None
-) -> dict[str, Any]:
-    """Dates behind the contributor and change-frequency figures."""
-    spans = [_span(repo) for repo in repos]
-    recent_days = thresholds.integer("history.recent_days")
-    firsts = [span.first for span in spans if span.first is not None]
-    lasts = [span.last for span in spans if span.last is not None]
-    return {
-        "contributors": measure_period(spans, recent_days, since=since),
-        "active_accounts": measure_period(
-            spans, thresholds.integer("team.active_days"), since=since
-        ),
-        "inactive_accounts": measure_period(
-            spans, thresholds.integer("team.inactive_days"), since=since
-        ),
-        "change_frequency": measure_period(spans, recent_days, since=since, shared_end=False),
-        "history": {"from": _iso(min(firsts))[:10], "to": _iso(max(lasts))[:10]}
-        if firsts and lasts
-        else None,
-    }
+def _committed(repo: _Repo) -> list[int]:
+    return [commit.committed for commit in repo.commits]
 
 
 def _requested_epoch(value: str, *, end: bool) -> int | None:
@@ -834,6 +813,7 @@ def collect_delivery_insights(
     work_mix_exclude: Sequence[str] = (),
 ) -> DeliveryCollection:
     """Collect aggregate working-practice signals for each repository and overall."""
+    from codespyglass.insights.activity_period import activity_periods, history_span
     from codespyglass.insights.work_estimate import build_work_estimate, reviewed_labels
 
     limits = thresholds or default_thresholds()
@@ -863,7 +843,11 @@ def collect_delivery_insights(
             }
             for repo in repos
         ],
-        "activity_periods": _activity_periods(repos, limits, since_epoch),
+        "activity_periods": activity_periods(
+            [history_span(_committed(repo), repo.history_cut) for repo in repos],
+            limits,
+            since_epoch,
+        ),
         "co_change": couplings[:200],
         "work_mix_estimate": build_work_estimate(usable, work_mix_exclude),
         "limitations": [
@@ -902,6 +886,6 @@ def collect_delivery_insights(
     firsts = [commit.committed for repo in usable for commit in repo.commits]
     if subject_window.get("history_covers_window") and firsts:
         subject_window["history_starts_in_window"] = (
-            min(firsts) - (stamp - WORK_SAMPLE_DAYS * DAY) >= DAY
+            min(firsts) - (stamp - WORK_SAMPLE_DAYS * 86400) >= 86400
         )
     return DeliveryCollection(report, stats, subjects, subject_window)

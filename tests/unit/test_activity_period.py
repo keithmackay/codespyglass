@@ -91,7 +91,10 @@ SHORT = "(partial: 2026-05-02 to 2026-06-01; older history was not read)"
 def test_contributor_tile_and_findings_state_their_dates():
     tiles = brief_module.shop_profile(_delivery(), None)
     people = next(tile["detail"] for tile in tiles if tile["title"] == "Who does the work")
-    assert f"2 author accounts in the last year {SHORT}; 2 active in the final 90 days" in people
+    assert (
+        f"2 author accounts in the last year {SHORT}; 2 active {SHORT} in the final 90 days."
+        in people
+    )
     assert people.count(SHORT) == 2
 
     signals = brief_module.delivery_signals(_delivery(), None)

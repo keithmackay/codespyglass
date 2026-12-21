@@ -1163,9 +1163,9 @@ def shop_profile(
             f"{recent['author_accounts']} author accounts in "
             f"{_window(t.integer('history.recent_days'))}"
             f"{bracketed(periods.get('contributors'))}; "
-            f"{people.get('active_last_90_days', 0)} active in the final "
-            f"{t.integer('team.active_days')} days"
-            f"{bracketed(periods.get('active_accounts'))}. Top account: "
+            f"{people.get('active_last_90_days', 0)} active"
+            f"{bracketed(periods.get('active_accounts'))} in the final "
+            f"{t.integer('team.active_days')} days. Top account: "
             f"{_pct(recent.get('top_author_share'))} of commits.",
             "bad" if bus == 1 else "warn" if bus == 2 else "good",
         )
