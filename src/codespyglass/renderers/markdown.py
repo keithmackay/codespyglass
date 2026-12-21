@@ -27,6 +27,7 @@ from codespyglass.priorities import (
     build_priority_assessments,
 )
 from codespyglass.renderers.advisory_exceptions import accepted_count, exceptions_markdown
+from codespyglass.renderers.advisory_fixes import fix_text, ready_markdown, relation_text
 from codespyglass.renderers.composition_formats import (
     FORMAT_GROUPING_DESCRIPTION,
     group_composition_formats,
@@ -930,7 +931,7 @@ def render_report(
     if vulnerabilities:
         lines.extend(
             [
-                "| Advisory | CVE overview | Package | Version | What is wrong | Affected range(s) | Severity | Fixed version(s) | Advisory updated | Source |",
+                "| Advisory | CVE overview | Package | Version | What is wrong | Affected range(s) | Severity | Fixed release | Advisory updated | Source |",
                 "|---|---|---|---|---|---|---|---|---|---|",
             ]
         )
@@ -948,7 +949,10 @@ def render_report(
                 "; ".join(f"[{overview.id}]({overview.url})" for overview in item.cve_overviews)
                 or "No CVE ID supplied; review the advisory."
             )
-            fixed = _table_cell(", ".join(item.fixed_versions) or "Not provided")
+            fixed = _table_cell(
+                fix_text(item.fix_status, item.fixed_version, item.bump_kind, item.fixed_versions)
+                + f"; {relation_text(item.direct)}"
+            )
             affected = _table_cell("; ".join(item.affected_ranges) or "Not provided")
             source = _table_cell(
                 (item.source_path or "Not provided")
@@ -978,6 +982,7 @@ def render_report(
                     "",
                 ]
             )
+        lines.extend(ready_markdown(dependency_usage))
         lines.extend(_responsible_lines(dependency_usage))
     else:
         lines.append(

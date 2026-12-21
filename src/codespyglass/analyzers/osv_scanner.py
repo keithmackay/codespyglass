@@ -12,6 +12,14 @@ from pathlib import Path
 from typing import Any, Literal
 
 from codespyglass.advisories import AdvisoryOverview, advisory_url, cve_ids, cve_overviews
+from codespyglass.advisory_fixes import (
+    BumpKind,
+    FixStatus,
+    Interval,
+    affected_intervals,
+    bump_kind,
+    fixed_release,
+)
 from codespyglass.advisory_severity import advisory_severity
 from codespyglass.analyzers.dependencies import Dependency
 from codespyglass.file_classification import code_origin
@@ -39,6 +47,15 @@ class Vulnerability:
     cvss_score: float | None = None
     cvss_vector: str | None = None
     severity_source: str | None = None
+    # The release that ends the affected range holding ``version``; see advisory_fixes.
+    fixed_version: str | None = None
+    fix_status: FixStatus = "unknown"
+    bump_kind: BumpKind | None = None
+    # From lockfile edges and source imports after the scan; None when not determined.
+    direct: bool | None = None
+    first_party_import: str | None = None
+    # Structured ranges for this package, kept out of results.json (see affected_ranges).
+    affected_intervals: tuple[Interval, ...] = ()
     # The shared classifier's label for the source lockfile: team, vendored, generated
     # or unknown, with its reason. Metadata only; it never removes a match.
     code_origin: str = "unknown"
@@ -61,7 +78,9 @@ class Vulnerability:
         return advisory_url(self.advisory_id)
 
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self) | {
+        fields = asdict(self)
+        del fields["affected_intervals"]
+        return fields | {
             "cve_ids": self.cve_ids,
             "cve_overviews": [asdict(item) for item in self.cve_overviews],
             "cve_status": "available" if self.cve_ids else "not_supplied",
@@ -583,6 +602,8 @@ def normalize_osv_results(payload: dict[str, Any], root: Path) -> list[Vulnerabi
                     alias for alias in vulnerability.get("aliases", []) if isinstance(alias, str)
                 )
                 resolved = advisory_severity(vulnerability, package_group.get("groups"))
+                intervals = affected_intervals(vulnerability, ecosystem, name)
+                fixed_version, fix_status = fixed_release(ecosystem, version, intervals)
                 record = Vulnerability(
                     advisory_id=advisory_id,
                     aliases=aliases,
@@ -605,6 +626,10 @@ def normalize_osv_results(payload: dict[str, Any], root: Path) -> list[Vulnerabi
                     cvss_score=resolved.cvss_score,
                     cvss_vector=resolved.cvss_vector,
                     severity_source=resolved.source,
+                    fixed_version=fixed_version,
+                    fix_status=fix_status,
+                    bump_kind=bump_kind(ecosystem, version, fixed_version or ""),
+                    affected_intervals=intervals,
                     code_origin=lock_origin,
                     code_origin_reason=lock_reason,
                 )

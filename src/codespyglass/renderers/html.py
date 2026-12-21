@@ -29,6 +29,7 @@ from codespyglass.models import AnalyzerStatus, Finding, MetricAssessment, Metri
 from codespyglass.priorities import PriorityAssessment, build_priority_assessments
 from codespyglass.renderers.advisory_details import advisory_anchor, render_advisory_preview
 from codespyglass.renderers.advisory_exceptions import exceptions_note, render_exceptions
+from codespyglass.renderers.advisory_fixes import render_ready
 from codespyglass.renderers.brief import (
     BRIEF_SCRIPT,
     BRIEF_STYLE,
@@ -1219,6 +1220,7 @@ def render_html_report(
                 "the files that import each vulnerable package</a>.</p>"
             )
         if group.id == "security-privacy" and vulnerabilities:
+            out.append(render_ready(dependency_usage))
             out.append(render_advisory_preview(vulnerabilities, escape=_e))
         if group.id == "security-privacy" and advisory_exceptions:
             out.append(render_exceptions(advisory_exceptions))

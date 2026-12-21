@@ -190,7 +190,17 @@ def _vulnerability_groups(
         advisories = [
             {
                 key: row[key]
-                for key in ("advisory_id", "severity", "cve_ids", "fixed_versions", "summary")
+                for key in (
+                    "advisory_id",
+                    "severity",
+                    "cve_ids",
+                    "fixed_versions",
+                    "fix_status",
+                    "fixed_version",
+                    "bump_kind",
+                    "direct",
+                    "summary",
+                )
                 if key in row
             }
             for row in rows
@@ -223,6 +233,15 @@ def _vulnerability_groups(
     return groups
 
 
+def _ready_updates(result: Mapping[str, Any], limit: int) -> dict[str, Any]:
+    usage = result.get("dependency_usage")
+    ready = usage.get("ready_to_apply") if isinstance(usage, dict) else None
+    if not isinstance(ready, dict):
+        return {}
+    kept, omitted = _limited(_dicts(_list(ready, "updates")), limit)
+    return {"ready_to_apply": kept, "ready_to_apply_omitted": omitted}
+
+
 def _vulnerabilities_section(
     result: Mapping[str, Any], examples: int, group_limit: int
 ) -> dict[str, Any]:
@@ -236,6 +255,7 @@ def _vulnerabilities_section(
             if isinstance(exceptions := result.get("advisory_exceptions"), dict)
             else {}
         ),
+        **_ready_updates(result, group_limit),
         "packages_affected": len(groups),
         "by_severity": dict(
             sorted(Counter(str(row.get("severity") or "unknown").upper() for row in rows).items())
