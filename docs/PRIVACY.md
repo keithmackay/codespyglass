@@ -126,3 +126,5 @@ from normalized evidence. Copies/temp outputs and tool installs stay outside the
 selected working folder. Native processes retain host privileges and are not an
 OS sandbox; network denial is not enforced. OSV advisory/license checks remain an
 explicit online metadata choice in the wizard. See [profiles](NATIVE_TOOLS.md).
+
+The **Vendored code by tree** table reads licence files, upstream marker files, manifests in vendored folders and the root `.gitmodules`. It stores a licence identifier or common licence name, the upstream as `host/owner/name` and a commit or version. Credentials and query strings in repository URLs, copyright holders and file text are not stored, and nothing is looked up online.

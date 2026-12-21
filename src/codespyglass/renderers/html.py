@@ -47,6 +47,7 @@ from codespyglass.renderers.external_tools import EXTERNAL_TOOLS_STYLE, render_e
 from codespyglass.renderers.json import render_results
 from codespyglass.renderers.line_units import format_kloc, format_line_prose
 from codespyglass.renderers.nearby_details import NEARBY_STYLE, render_nearby_details_script
+from codespyglass.renderers.origin_trees import render_vendored_trees_html
 from codespyglass.renderers.priority_dashboard import (
     PRIORITY_STYLE,
     priority_legend,
@@ -757,6 +758,7 @@ def render_html_report(
                 resolve_priority_ref(f"finding:{rule_id}") or "#evidence-explorer"
             ),
         ),
+        render_vendored_trees_html(project_structure.get("vendored_trees"), escape=_e),
         render_language_scorecards(project_structure, escape=_e),
         render_external_tool_results(external_tool_runs or (), escape=_e),
         render_missing_evidence(
