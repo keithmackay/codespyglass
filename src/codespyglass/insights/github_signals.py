@@ -53,6 +53,7 @@ from codespyglass.hosted_paging import (
     retry_shrinking,
     timeout_cause,
 )
+from codespyglass.hosted_slicing import Slice, SliceRead, read_slices
 from codespyglass.insights import alert_context
 from codespyglass.insights.ado_pipelines import GROUPS as AZURE_GROUPS
 from codespyglass.insights.ado_pipelines import (
@@ -959,23 +960,15 @@ def _run_day(run: Mapping[str, Any]) -> date | None:
     return stamp.date() if stamp else None
 
 
-def _whole_days(
-    identified: Mapping[int, Mapping[str, Any]], end: date
-) -> tuple[dict[int, Mapping[str, Any]], date | None]:
-    """The runs of an interrupted newest-first slice on days read in full, and their first day.
+def _run_midnight(run: Mapping[str, Any]) -> datetime | None:
+    """Midnight UTC of the run's creation date as GitHub wrote it (the slicer's unit)."""
+    day = _run_day(run)
+    return datetime(day.year, day.month, day.day, tzinfo=UTC) if day else None
 
-    Every day after the oldest run returned was read in full; nothing is when that oldest run
-    is on the slice's last day.
-    """
-    days = [day for row in identified.values() if (day := _run_day(row))]
-    oldest = min(days, default=None)
-    if oldest is None or oldest >= end:
-        return {}, None
-    whole = {
-        key: row for key, row in identified.items()
-        if (day := _run_day(row)) is not None and day > oldest
-    }  # fmt: skip
-    return whole, oldest + timedelta(days=1)
+
+def _run_id(run: Mapping[str, Any]) -> int | None:
+    key = run.get("id")
+    return key if isinstance(key, int) else None
 
 
 def _read_runs(state: _Repository, query: str, since: date, today: date) -> _RunWindow:
@@ -984,62 +977,41 @@ def _read_runs(state: _Repository, query: str, since: date, today: date) -> _Run
     At most the newest `max_runs` of the session (--hosted-max-runs) are read: once that many
     are kept, no further slice or page is asked for, and the span ends like a stopped read.
 
-    The whole window is asked for first; a slice whose total_count is above RESULT_CAP is
-    halved, the newer half read first, down to one day. A day still above it keeps the
-    newest RESULT_CAP runs and is recorded as truncated. When the request budget, the
-    rate-limit reserve, a timeout or the safety bound stops a slice, the days after the oldest
-    run it returned were read in full (the list is newest first) and the reading ends there.
+    Read through the shared date-slice reader (`hosted_slicing.read_slices`): the whole window
+    is asked for first; a slice whose total_count is above RESULT_CAP is halved, the newer
+    half read first, down to one day. A day still above it keeps the newest RESULT_CAP runs
+    and is recorded as truncated. When the request budget, the rate-limit reserve, a timeout
+    or the safety bound stops a slice, the days after the oldest run it returned were read in
+    full (the list is newest first) and the reading ends there. One request per page: the
+    first page of a slice carries its total_count, so counting costs no extra request.
     """
     listing = f"{state.base}/actions/runs{query}"
-    stack = [(since, today)]
-    kept: dict[int, Mapping[str, Any]] = {}
-    seen: dict[int, Mapping[str, Any]] = {}
-    covered: date | None = None
-    total: int | None = None
-    truncated: list[dict[str, Any]] = []
-    cut: str | None = None
-    first = True
     cap = state.session.max_runs
     cap_cut = _cap_phrase(cap)
-    while stack:
-        if len(kept) >= cap:
-            cut = cap_cut  # the newest runs up to the cap were kept; older slices are not read
-            break
-        start, end = stack.pop()
+
+    def read(part: Slice, split_over: int | None, remaining: int | None) -> SliceRead:
         meta: dict[str, Any] = {}
-        url = f"{state.base}/actions/runs?per_page=100{query}&created={_iso(start)}..{_iso(end)}"
-        try:
-            rows, cut = state.session.pages(
-                "pipelines", url, "workflow_runs", listing=listing, meta=meta,
-                split_over=RESULT_CAP if start < end else None, limit=(cap - len(kept), cap_cut),
-            )  # fmt: skip
-        except _Stop:
-            cut = state.session.stop_phrase()
-            break
-        identified = {row["id"]: row for row in rows if isinstance(row.get("id"), int)}
-        seen.update(identified)
-        if first:
-            total = meta.get("total_count")
-            first = False
-        if cut is not None:
-            whole, begun = _whole_days(identified, end)
-            kept.update(whole)
-            covered = begun or covered
-            break
-        count = meta.get("total_count")
-        # Without a total_count, a list that ends at exactly the limit is taken as cut there.
-        capped = count > RESULT_CAP if isinstance(count, int) else len(rows) >= RESULT_CAP
-        if capped and start < end:
-            middle = start + (end - start) // 2
-            stack.extend([(start, middle), (middle + timedelta(days=1), end)])
-            continue
-        if capped:
-            truncated.append({"day": _iso(start), "runs_read": len(rows), "runs_total": count})
-        kept.update(identified)
-        covered = start
-    truncated.sort(key=lambda row: str(row["day"]), reverse=True)
+        created = f"{_iso(part.first_day)}..{_iso(part.last_day)}"
+        url = f"{state.base}/actions/runs?per_page=100{query}&created={created}"
+        rows, cut = state.session.pages(
+            "pipelines", url, "workflow_runs", listing=listing, meta=meta,
+            split_over=split_over, limit=(cap if remaining is None else remaining, cap_cut),
+        )  # fmt: skip
+        return SliceRead(rows, meta.get("total_count"), cut)
+
+    result = read_slices(
+        read, window=Slice.days(since, today), ceiling=RESULT_CAP, identity=_run_id,
+        stamp=_run_midnight, max_rows=cap, row_limit_stop=cap_cut,
+        stop_reason=state.session.stop_phrase,
+    )  # fmt: skip
+    truncated = [
+        {"day": _iso(row.part.first_day), "runs_read": row.rows_read, "runs_total": row.count}
+        for row in result.truncated
+    ]
+    cut = result.stop if result.stopped else None
+    covered = result.covered_from.date() if result.covered_from else None
     return _RunWindow(
-        list(kept.values()), list(seen.values()), covered, total, truncated, cut, cut == cap_cut
+        result.rows, result.seen, covered, result.first_count, truncated, cut, cut == cap_cut
     )
 
 

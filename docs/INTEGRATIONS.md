@@ -30,6 +30,26 @@ The pager guarantees:
 
 Stop reasons (`StopReason`) are the strings written to `results.json` (for example `request_budget.stopped_by`): `complete`, `budget` (`--hosted-max-requests`), `time` (`--hosted-max-seconds`), `rate_limited`, `reserve`, `page_cap`, `timeout` and `error`. A session that has not stopped records `null`. An adapter may also return its own value from `after_page` (GitHub uses one for its workflow-run cap) and must turn every stop into a reason a reader can act on.
 
+## Date-slice reading
+
+Some hosted searches return at most a fixed number of results for one query and then end paging without an error (GitHub's filtered workflow-run list stops at 1,000). `codespyglass.hosted_slicing.read_slices` reads a whole date window past such a ceiling. GitHub's workflow runs (`_read_runs` in `insights/github_signals.py`) use it today, with unchanged requests and output; Azure DevOps, Jira, GitLab, Bitbucket and YouTrack will adopt it with their provider work.
+
+The algorithm is shared and deterministic: the whole window is asked for first; a slice whose match count is above the ceiling is halved, the newer half read first, by whole days while it is longer than a day, then by the minimum slice. The minimum slice is one day by default; a provider whose filter accepts timestamps may pass one hour (`HOUR`, or any divisor of a day), so a day above the ceiling is split into hours. A minimum slice still above the ceiling keeps the rows the provider returned and is listed in `truncated` with its count and rows read; it is never hidden.
+
+An adapter supplies:
+
+- `read(part, split_over, remaining) -> SliceRead(rows, count, stop)`: one slice's rows (newest first), the provider's match count for it (`None` when the provider cannot count; a slice that returns the ceiling or more rows is then treated as over it), and `stop`, `None` when the slice was read to its end, else what stopped it (a `StopReason` value or the adapter's own, passed through unchanged). `part` is a half-open UTC `Slice`; the adapter writes it in its own filter syntax, for example GitHub's inclusive `created=YYYY-MM-DD..YYYY-MM-DD` from `part.first_day` and `part.last_day`, or `part.start` and `part.last_instant()` for timestamp ranges. With `split_over` set the adapter may stop after the page that carries the count, since that slice will be halved; `remaining` is what `max_rows` still allows. A provider whose list has no total builds `read` with `counted_reader(count, fetch)`, and rows read with the shared pager convert with `from_pages(page_result, count)`.
+- The ceiling, `identity(row)` (the de-duplication key; `None` drops the row) and `stamp(row)` (the row's creation time; a naive time is taken as UTC).
+- Optionally `min_slice`, `max_rows` with `row_limit_stop` (GitHub's `--hosted-max-runs`), `before_slice()` (a budget check: a reason stops the read before the slice's request, for example `Budget.exhausted`) and `stop_reason()` (the reason for a `Stopped` the adapter raises without one).
+
+Guarantees:
+
+- Slices are half-open (`start <= t < stop`) in UTC, so neighbouring slices share no instant and leave no gap, whatever time zone the window or rows were given in; a day is always 24 hours.
+- Rows are de-duplicated by identity. `rows` holds the newest contiguous span read in full, from `covered_from` to the window's end; `seen` every identified row read, including the first page of a slice that was then halved.
+- Rows already read are kept whatever stops the reading. A slice the adapter stops part-way keeps its rows on whole minimum slices after its oldest row (the list is newest first, so those were read in full) and the reading ends; a `Stopped` raised by `read` keeps nothing of that slice. `unread` lists the slices, or parts of a slice, left unread, newest first.
+- `SliceResult` also gives `outcomes` (every slice asked for, in request order, with its status: `read`, `split`, `truncated`, `interrupted` or `refused`), `stop` (`complete` or what ended the reading), `detail` (fixed text for a malformed answer, which ends the reading as `error`), `matched` (the sum of the counts of the slices not split, or `null` when any was unknown or part of the window is unread), `first_count` (the whole window's count) and `span`.
+- Nothing here opens a connection, reads credentials or writes messages from response text; exceptions other than `Stopped` propagate so the adapter's own error handling is unchanged.
+
 ## Shared budget contract
 
 `codespyglass.hosted_budget.Budget` is the provider-neutral request and time budget behind `--hosted-max-requests` and `--hosted-max-seconds`. It holds `max_requests`, `max_seconds`, an injectable `clock`, `started` (the clock reading when the hosted stage began), `used` and `stop` (the first `StopReason` recorded). Bounds are 1 to 50,000 requests and 1 to 86,400 seconds; the scan defaults are 2,000 and 900.
