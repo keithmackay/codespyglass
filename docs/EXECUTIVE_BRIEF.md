@@ -192,9 +192,9 @@ WIQL query is a `POST` that does not change work items.
 
 | Call | Purpose | Scope named on Microsoft's reference page |
 |---|---|---|
-| `GET {project}/_apis/git/repositories/{repo}/pullrequests` ([reference](https://learn.microsoft.com/en-us/rest/api/azure/devops/git/pull-requests/get-pull-requests?view=azure-devops-rest-7.1)) | pull-request list, newest 1,000 | `vso.code` |
+| `GET {project}/_apis/git/repositories/{repo}/pullrequests` ([reference](https://learn.microsoft.com/en-us/rest/api/azure/devops/git/pull-requests/get-pull-requests?view=azure-devops-rest-7.1)) | pull-request list over the whole history, newest first, in created-date slices (`searchCriteria.minTime`, `searchCriteria.maxTime`, `searchCriteria.queryTimeRangeType=created`, `$top`/`$skip`) | `vso.code` |
 | `GET .../pullRequests/{id}/threads` ([reference](https://learn.microsoft.com/en-us/rest/api/azure/devops/git/pull-request-threads/list?view=azure-devops-rest-7.1)) | time to first review and who completed the pull request | `vso.code` (the page also lists `vso.threads_full`, which includes write access and is not needed) |
-| `POST {project}/_apis/wit/wiql` ([reference](https://learn.microsoft.com/en-us/rest/api/azure/devops/wit/wiql/query-by-wiql?view=azure-devops-rest-7.1)) | ids of the newest 1,000 work items | `vso.work` |
+| `POST {project}/_apis/wit/wiql` ([reference](https://learn.microsoft.com/en-us/rest/api/azure/devops/wit/wiql/query-by-wiql?view=azure-devops-rest-7.1)) | work-item ids by `[System.CreatedDate]` range (`timePrecision=true`, at most 20,000 a query; a fuller range is halved) | `vso.work` |
 | `POST {project}/_apis/wit/workitemsbatch` ([reference](https://learn.microsoft.com/en-us/rest/api/azure/devops/wit/work-items/get-work-items-batch?view=azure-devops-rest-7.1)) | work-item fields in batches | `vso.work` |
 
 In the PAT scope list choose **Custom defined** and tick the required scopes below. The optional
@@ -315,8 +315,49 @@ groups), `stopped_by` (`budget`, `time`, `rate_limited` or `null`) and `max_seco
 shape as `github.request_budget`; `max_runs`, `rate_limit_reserve` and
 `lowest_rate_limit_remaining` are GitHub's and are `null` here. A progress line naming the project
 and group goes to standard error at most every 30 seconds. `--hosted-max-runs` (workflow runs) is
-GitHub-only. The 1,000 pull-request and 1,000 work-item caps, the 5-page pipeline list cap and the
-50 repository lookups still apply.
+GitHub-only. The budgets are the working limit; the old 1,000 pull-request and work-item caps, the
+5-page pipeline list cap and the 50 repository lookups are gone (see "Large projects" below for the
+safety bounds that remain).
+
+**Large projects.** Pull requests and work items are read over their whole history up to the scan
+(from 2000-01-01), newest first, through the shared date-slice reader
+(`codespyglass.hosted_slicing`), and every list goes through the shared pager
+(`codespyglass.hosted_paging`):
+
+- Pull requests: the window is asked for with `searchCriteria.minTime`/`searchCriteria.maxTime`
+  and `searchCriteria.queryTimeRangeType=created` (Microsoft's [Get Pull
+  Requests](https://learn.microsoft.com/en-us/rest/api/azure/devops/git/pull-requests/get-pull-requests?view=azure-devops-rest-7.1)
+  reference: the bounds filter "pull requests that created/closed after/before this date based on
+  the queryTimeRangeType specified", which "defaults to Created if unset"). The reference does not
+  say whether the bounds are inclusive, so each slice asks one second wider and keeps only rows
+  created inside it; rows are de-duplicated by id. Azure DevOps reports no total, so a slice whose
+  pages reach 1,000 rows, or whose one-row probe at `$skip=1000` returns a row, is halved, newer
+  half first, down to one hour. An hour still above 1,000 keeps 1,000 and is reported as
+  "stopped by the result cap of 1,000 pull requests" (never hidden).
+- Work items: WIQL `[System.CreatedDate] >= 'start' AND [System.CreatedDate] < 'end'` with
+  `timePrecision=true` and `$top=20000` ([Query By
+  Wiql](https://learn.microsoft.com/en-us/rest/api/azure/devops/wit/wiql/query-by-wiql?view=azure-devops-rest-7.1);
+  Microsoft's [object limits](https://learn.microsoft.com/en-us/azure/devops/organizations/settings/work/object-limits)
+  cap query results at 20,000 work items). A range that returns 20,000 ids is halved down to one
+  day; below that the id list is the range's total, so `matched` is the project's real total.
+  Fields are read in `workitemsbatch` batches of 200.
+- Timeouts: a page that gets HTTP 502/503/504, no response within the request timeout, or a
+  dropped connection is asked again at half the size (`$top` 100, 50, 25, 12, 6, 5; batches 200
+  down to 5); at 5 rows the list stops as `timeout`.
+- Throttling: Microsoft asks clients to honour `Retry-After` ([Rate and usage
+  limits](https://learn.microsoft.com/en-us/azure/devops/integrate/concepts/rate-limits?view=azure-devops)).
+  HTTP 429 is retried after its `Retry-After` (or 1, 2 and 4 seconds without one) at most three
+  times; a `Retry-After` on a successful response is waited out before the next request. No wait
+  is longer than 60 seconds or runs past `--hosted-max-seconds`; when Azure DevOps keeps refusing,
+  the list stops as `rate_limited` and keeps what it read. Every retry is a request on the budget.
+- Safety bounds (only to stop a runaway; the budgets normally end first): 200,000 pull requests
+  per repository and 200,000 work items per project, 200 pages per pipeline list, 1,000
+  pipeline-to-repository lookups per project.
+
+The coverage record of each list carries `read`, `matched` (work items; `null` for pull requests,
+which have no total), the span read (`covered_from`/`covered_to`, from the oldest row read to the
+newest) and the stop. This has been tested with fake services only; no live organization with
+more than 1,000 pull requests or work items, and no live throttling, has been checked yet.
 
 ### Pipeline and policy evidence (optional scopes)
 
@@ -366,9 +407,14 @@ never graded or shown as zero.
   green runs is then not judged.
 - Advanced Security "not enabled" (HTTP 400 `AdvSecNotEnabledException`, or `advSecEnabled:
   false`) is its own state, never "0 alerts"; no security grade is given for it.
-- On HTTP 429 or a `Retry-After` header, collection stops and the remaining groups are reported as
-  stopped (`partial`). One transient failure (timeout or 5xx) is retried once; per-repository and
-  per-run lookups skip a failed item and stop after two failures.
+- HTTP 429 and `Retry-After` are waited out as for pull requests (at most three retries, 60
+  seconds a wait, never past the time budget); only when Azure DevOps keeps refusing does
+  collection stop, the list in progress keeping its pages and the remaining groups reported as
+  stopped. A list page that times out or gets HTTP 502/503/504 is asked again at half its `$top`
+  (Analytics pages, whose size the service sets, are asked once more instead); single requests
+  retry one transient failure; per-repository and per-run lookups skip a failed item and stop
+  after two failures. Lists stop after 200 pages and pipelines are mapped for at most 1,000
+  repositories (safety bounds; the budgets are the working limit).
 
 **How it is graded.** Share-of-repositories signals use the scanned Azure DevOps repositories in
 which the local scan found source files, and show that denominator ("1 of 10 scanned Azure DevOps
@@ -400,7 +446,9 @@ Accepted remotes: `https://[user@]dev.azure.com/ORG/PROJECT/_git/REPO`,
 | `Azure DevOps denied access; check the credential's Code (Read) and Work Items (Read) scopes.` | HTTP 401 or 403: wrong or expired token, a scope missing, the PAT is for a different organization, or the account cannot see the project. |
 | `Azure DevOps project or repository was not found or is not accessible.` | HTTP 404: the remote names a project or repository the credential cannot see; check the `origin` URL spelling. |
 | `Azure DevOps returned a non-JSON response; the credential may be invalid or expired.` | Azure DevOps answered with its sign-in page. Create a new PAT or run `az login` again. |
-| `stopped by the API rate limit` / `Azure DevOps rate limit was reached` | Azure DevOps answered HTTP 429 or asked CodeSpyglass to slow down (Retry-After). The result is `partial` and its sentence says how many records were read over which days. Re-run later or lower `--hosted-review-threads`. |
+| `stopped by the API rate limit` / `Azure DevOps rate limit was reached` | Azure DevOps kept answering HTTP 429 after three waits, asked for a `Retry-After` longer than 60 seconds, or the wait would have run past `--hosted-max-seconds`. The result is `partial` and its sentence says how many records were read over which days. Re-run later, raise `--hosted-max-seconds`, or lower `--hosted-review-threads`. |
+| `stopped by timeouts at the smallest page size` | Pages kept timing out (or HTTP 502/503/504) even at 5 rows. Re-run later. |
+| `stopped by the result cap of 1,000 pull requests` / `... of 20,000 work items` | One hour held more than 1,000 pull requests, or one day more than 20,000 work items; the newest of them were kept. |
 | `stopped by the request budget` / `No pull requests or work items were read; stopped by ...` / `stopped by the time budget` | Azure DevOps's own request or time budget ran out; what was read is kept. Re-run with a larger `--hosted-max-requests` or `--hosted-max-seconds`, or lower `--hosted-review-threads`. |
 | `Not requested; add --hosted azure-devops to collect it.` | The remote is Azure DevOps but the flag was not given. |
 | `The azure-devops remote address is not in a supported form.` | Use one of the accepted remote forms above. Azure DevOps Server is not accepted. |
@@ -753,12 +801,12 @@ With `--hosted azure-devops` the same reducers run on normalized Azure DevOps re
 | Time to first review | partial, heuristic | earliest event before completion by someone other than the author: a non-zero vote (`VoteUpdate` system thread) or a `text` comment from a non-service identity, from the threads of at most `--hosted-review-threads` newest merged pull requests. When more merged pull requests exist than the limit, the repository is `partial`. One failed thread read is skipped; three stop the reads |
 | Pull-request size and the large pull-request signal | unavailable | the API has no line counts. Stored as `null` with a reason under `pull_requests.unavailable`, never as zero; the size tile reads "N/A - ADO does not report lines changed per PR." and the large pull-request signal cannot fire |
 | Linked issues, bot-authored count | unavailable | not collected; stored as `null` with a reason |
-| Work-item resolution, backlog age, stale share, reply share | measured | WIQL ids (newest 1,000 by creation date, excluding the `Removed` state and test-management and review-request types) then `workitemsbatch` with only type, created, changed, closed date and comment count. Closed means `Microsoft.VSTS.Common.ClosedDate` is set, which happens in the `Closed` state; a `Resolved` item not yet closed counts as open |
+| Work-item resolution, backlog age, stale share, reply share | measured | WIQL ids by creation-date range over the whole history, newest first (excluding the `Removed` state and test-management and review-request types) then `workitemsbatch` with only type, created, changed, closed date and comment count. Closed means `Microsoft.VSTS.Common.ClosedDate` is set, which happens in the `Closed` state; a `Resolved` item not yet closed counts as open |
 | Bug/feature mix | measured | from the work-item type name, not labels: Bug is a bug; User Story, Product Backlog Item, Requirement, Feature and Epic are features; other types (in the Agile process, Task and Issue) are other. Work items are project-wide, so repositories in one project share them |
 
-Azure DevOps collection reads at most 1,000 pull requests (10 pages of 100) and 1,000 work items.
-On HTTP 429, or a `Retry-After` header on a successful response, it stops and reports `partial`
-instead of waiting. Accepted remotes are `https://[user@]dev.azure.com/ORG/PROJECT/_git/REPO`,
+Azure DevOps collection reads pull requests and work items over their whole history in
+created-date slices, bounded by the request and time budgets (see "Large projects" above). HTTP
+429 and `Retry-After` are waited out (bounded) before it stops and reports `partial`. Accepted remotes are `https://[user@]dev.azure.com/ORG/PROJECT/_git/REPO`,
 `https://ORG.visualstudio.com/[DefaultCollection/]PROJECT/_git/REPO` and
 `git@ssh.dev.azure.com:v3/ORG/PROJECT/REPO`. The legacy `vs-ssh.visualstudio.com` SSH form, the
 `/ORG/_git/REPO` short form and Azure DevOps Server are not accepted.

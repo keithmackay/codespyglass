@@ -327,6 +327,22 @@ pull requests per repository and throttling were not exercised. The pipeline and
 added about 40 requests and 10 seconds on the same project, and also contact
 `analytics.dev.azure.com` and `advsec.dev.azure.com` when those scopes are granted.
 
+**Large projects.** Pull requests and work items are read over their whole history up to the
+scan, newest first, in creation-date slices, so a project with more than 1,000 of either is read
+in full (within the budgets below). Pull requests are filtered with `searchCriteria.minTime` and
+`searchCriteria.maxTime` (`searchCriteria.queryTimeRangeType=created`); a slice with more than
+1,000 is halved, newer half first, down to one hour. Work items are listed by WIQL over
+`[System.CreatedDate]` ranges; a range with 20,000 ids (the most one Azure DevOps query returns) is
+halved down to one day. Rows are de-duplicated by id. A page that times out or gets HTTP
+502/503/504 is asked again at half the size (`$top` 100, 50, ... down to 5). HTTP 429 is waited
+out for its `Retry-After` time (or 1, 2 and 4 seconds) and retried up to three times, and a
+`Retry-After` on a successful response is waited out before the next request; no wait is longer
+than 60 seconds or runs past `--hosted-max-seconds`. Pipeline lists, the pipeline-to-repository
+lookups and the `integrate` adapters work the same way. The fixed caps are gone: what remains is a
+safety bound of 200,000 pull requests or work items per list, 200 pages per pipeline list and 1,000
+repository lookups per project. The slicing and backoff have been tested with fake services only;
+throttling and projects above 1,000 records have not yet been checked live.
+
 Azure DevOps has its own request budget, `--hosted-max-requests N` (default 2,000, at most 50,000),
 shared by the pull-request, review-thread and work-item reads and the pipeline and policy groups,
 and stops once `--hosted-max-seconds` (default 900) has passed since the hosted stage began. Each

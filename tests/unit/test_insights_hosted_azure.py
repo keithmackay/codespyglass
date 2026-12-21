@@ -493,30 +493,55 @@ def test_repositories_in_one_project_share_one_work_item_query(tmp_path):
 )
 def test_rate_limit_stops_collection_and_reports_partial(tmp_path, fail_at, status, reason):
     fake = FakeAzure(fail={fail_at: HostedRateLimited("Azure DevOps rate limit was reached.")})
-    entry = _collect(tmp_path, fake)["repositories"][0]
+    waits = []
+    entry = _collect(tmp_path, fake, sleep=waits.append)["repositories"][0]
 
     assert entry["status"] == status and reason in entry["reason"]
-    assert len(fake.urls(fail_at)) == 1
+    # HTTP 429 without Retry-After is waited out (1, 2, 4 s) and asked again three times.
+    assert len(fake.urls(fail_at)) == 4
+    assert waits == [1.0, 2.0, 4.0]
 
 
-def test_retry_after_on_success_stops_paging(tmp_path):
+class _RetryAfterOnSuccess(FakeAzure):
+    """Every pull-request page carries Retry-After (`seconds`, or a header with no number)."""
+
+    def __init__(self, seconds=None, **kwargs):
+        super().__init__(**kwargs)
+        self.seconds = seconds
+
+    def __call__(self, method, url, body, authorization):
+        payload = super().__call__(method, url, body, authorization)
+        if "/pullrequests?" not in url:
+            return payload
+        extra = {"_codespyglass_retry_after": True}
+        if self.seconds is not None:
+            extra["_codespyglass_retry_after_seconds"] = self.seconds
+        return {**payload, **extra}
+
+
+def test_retry_after_on_success_is_waited_out_and_paging_continues(tmp_path):
     pulls = [_pr(n, "active", "2026-05-01T00:00:00Z") for n in range(1, 251)]
+    fake = _RetryAfterOnSuccess(pulls=pulls)
+    waits = []
+    entry = _collect(tmp_path, fake, sleep=waits.append)["repositories"][0]
 
-    class Throttled(FakeAzure):
-        def __call__(self, method, url, body, authorization):
-            payload = super().__call__(method, url, body, authorization)
-            return (
-                {**payload, "_codespyglass_retry_after": True}
-                if "/pullrequests?" in url
-                else payload
-            )
+    # Microsoft asks clients to wait the Retry-After time before the next request; without a
+    # number the first backoff step (1 s) is used. Every page is still read.
+    assert len(fake.urls("/pullrequests?")) == 3
+    assert waits == [1.0, 1.0, 1.0]  # before pages 2 and 3, and before the next request
+    assert entry["status"] == "completed" and entry["pull_requests"]["open"] == 250
+    assert entry["coverage"][0]["stop"] is None
 
-    fake = Throttled(pulls=pulls)
-    entry = _collect(tmp_path, fake)["repositories"][0]
 
-    assert len(fake.urls("/pullrequests?")) == 1
-    # Retry-After on a successful page is Azure DevOps rate-limiting CodeSpyglass.
-    assert entry["status"] == "partial" and entry["reason"] == (
+def test_retry_after_on_success_longer_than_the_cap_stops_paging(tmp_path):
+    pulls = [_pr(n, "active", "2026-05-01T00:00:00Z") for n in range(1, 251)]
+    fake = _RetryAfterOnSuccess(seconds=120.0, pulls=pulls)  # above the 60-second cap
+    waits = []
+    entry = _collect(tmp_path, fake, sleep=waits.append)["repositories"][0]
+
+    assert len(fake.urls("/pullrequests?")) == 1 and waits == []
+    # Retry-After longer than CodeSpyglass waits is Azure DevOps rate-limiting it.
+    assert entry["status"] == "partial" and entry["reason"].startswith(
         "Read 100 pull requests over 1 day (2026-05-01 to 2026-05-01); the provider did not "
         "report a total; stopped by the API rate limit."
     )

@@ -4,25 +4,37 @@ from __future__ import annotations
 
 import base64
 import json
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from datetime import UTC, datetime
+from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
 
 from codespyglass.hosted_budget import Budget
-from codespyglass.hosted_paging import StopReason
+from codespyglass.hosted_paging import MALFORMED, StopReason
+from codespyglass.integrations.azure_paging import (
+    SAFETY_PAGES,
+    AdapterPaging,
+    backoff_for,
+    dict_rows,
+    network_cause,
+    retry_after_of,
+    utc_stamp,
+)
 from codespyglass.integrations.azure_token import azure_devops_token
 from codespyglass.integrations.base import (
     HostedEvidence,
     IntegrationCapabilities,
     IntegrationConfig,
     IntegrationResult,
-    error_stop,
     finish,
 )
 from codespyglass.network_tls import tls_failure_message, urlopen_verified
 
-MAX_PAGES = 20
+# The safety bound (pages of PAGE_SIZE); --hosted-max-requests/--hosted-max-seconds are the
+# working limit when given.
+MAX_PAGES = SAFETY_PAGES
 PAGE_SIZE = 100
 TIMEOUT_SECONDS = 15
 RATE_LIMITED_MESSAGE = "Azure DevOps API rate limit was reached."
@@ -40,6 +52,16 @@ class AzureDevOpsGitAdapter:
         ci_metadata=False,
         credential_env="ADO_TOKEN",
     )
+
+    def __init__(
+        self,
+        *,
+        sleep: Callable[[float], None] = time.sleep,
+        clock: Callable[[], float] = time.monotonic,
+    ):
+        self._sleep, self._clock = sleep, clock
+        self._retry_after: float | None = None
+        self._cause: str | None = None
 
     def collect(
         self,
@@ -104,66 +126,67 @@ class AzureDevOpsGitAdapter:
                 message=message, limit=MAX_PAGES if stop == StopReason.PAGE_CAP else None,
             )  # fmt: skip
 
-        for page in range(MAX_PAGES):
-            query = urllib.parse.urlencode(
-                {
-                    "searchCriteria.status": "all",
-                    "$top": PAGE_SIZE,
-                    "$skip": page * PAGE_SIZE,
-                    "api-version": API_VERSION,
-                }
+        def url_for(skip: int, top: int) -> str:
+            params: dict[str, str | int] = {"searchCriteria.status": "all"}
+            if since or until:
+                # Created-date bounds (documented for Get Pull Requests), one second wider
+                # either side because their inclusiveness is not stated; rows are filtered
+                # to the window again below.
+                params["searchCriteria.queryTimeRangeType"] = "created"
+            if since:
+                params["searchCriteria.minTime"] = utc_stamp(since - timedelta(seconds=1))
+            if until:
+                params["searchCriteria.maxTime"] = utc_stamp(until + timedelta(seconds=1))
+            params.update({"$top": top, "$skip": skip, "api-version": API_VERSION})
+            return f"{base_url}?{urllib.parse.urlencode(params)}"
+
+        paging = AdapterPaging(
+            RATE_LIMITED_MESSAGE, backoff_for(config.budget, self._sleep, self._clock),
+            config.budget, "Azure DevOps Git pull requests",
+            lambda: self._retry_after, lambda: self._cause,
+        )  # fmt: skip
+        result = paging.skip_pages(
+            lambda url: self._get_json(url, token), url_for, dict_rows,
+            label="pull requests", page_size=PAGE_SIZE, max_pages=MAX_PAGES,
+            shape_error="Azure DevOps returned an unexpected response shape.",
+        )  # fmt: skip
+        for item in result.rows:
+            created = item.get("creationDate")
+            identifier = item.get("pullRequestId")
+            if not isinstance(created, str) or not self._in_window(created, since, until):
+                continue
+            if not isinstance(identifier, int):
+                continue
+            reviewer_records = item.get("reviewers", [])
+            reviewers: list[tuple[str, str]] = []
+            if isinstance(reviewer_records, list):
+                for reviewer in reviewer_records:
+                    if not isinstance(reviewer, dict):
+                        continue
+                    name = reviewer.get("displayName") or reviewer.get("uniqueName")
+                    vote = reviewer.get("vote")
+                    if isinstance(name, str):
+                        reviewers.append((name, self._vote_state(vote)))
+            evidence.append(
+                HostedEvidence(
+                    kind="pull_request",
+                    identifier=str(identifier),
+                    state=self._string(item, "status"),
+                    created_at=created,
+                    updated_at=self._string(item, "closedDate"),
+                    reviewers=tuple(sorted((name for name, _ in reviewers), key=str.casefold)),
+                    review_states=tuple(
+                        f"{name}:{vote}"
+                        for name, vote in sorted(reviewers, key=lambda row: row[0].casefold())
+                    ),
+                    detail=f"repository={repository}; source={self._nested_string(item, 'createdBy', 'displayName')}",
+                )
             )
-            if config.budget is not None and (
-                refused := config.budget.take("Azure DevOps Git pull requests")
-            ):
-                return done(refused, ordered=False)
-            payload, status, message = self._get_json(f"{base_url}?{query}", token)
-            if status != "completed":
-                stop = error_stop(message, RATE_LIMITED_MESSAGE)
-                kept = None if stop == StopReason.RATE_LIMITED else message
-                return done(stop, kept, ordered=False)
-            rows = payload.get("value")
-            if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
-                return done(
-                    StopReason.ERROR,
-                    "Azure DevOps returned an unexpected response shape.",
-                    ordered=False,
-                )
-            for item in rows:
-                created = item.get("creationDate")
-                identifier = item.get("pullRequestId")
-                if not isinstance(created, str) or not self._in_window(created, since, until):
-                    continue
-                if not isinstance(identifier, int):
-                    continue
-                reviewer_records = item.get("reviewers", [])
-                reviewers: list[tuple[str, str]] = []
-                if isinstance(reviewer_records, list):
-                    for reviewer in reviewer_records:
-                        if not isinstance(reviewer, dict):
-                            continue
-                        name = reviewer.get("displayName") or reviewer.get("uniqueName")
-                        vote = reviewer.get("vote")
-                        if isinstance(name, str):
-                            reviewers.append((name, self._vote_state(vote)))
-                evidence.append(
-                    HostedEvidence(
-                        kind="pull_request",
-                        identifier=str(identifier),
-                        state=self._string(item, "status"),
-                        created_at=created,
-                        updated_at=self._string(item, "closedDate"),
-                        reviewers=tuple(sorted((name for name, _ in reviewers), key=str.casefold)),
-                        review_states=tuple(
-                            f"{name}:{vote}"
-                            for name, vote in sorted(reviewers, key=lambda row: row[0].casefold())
-                        ),
-                        detail=f"repository={repository}; source={self._nested_string(item, 'createdBy', 'displayName')}",
-                    )
-                )
-            if len(rows) < PAGE_SIZE:
-                return done(None)
-        return done(StopReason.PAGE_CAP)
+        if result.complete:
+            return done(None)
+        if result.stop == StopReason.PAGE_CAP:
+            return done(StopReason.PAGE_CAP)
+        return done(result.stop, result.detail, ordered=False)
 
     @staticmethod
     def _in_window(created: str, since: datetime | None, until: datetime | None) -> bool:
@@ -196,6 +219,9 @@ class AzureDevOpsGitAdapter:
         return states.get(vote, "unknown") if isinstance(vote, int) else "unknown"
 
     def _get_json(self, url: str, token: str) -> tuple[dict[str, object], str, str | None]:
+        """One GET. On failure it records the Retry-After of an HTTP 429 and how a timeout
+        happened (for smaller pages) in `_retry_after` and `_cause`."""
+        self._retry_after = self._cause = None
         encoded = base64.b64encode(f":{token}".encode()).decode("ascii")
         request = urllib.request.Request(
             url,
@@ -216,6 +242,7 @@ class AzureDevOpsGitAdapter:
             return payload, "completed", None
         except urllib.error.HTTPError as exc:
             if exc.code == 429:
+                self._retry_after = retry_after_of(exc)
                 return {}, "partial", RATE_LIMITED_MESSAGE
             if exc.code in {401, 403}:
                 return {}, "partial", "Azure DevOps denied access; check Code (read) permission."
@@ -227,15 +254,11 @@ class AzureDevOpsGitAdapter:
                 )
             return {}, "partial", f"Azure DevOps API request failed with HTTP {exc.code}."
         except (OSError, TimeoutError) as exc:
-            return (
-                {},
-                "partial",
-                (
-                    tls_failure_message("Azure DevOps API", exc)
-                    or "Azure DevOps API request failed or timed out."
-                ),
-            )
+            tls = tls_failure_message("Azure DevOps API", exc)
+            self._cause = None if tls else network_cause(exc)
+            return {}, "partial", tls or "Azure DevOps API request failed or timed out."
         except (json.JSONDecodeError, UnicodeDecodeError):
+            self._cause = MALFORMED  # a gateway's HTML page after a long request
             return {}, "partial", "Azure DevOps returned invalid JSON."
 
 

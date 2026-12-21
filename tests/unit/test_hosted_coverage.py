@@ -315,6 +315,10 @@ WINDOW = IntegrationConfig(
 STAMP = "2026-01-20T10:00:00+00:00"
 
 
+def NO_SLEEP(_seconds: float) -> None:
+    """The Azure DevOps adapters wait out HTTP 429 before stopping; tests never sleep."""
+
+
 def _check(result: IntegrationResult, *, state: str, stop: str, read: int, limit=None):
     record = result.coverage[0]
     assert (record["state"], record["stop"], record["read"]) == (state, stop, read)
@@ -394,7 +398,7 @@ def test_azure_devops_git_page_cap_and_rate_limit(monkeypatch):
     assert (record["covered_from"], record["covered_to"]) == ("2026-01-20", "2026-01-31")
     monkeypatch.undo()
     _rate_limited("azure_devops_" + "git", monkeypatch)
-    _check(AzureDevOpsGitAdapter().collect("o", "p", "r", WINDOW, "x"), state="not_read",
+    _check(AzureDevOpsGitAdapter(sleep=NO_SLEEP).collect("o", "p", "r", WINDOW, "x"), state="not_read",
            stop="rate_limited", read=0)  # fmt: skip
 
 
@@ -408,7 +412,7 @@ def test_tfvc_page_cap_and_rate_limit(monkeypatch):
            read=1, limit=1)  # fmt: skip
     monkeypatch.undo()
     _rate_limited("azure_devops_tfvc", monkeypatch)
-    _check(AzureDevOpsTfvcAdapter().collect("o", "p", WINDOW, "x"), state="not_read",
+    _check(AzureDevOpsTfvcAdapter(sleep=NO_SLEEP).collect("o", "p", WINDOW, "x"), state="not_read",
            stop="rate_limited", read=0)  # fmt: skip
 
 
@@ -429,7 +433,7 @@ def test_azure_boards_result_cap_and_rate_limit(monkeypatch):
     assert record["matched"] is None
     monkeypatch.undo()
     _rate_limited("azure_boards", monkeypatch)
-    _check(AzureBoardsAdapter().collect("o", "p", WINDOW, "x"), state="not_read",
+    _check(AzureBoardsAdapter(sleep=NO_SLEEP).collect("o", "p", WINDOW, "x"), state="not_read",
            stop="rate_limited", read=0)  # fmt: skip
 
 
