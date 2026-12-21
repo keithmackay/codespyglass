@@ -235,9 +235,8 @@ def _report_summary(
     data = json.loads(result_path.read_text(encoding="utf-8"))
     if not isinstance(data, dict) or not isinstance(data.get("files"), list):
         raise TypeError("child report JSON has an invalid shape")
-    lookup = next(
-        (row["status"] for row in data["analyzers"] if row["name"] == "vulnerability_lookup"), None
-    )
+    statuses = {row["name"]: row["status"] for row in data["analyzers"]}
+    lookup = None if "advisory_exceptions" in statuses else statuses.get("vulnerability_lookup")
     checked = lookup == "completed" or (lookup == "skipped" and not data["dependencies"])
     lookups.append((checked, data.get("advisory_exceptions")))
     expected = {

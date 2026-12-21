@@ -537,6 +537,12 @@ def test_cli_rejects_an_unusable_record_before_scanning(tmp_path, monkeypatch, c
         "Next review date",
         "Expiry (UTC)",
         "Valid through",
+        "Approved expiry",
+        "Accepted risk expires",
+        "Accepted (expires)",
+        "To be reviewed by",
+        "Reason valid until",
+        "Fix by",
         "Date",  # not known to be a re-check date, so not trusted either way
         "Planned",
     ],
@@ -566,6 +572,21 @@ def test_the_date_an_exception_was_accepted_is_not_a_recheck_date(tmp_path):
             "advisory-exceptions.md",
             f"| CVE | Status | Reason |\n|---|---|---|\n| {CRITICAL} | OPEN - must fix | Bad |\n",
         ),
+        *(
+            ("advisory-exceptions.csv", f"advisory,reason,{heads}\n{CRITICAL},Reviewed,{cells}\n")
+            for heads, cells in (
+                ("accepted", "No"),
+                ("approved?", "Rejected"),
+                ("approval", "Rejected"),
+                ("outcome", "Rejected"),
+                ("revoked", "yes"),
+                ("status,decision", "Accepted,Rejected"),
+                ("re-check date,fix by", ",2020-01-01"),
+                ("fix by", "Q1 2020"),
+                ("expires", "31.01.2999"),
+                ("owner", "Team A,and an extra cell"),
+            )
+        ),
         (
             "advisory-exceptions.csv",
             f"advisory,expires,review by,reason\n{CRITICAL},{FUTURE},{PAST},Reviewed\n",
@@ -576,6 +597,24 @@ def test_a_doubtful_record_keeps_the_advisory_open(tmp_path, name, text):
     (tmp_path / name).write_text(text)
     outcome = _apply(tmp_path, [_vulnerability()])
     assert len(outcome.open) == 1 and outcome.section["not_applied"]
+
+
+def test_familiar_extra_columns_do_not_block_an_exception(tmp_path):
+    (tmp_path / "advisory-exceptions.csv").write_text(
+        "advisory,severity,reason,owner,accepted,status,notes\n"
+        f"{CRITICAL},High,Reviewed,Team A,{PAST},Accepted,see ticket\n"
+    )
+    assert _apply(tmp_path, [_vulnerability()]).open == []
+
+
+def test_a_long_reason_without_spaces_is_kept(tmp_path):
+    entries = _entries(tmp_path, ".trivyignore", f"# {'x.' * 1000}\nCVE-2024-1111\n")
+    assert (entries[0].reason or "").startswith("x.x.")
+
+
+def test_loose_json_does_not_join_separate_values(tmp_path):
+    with pytest.raises(ExceptionFileError, match="not valid JSON"):
+        _entries(tmp_path, ".nsprc", f'{{{LOW!r}: {{notes: "x", expiry: 1 2}}}}')
 
 
 def test_osv_scanner_keys_are_read_without_regard_to_case(tmp_path):
@@ -686,6 +725,21 @@ def test_a_failed_second_lookup_is_not_a_clean_grade(tmp_path, monkeypatch):
     status = {row["name"]: row["status"] for row in results["analyzers"]}
     assert status["vulnerability_lookup"] == "partial"
     assert "No advisories matched" not in _text(output, "evidence.html")
+
+    # The same holds for a crash, and in a collection's report for the root folder.
+    def broken(**_kwargs):
+        raise OSError("disk full")
+
+    with monkeypatch.context() as patch:
+        patch.setattr("codespyglass.advisory_exceptions._advisory_groups", broken)
+        assert _grade(_scan(root, tmp_path / "crash"))["level"] is None
+    (root / "nested").mkdir()
+    (root / "nested" / "pyproject.toml").write_text('[project]\nname = "nested"\n')
+    both = tmp_path / "both"
+    write_scan(root, both, include_package_licenses=False, report_layout="both")
+    child = json.loads(_text(both, "subprojects/root/results.json"))
+    assert _grade(child)["level"] is None
+    assert "did not complete" in child["advisory_exceptions"]["notes"][0]
 
 
 def test_a_subprojects_only_index_lists_exceptions_no_project_matched(tmp_path, monkeypatch):

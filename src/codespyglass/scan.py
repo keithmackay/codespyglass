@@ -1137,7 +1137,8 @@ def write_scan(
                     config=config,
                 ),
             ),
-            exceptions,
+            # A crash may have lost advisories OSV-Scanner left out, so nothing is "clean".
+            replace(exceptions, incomplete=True),
         )
         vulnerability_result = replace(vulnerability_result, vulnerabilities=exceptions.open)
     exceptions_section = exceptions.section

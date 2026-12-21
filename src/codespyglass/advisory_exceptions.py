@@ -45,7 +45,7 @@ _ID = re.compile(
 _EMAIL = re.compile(r"(?<![\w.+-])[\w.+-]+@[\w-]+(?:\.[\w-]+)*\.[A-Za-z]{2,}")
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]")
 _LOCAL_PATH = re.compile(
-    r"(?<![\w.])(?:file:/+|~/|/(?:home|users|root|mnt|media|var|tmp|opt|srv|private|etc)/|[a-z]:[\\/])\S*",
+    r"(?<![\w.])(?:file:/+|~/|/(?:home|users|workspace|data|root|mnt|media|var|tmp|opt|srv|private|etc)/|[a-z]:[\\/]|\\\\)\S*",
     re.IGNORECASE,
 )
 _BLANK = {"", "-", "–", "—", "n/a", "na", "none", "null"}
@@ -56,20 +56,36 @@ _ADVISORY_HEADINGS = {
     "advisory", "advisories", "advisory id", "advisory ids", "id", "cve", "cve id", "ghsa",
     "ghsa id", "vulnerability", "vulnerability id",
 }  # fmt: skip
-_HEADINGS = (
-    ("package", re.compile(r"package(?: name)?|dependency|module")),
-    ("status", re.compile(r"(?:.* )?(?:status|state|decision|disposition)")),
-    ("reason", re.compile(r".*\b(?:reasons?|justification|rationale|why)\b.*")),
-    ("past", re.compile(
-        r".*\b(?:accepted|approved|added|created|recorded|reviewed|decided|found|reported|"
-        r"published|opened|discovered|since)\b(?!.*\b(?:until|through|to|till)\b).*")),
-    ("recheck", re.compile(
-        r".*\b(?:re ?check\w*|re ?review|expir\w*|until|till|through|review|revisit|due|"
-        r"deadline|valid|sunset|lapses?|ends?)\b.*")),
-)  # fmt: skip
+# Headings are compared whole. A filled cell under any other heading keeps the advisory
+# open, because it may carry a limit or a refusal this module does not understand.
+_HEADINGS: dict[str, set[str]] = {
+    "advisory": _ADVISORY_HEADINGS,
+    "package": {"package", "package name", "dependency", "module"},
+    "reason": {
+        "reason", "reasons", "justification", "business justification", "rationale", "why",
+        "why accepted", "reason accepted", "reason for acceptance", "reason for accepting",
+        "reason for exception", "acceptance reason",
+    },
+    "status": {"status", "state", "decision", "disposition", "outcome"},
+    "flag": {"accepted", "approved", "approval", "risk accepted"},
+    "other": {
+        "accepted by", "accepted on", "added", "added by", "added on", "approved by",
+        "approved on", "approver", "comment", "comments", "created", "created on", "cvss",
+        "cvss score", "cwe", "date accepted", "date added", "date approved", "date reviewed",
+        "description", "ecosystem", "fixed in", "fixed version", "impact", "installed version",
+        "issue", "last review", "last review date", "last reviewed", "link", "links", "note",
+        "notes", "number", "owner", "recorded", "recorded by", "recorded on", "reference",
+        "references", "reviewed", "reviewed by", "reviewed on", "reviewer", "risk", "severity",
+        "source", "summary", "team", "ticket", "title", "url", "version",
+    },
+}  # fmt: skip
+_RECHECK = re.compile(
+    r"\b(?:re ?check\w*|re ?review|expir\w*|until|till|through|review|reviewed|revisit|due|"
+    r"deadline|valid|sunset|lapses?|ends?)\b"
+)
 _ACCEPTED_STATUS = {
     "accept", "accepted", "accepted risk", "risk accepted", "approved", "ignored", "suppressed",
-    "waived", "exception", "active", "current", "not affected", "false positive", "wont fix",
+    "waived", "not affected", "false positive", "wont fix",
 }  # fmt: skip
 _TABLE_NAME = re.compile(
     r"(?:dependency[-_])?(?:advisory|vulnerability|security)[-_]exceptions?\.(?:md|csv)",
@@ -139,8 +155,10 @@ def _reason_text(value: str) -> str | None:
     if text.casefold() in _NO_REASON:
         return None
     if len(value) > MAX_REASON * 3:  # never show the start of a word cut in half
-        text = text.rpartition(" ")[0]
+        text = text.rpartition(" ")[0] or text
     text = _mask(text)
+    if not text:
+        return None
     return text if len(text) <= MAX_REASON else text[: MAX_REASON - 1].rstrip() + "…"
 
 
@@ -288,6 +306,15 @@ def _json_tokens(text: str) -> list[str]:
     """Strict-JSON tokens from JSONC/JSON5, in one pass without backtracking."""
     out: list[str] = []
     index, size = 0, len(text)
+    gap = False
+
+    def add(token: str) -> None:
+        nonlocal gap
+        if gap and out and out[-1][-1].isalnum() and token[0].isalnum():
+            out.append(" ")  # "1 2" stays invalid instead of becoming 12
+        out.append(token)
+        gap = False
+
     while index < size:
         char = text[index]
         if char in "\"'":
@@ -297,7 +324,7 @@ def _json_tokens(text: str) -> list[str]:
             if end >= size:
                 raise ValueError("unterminated string")
             raw = text[index + 1 : end]
-            out.append(
+            add(
                 f'"{raw}"'
                 if char == '"'
                 else json.dumps(re.sub(r"\\(.)", r"\1", raw, flags=re.DOTALL))
@@ -308,17 +335,20 @@ def _json_tokens(text: str) -> list[str]:
             end = text.find("\n" if line else "*/", index + 2)
             if end < 0 and not line:
                 raise ValueError("unterminated comment")
+            gap = True
             index = size if end < 0 else end + (0 if line else 2)
         elif word := re.compile(r"[A-Za-z_$][\w$]*").match(text, index):
             index = word.end()
-            out.append(word.group())
+            add(word.group())
         else:
             if char == ":" and out and re.match(r"[A-Za-z_$]", out[-1]):
                 out[-1] = json.dumps(out[-1])
             elif char in "]}" and out and out[-1] == ",":
                 out.pop()
-            if not char.isspace():
-                out.append(char)
+            if char.isspace():
+                gap = True
+            else:
+                add(char)
             index += 1
     return out
 
@@ -395,11 +425,30 @@ def _parse_audit_ci(text: str) -> list[AdvisoryException]:
 
 
 def _column(header: str) -> str | None:
-    name = re.sub(r"\([^)]*\)", "", header[:200].casefold())
+    header = header[:200].casefold()
+    if any(_RECHECK.search(aside) for aside in re.findall(r"\(([^)]*)\)", header)):
+        return "recheck"
+    name = re.sub(r"\([^)]*\)", "", header)
     name = re.sub(r"[^a-z0-9]+", " ", name).strip()
-    if name in _ADVISORY_HEADINGS:
-        return "advisory"
-    return next((key for key, pattern in _HEADINGS if pattern.fullmatch(name)), None)
+    kind = next((key for key, names in _HEADINGS.items() if name in names), None)
+    if kind is None and _RECHECK.search(name):
+        return "recheck"
+    return kind if kind or name else "other"
+
+
+def _says_accepted(kinds: Sequence[str | None], row: Sequence[str]) -> bool:
+    """Every status column agrees; an Accepted or Approved column may also say yes or when."""
+    for index, kind in enumerate(kinds):
+        if kind not in {"status", "flag"}:
+            continue
+        value = row[index].strip() if index < len(row) else ""
+        word = re.sub(r"[^a-z ]", "", value.casefold()).strip()
+        if word in _ACCEPTED_STATUS or (
+            kind == "flag" and (word in {"y", "yes", "true"} or parse_recheck_date(value))
+        ):
+            continue
+        return False
+    return True
 
 
 def _table_rows(rows: Sequence[Sequence[str]]) -> list[AdvisoryException] | None:
@@ -420,23 +469,22 @@ def _table_rows(rows: Sequence[Sequence[str]]) -> list[AdvisoryException] | None
         package = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", cell(row, "package")[:300]).strip("`* ")
         if not text and not package:
             continue
-        status = re.sub(r"[^a-z ]", "", cell(row, "status").casefold()).strip()
+        filled = [
+            (kind, rows[0][index], row[index].strip())
+            for index, kind in enumerate(kinds)
+            if index < len(row) and row[index].strip().casefold() not in _BLANK
+        ]
+        unknown = next((heading for kind, heading, _value in filled if kind is None), None)
         problem = None
         if not ids:
             problem = "its advisory ID was not recognised"
-        elif "status" in columns and status not in _ACCEPTED_STATUS:
+        elif not _says_accepted(kinds, row):
             problem = "its status does not say accepted"
-        elif "recheck" not in columns and any(
-            kind is None and parse_recheck_date(value, month_first=True)
-            for kind, value in zip(kinds, row, strict=False)
-        ):
-            problem = "it has a date under an unrecognised heading; use Re-check date"
+        elif unknown is not None or len(row) > len(kinds):
+            named = _mask(_one_line(unknown, 40)[:40]) if unknown else "without a heading"
+            problem = f"its column {named} is not recognised"
         # Several date columns: the earliest one decides, so none is overlooked.
-        dates = [
-            value.strip()
-            for kind, value in zip(kinds, row, strict=False)
-            if kind == "recheck" and value.strip().casefold() not in _BLANK
-        ]
+        dates = [value for kind, _heading, value in filled if kind == "recheck"]
         entries.append(
             _entry(
                 ids or [text],
@@ -711,13 +759,13 @@ def _hidden_matches(
     ]
     if not own or result.status != "completed":
         return result, None, not own
-    with tempfile.TemporaryDirectory(prefix="codespyglass-osv-") as folder:
-        config = Path(folder) / "osv-scanner.toml"
-        config.write_text("", encoding="utf-8")
-        try:
+    try:
+        with tempfile.TemporaryDirectory(prefix="codespyglass-osv-") as folder:
+            config = Path(folder) / "osv-scanner.toml"
+            config.write_text("", encoding="utf-8")
             full = rescan(config)
-        except Exception:  # noqa: BLE001 - a failed second lookup must not lose the first
-            full = replace(result, status="partial")
+    except Exception:  # noqa: BLE001 - a failed second lookup must not lose the first
+        full = replace(result, status="partial")
     if full.status != "completed":
         return (
             result,
@@ -863,8 +911,8 @@ def apply_exceptions(
     ]
     incomplete = not hidden_listed and result.status == "completed"
     own_files = [file for file in files if not file.inherited]
-    if not (own_files or accepted_rows or not_applied):
-        return ExceptionOutcome(result.vulnerabilities)
+    if not (own_files or accepted_rows or not_applied or note):
+        return ExceptionOutcome(result.vulnerabilities, incomplete=incomplete)
     taken = {vulnerability_key(item) for index in accepted for item in groups[index]}
     section = {
         "contract_version": CONTRACT_VERSION,
