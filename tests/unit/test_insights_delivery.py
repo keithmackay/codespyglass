@@ -255,6 +255,10 @@ def test_unreadable_repository_marks_the_period_partial_but_an_empty_one_does_no
         ["git", "-C", str(broken), "rev-parse", "HEAD"], check=True, capture_output=True, text=True
     ).stdout.strip()
     (broken / ".git/objects" / head[:2] / head[2:]).unlink()
+    bad_ref = _history(tmp_path, "bad-ref", dates)
+    (bad_ref / ".git/refs/heads/main").write_text("garbage\n")
+    refused = _history(tmp_path, "refused", dates)
+    (refused / ".git/config").write_text("[core\n")
 
     def result(*paths):
         collection = collect_delivery_insights(tmp_path, list(paths), now=NOW)
@@ -262,4 +266,5 @@ def test_unreadable_repository_marks_the_period_partial_but_an_empty_one_does_no
         return period["status"], collection.subject_window["history_covers_window"]
 
     assert result("good", "empty") == ("completed", True)
-    assert result("good", "broken") == ("partial", False)
+    for unreadable in ("broken", "bad-ref", "refused"):
+        assert result("good", unreadable) == ("partial", False), unreadable

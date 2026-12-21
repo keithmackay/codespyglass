@@ -368,13 +368,15 @@ def _collect_repo(root: Path, path: str, since: str | None, until: str | None, n
     if stop and not commits:
         if outcome.timed_out:
             return _Repo(path, "unavailable", stop, history_cut=True)
-        # HEAD names a commit unless the repository is empty, so its history went unread.
-        has_commits = run("rev-parse", "--verify", "--quiet", "HEAD").returncode == 0
+        # Only a repository that Git can open and that stores no commit is known to be empty;
+        # any other failure (refused ownership, damaged refs) left history unread.
+        stored = run("cat-file", "--batch-all-objects", "--batch-check=%(objecttype)")
+        empty = stored.returncode == 0 and "commit" not in stored.stdout.split()
         return _Repo(
             path,
             "unavailable",
             outcome.reason or unreadable_reason(outcome.category),
-            history_cut=has_commits,
+            history_cut=not empty,
         )
     repo = _Repo(path, "completed", commits=commits)
     reasons = [stop] if stop else []

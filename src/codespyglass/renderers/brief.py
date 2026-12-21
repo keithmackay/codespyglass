@@ -693,7 +693,7 @@ def _module_map(graph: Mapping[str, Any], changes: str = "last year") -> str:
                     )
                 },
                 "in_cycle": module["id"] in cyclic,
-                "changes_dates": " and ".join(
+                "changes_dates": "; also ".join(
                     period_dates(period) for period in module.get("change_periods") or []
                 ),
                 "purpose": (module.get("model_summary") or {}).get("purpose"),
