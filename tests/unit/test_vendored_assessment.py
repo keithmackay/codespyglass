@@ -217,3 +217,29 @@ def test_repository_text_is_escaped() -> None:
         {"vendored_assessment": _assess(payload, "a")}, None, escape=lambda v: escape(str(v))
     )
     assert "<img>" not in html and "&lt;img&gt;" in html
+
+
+def test_counts_that_may_be_too_low_say_so() -> None:
+    payload = _payload([_source("a/x.py")])
+    data = _assess(payload, "a")
+    row = {
+        "id": data["trees"][0]["tree_id"],
+        "files": 1,
+        "lines": 3,
+        "loc": 3,
+        "advisories": {"high": 1},
+        "advisories_shared": 0,
+        "secrets": 5,
+        "cryptography": 0,
+    }
+    breakdown = {
+        "trees": [row],
+        "partial_checks": ["advisories"],
+        "not_attributed": {"secrets": 2, "cryptography": 0},
+    }
+    text = "\n".join(
+        render_vendored_assessment_markdown({"vendored_assessment": data}, breakdown, cell=str)
+    )
+    assert "- Advisory matches: 1. There may be more" in text
+    assert "- Secret candidates: 5. There may be more" in text
+    assert "- Cryptography matches: 0.\n" in text

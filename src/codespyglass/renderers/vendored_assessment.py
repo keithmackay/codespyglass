@@ -22,7 +22,7 @@ def _place(row: Mapping[str, Any]) -> str:
     return f"{row['path']}:{row['line']}" if row.get("line") else str(row["path"])
 
 
-def _recorded(row: Mapping[str, Any], partial: list[str]) -> list[str]:
+def _recorded(row: Mapping[str, Any], incomplete: set[str]) -> list[str]:
     """Counts the per-tree breakdown already holds; a check that did not run is never 0."""
     advisories = row["advisories"]
     counts = (
@@ -36,7 +36,7 @@ def _recorded(row: Mapping[str, Any], partial: list[str]) -> list[str]:
             f"{label}: not checked."
             if count is None
             else f"{label}: {count:,}."
-            + (" The check did not finish, so there may be more." if key in partial else "")
+            + (" There may be more; see the notes on the table above." if key in incomplete else "")
             for label, key, count in counts
         ),
     ]
@@ -148,12 +148,15 @@ def _unmatched(data: Mapping[str, Any]) -> list[str]:
 
 def _parts(
     insights: Mapping[str, Any] | None, breakdown: Mapping[str, Any] | None
-) -> tuple[Mapping[str, Any], dict[str, Mapping[str, Any]], list[str]] | None:
+) -> tuple[Mapping[str, Any], dict[str, Mapping[str, Any]], set[str]] | None:
     data = (insights or {}).get("vendored_assessment")
     if not isinstance(data, Mapping):
         return None
-    rows = {row["id"]: row for row in (breakdown or {}).get("trees", ())}
-    return data, rows, list((breakdown or {}).get("partial_checks", ()))
+    known = breakdown or {}
+    rows = {row["id"]: row for row in known.get("trees", ())}
+    # Checks that did not finish, or whose capped finding rows are not all in a tree.
+    left_out = {key for key, count in known.get("not_attributed", {}).items() if count}
+    return data, rows, left_out | set(known.get("partial_checks", ()))
 
 
 def render_vendored_assessment_html(
@@ -166,7 +169,7 @@ def render_vendored_assessment_html(
     parts = _parts(insights, breakdown)
     if parts is None:
         return ""
-    data, rows, partial = parts
+    data, rows, incomplete = parts
     e = escape
     out = [
         (
@@ -179,7 +182,7 @@ def render_vendored_assessment_html(
     ]
     for tree in data["trees"]:
         row = rows.get(tree["tree_id"])
-        facts = [*(_recorded(row, partial) if row else ()), *_facts(tree)]
+        facts = [*(_recorded(row, incomplete) if row else ()), *_facts(tree)]
         out.append(f"<h3>Vendored: {e(_name(tree))}</h3><ul>")
         out.extend(f"<li>{e(fact)}</li>" for fact in facts)
         out.append("</ul>")
@@ -214,13 +217,13 @@ def render_vendored_assessment_markdown(
     parts = _parts(insights, breakdown)
     if parts is None:
         return []
-    data, rows, partial = parts
+    data, rows, incomplete = parts
     lines = ["", f"## {TITLE}", "", cell(INTRO)]
     for note in _unmatched(data):
         lines += ["", cell(note)]
     for tree in data["trees"]:
         row = rows.get(tree["tree_id"])
-        facts = [*(_recorded(row, partial) if row else ()), *_facts(tree)]
+        facts = [*(_recorded(row, incomplete) if row else ()), *_facts(tree)]
         lines += ["", f"### Vendored: {cell(_name(tree))}", "", *(f"- {cell(f)}" for f in facts)]
         if row:
             lines += [
