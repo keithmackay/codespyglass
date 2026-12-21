@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from codespyglass.clone_state import CloneState
 from codespyglass.file_classification import counts_as_team_code
 from codespyglass.insights import llm
 from codespyglass.insights.brief import build_brief
@@ -23,6 +24,7 @@ from codespyglass.insights.dependency_usage import (
     usage_facts,
     usage_statement,
 )
+from codespyglass.insights.examined import build_examined, tag_partial_grades
 from codespyglass.insights.github_signals import ALL_GROUPS as HOSTED_SIGNAL_GROUPS
 from codespyglass.insights.hosted import (
     DEFAULT_MAX_REQUESTS,
@@ -206,6 +208,7 @@ def build_insights(
     until: str | None = None,
     llm_provider: llm.LlmProvider | None = None,
     llm_cache_dir: Path | None = None,
+    clones: Sequence[CloneState] = (),
 ) -> dict[str, Any]:
     """Build the insight block stored under `insights` in results.json."""
     files: list[Mapping[str, Any]] = list(payload.get("files") or [])
@@ -283,6 +286,12 @@ def build_insights(
         coverage_gaps=brief_coverage_gaps(payload.get("scope") or {}),
     )
     _annotate_advisory_action(brief, usage)
+    examined = build_examined(
+        payload,
+        {"delivery": collection.report, "hosted": hosted, "module_graph": graph},
+        clones,
+    )
+    tag_partial_grades(brief, examined)
     model = llm.not_requested()
     provider = llm_provider or (
         llm.create_provider(options.llm_provider, options.llm_model)
@@ -334,6 +343,7 @@ def build_insights(
         "version": CONTRACT_VERSION,
         "status": "completed",
         "brief": brief,
+        "examined": examined,
         "delivery": collection.report,
         "hosted": hosted,
         "module_graph": graph,

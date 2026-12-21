@@ -254,6 +254,10 @@ Each repository has relative path/name, `status`, nullable `commits`, `file_chan
 
 Aggregate mode adds repositories-total/measured coverage, nullable `commit_records` and file-change totals, observed UTC range, yearly rows and an explicit counting basis. Aggregates count repository-commit records; shared commits in clones/worktrees are not globally deduplicated. Year rows include how many repositories had observed commits that year. `unique_author_accounts` remains null at aggregate and yearly aggregate levels: per-repository accounts are never summed into a unique team size. No names, emails, commit hashes or stable author pseudonyms are emitted by this collector. Detailed encrypted developer activity remains separate.
 
+## What was examined
+
+`insights.examined` holds the rows of the report's **What was examined** table: `version`, `clone_notices` (text naming shallow or partial clones and the sections they limit) and `rows`. Each row has `id`, `analysis`, `unit`, `areas` (the brief areas it feeds), `examined` and `total` (each nullable; `total` is `null` when unknown and never below `examined`), `status` (`complete` or `partial`), `skipped` (what was left out and why) and `widen` (the option that would cover more, or `null`). `insights.brief.areas[].partial_rows` lists the ids of the partial rows behind a graded area; ungraded areas have none.
+
 ## Hosted request budgets
 
 With `--hosted`, `insights.hosted.github` and `insights.hosted.azure_devops` (present when that provider was selected) each carry a `request_budget` object of the same shape, one per provider:

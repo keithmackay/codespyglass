@@ -23,7 +23,12 @@ module map, hotspots) stay in `report.html`. When no brief could be built, `repo
 2. **Scorecard** for eight areas: security, testing, code health, architecture, delivery process,
    team and knowledge, dependencies, documentation. An area with no evidence shows `?` and is left
    out of the overall grade; it is never assumed healthy. Each tile below A opens to show
-   **To reach A** (see [Path to A](#path-to-a)).
+   **To reach A** (see [Path to A](#path-to-a)). A grade tagged **partial** rests on an analysis
+   that did not cover everything; the tag links to its row in the next table.
+   **What was examined** follows: one row per analysis with examined / total, what was skipped and
+   why, and the option that would widen it. A total that is not known (a shallow clone) or that a
+   host only estimated below what was read is never shown as a total. A shallow or partial clone is
+   named above the grade, and on standard error when the scan starts, with the sections it limits.
 3. **What is good** and **Biggest risks**.
 4. **Fix in this order**: a numbered list ordered by severity, then area. Each item opens to show
    why it matters, how to fix it, where to start and a link to the evidence. Findings that ask for
@@ -492,7 +497,8 @@ hosted stage by wall-clock time, counted from the start of the stage (pull reque
 included) and applied to every provider. Each GitHub group gets an even share of the time left
 when it starts, and time it does not use passes to the groups after it, so a slow group cannot
 starve the later ones. A group that reaches its share keeps what it read and is `partial`, naming
-"this group's share of the time budget"; the next groups still run and `stopped_by` stays `null`.
+"this group's share of the time budget" with the seconds it used, its share and the time used
+overall; the next groups still run and `stopped_by` stays `null`.
 When the whole budget runs out, no further GitHub request is made: groups already read keep their
 results, the group in progress keeps what it read and is `partial` with a reason naming "the time
 budget (900 seconds, --hosted-max-seconds)", and groups not yet started (or a group whose first

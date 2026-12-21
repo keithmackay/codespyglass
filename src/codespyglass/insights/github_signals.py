@@ -37,6 +37,7 @@ from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from codespyglass.coverage_wording import reported_total, share_phrase
 from codespyglass.hosted_budget import PROGRESS_SECONDS, request_phrase, time_phrase
 from codespyglass.hosted_paging import (
     CONNECTION,
@@ -391,6 +392,7 @@ class _Session:
     clock: Callable[[], float] = time.monotonic
     started: float | None = None  # clock reading when the hosted stage began
     group_limit: float | None = None  # seconds since `started` at which this group stops
+    group_began: float = 0.0  # seconds since `started` at which this group began
     progress: Callable[[str], None] | None = None
     label: str = ""  # the repository being read, for progress lines
     last_progress: float = 0.0
@@ -425,7 +427,7 @@ class _Session:
 
     def begin_group(self, groups_left: int) -> None:
         """Give this group an even share of the time left; unused time passes to later groups."""
-        elapsed = self.elapsed()
+        elapsed = self.group_began = self.elapsed()
         self.group_limit = elapsed + max(self.max_seconds - elapsed, 0.0) / max(groups_left, 1)
 
     def end_group(self) -> None:
@@ -462,9 +464,9 @@ class _Session:
         if self.stop == "budget":
             return request_phrase(self.max_requests)
         if self.share_spent():
-            return (
-                "this group's share of the time budget "
-                f"({self.max_seconds:,} seconds, --hosted-max-seconds)"
+            elapsed, limit = self.elapsed(), self.group_limit or 0.0
+            return share_phrase(
+                elapsed - self.group_began, limit - self.group_began, elapsed, self.max_seconds
             )
         if self.stop == "time":
             return time_phrase(self.max_seconds)
@@ -1067,7 +1069,8 @@ def _truncated_note(what: str, days: Sequence[Mapping[str, Any]]) -> str:
 
 def _span_note(read: _RunWindow, today: date, covered_days: int) -> str:
     """The partial reason when a stop ended the reading of the workflow-run window."""
-    total = f" of the {read.total:,} GitHub reported" if isinstance(read.total, int) else ""
+    count = len(read.seen) if read.covered_from is None else len(read.runs)
+    total = reported_total(count, read.total, "GitHub")
     if read.covered_from is None:
         return (
             f"No part of the {WINDOW_DAYS}-day window of workflow runs was read in full "
@@ -1143,7 +1146,8 @@ def _pipelines(state: _Repository) -> tuple[dict[str, Any], str | None]:
         if payload is None:
             unchecked.update(missing[looked:])
             notes.append(
-                f"The last run was looked up for {looked} of {len(missing)} quiet workflows; "
+                f"Lookup incomplete: the last run was looked up for {looked} of {len(missing)} "
+                "workflows with no run among those read; "
                 f"stopped by {state.session.stop_phrase()}."
             )
             break
@@ -1225,6 +1229,7 @@ def _pipelines(state: _Repository) -> tuple[dict[str, Any], str | None]:
             "never_ran": sum(
                 1 for w, on in files.items() if on and w not in last and w not in unchecked
             ),
+            **({"unchecked": len(unchecked)} if unchecked else {}),
         },
         "basis": f"GitHub Actions workflow runs created in the last {WINDOW_DAYS} days, read "
         f"in created-date slices because GitHub returns at most {RESULT_CAP:,} runs for one "

@@ -8,6 +8,11 @@ from urllib.parse import quote
 
 from codespyglass.insights.brief import GRADE_SCALE_NOTE, canonical_grade
 from codespyglass.renderers.brief import action_labels, brief_lede, brief_limitations
+from codespyglass.renderers.examined import (
+    markdown_clone_notices,
+    markdown_examined,
+    markdown_partial,
+)
 from codespyglass.renderers.markdown_text import escape_markdown, inline_code
 
 MAX_EXAMPLES = 5
@@ -159,6 +164,7 @@ def render_markdown_brief(
         "",
         "## Executive brief",
         "",
+        *markdown_clone_notices(insights),
         f"**Overall grade: {_text(grade or 'not graded')}** — {headline}",
         "",
         lede,
@@ -183,10 +189,12 @@ def render_markdown_brief(
     lines.extend(["| Area | Grade | Headline |", "|---|---|---|"])
     for area in areas:
         lines.append(
-            f"| {_text(area.get('title'))} | {_text(canonical_grade(area.get('grade')) or '?')} | "
+            f"| {_text(area.get('title'))} | {_text(canonical_grade(area.get('grade')) or '?')}"
+            f"{markdown_partial(area)} | "
             f"{_text(area.get('headline'))} |"
         )
     lines.append("")
+    lines.extend(markdown_examined(insights))
     lines.extend(_overall_path(overall))
     lines.extend(
         _bullets(
