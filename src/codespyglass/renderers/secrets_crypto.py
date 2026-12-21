@@ -10,7 +10,8 @@ from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
-from codespyglass.analyzers.secrets_crypto import balanced_rows, secret_assessment
+from codespyglass.analyzers.secret_corroboration import SOURCE_LABELS, comparison_text
+from codespyglass.analyzers.secrets_crypto import balanced_rows, secret_assessment, secret_basis
 from codespyglass.file_classification import CODE_ORIGINS
 from codespyglass.renderers.origin_labels import (
     ORIGIN_STYLE,
@@ -49,19 +50,29 @@ def _rows(part: Mapping[str, Any], key: str = "findings") -> list[Mapping[str, A
 
 def _location(row: Mapping[str, Any]) -> str:
     line = row.get("line")
-    return f"{row.get('path')}:{line}" if isinstance(line, int) else str(row.get("path"))
+    text = f"{row.get('path')}:{line}" if isinstance(line, int) else str(row.get("path"))
+    places = row.get("location_count")
+    return f"{text} (+{places - 1} more)" if type(places) is int and places > 1 else text
 
 
 def _assessment(row: Mapping[str, Any]) -> str:
-    return secret_assessment(row).capitalize()
+    text = secret_assessment(row)
+    basis = secret_basis(row) if row.get("live_looking") is True else ""
+    marks = [SOURCE_LABELS.get(name, str(name)) for name in row.get("corroborated_by") or []]
+    text += f": {basis}" if basis else ""
+    if row.get("live_looking") is True:
+        text += f"; also reported by {', '.join(marks)}" if marks else ""
+    return text[:1].upper() + text[1:]
 
 
 def _secret_remedy(
     row: Mapping[str, Any], remediation: Mapping[str, Any], by_origin: Mapping[str, Any]
 ) -> str:
     if row.get("live_looking") is not True:
-        key = "secret_name" if secret_assessment(row).startswith("name") else "placeholder"
-        text = str(remediation.get(key, ""))
+        kind = str(row.get("assessment"))
+        if kind == "named_like_secret" and row.get("secret_name") is True:
+            kind = "secret_name"
+        text = str(remediation.get(kind) or remediation.get("placeholder", ""))
     else:
         text = str(remediation.get("history" if row.get("source") == "history" else "live", ""))
     return _with_origin_remedy(text, row, by_origin)
@@ -178,6 +189,23 @@ def render_secrets_crypto_html(
     return "".join(out)
 
 
+def _count_lines(
+    part: Mapping[str, Any], counts: Mapping[str, Any], rows: Sequence[Mapping[str, Any]]
+) -> list[str]:
+    """The totals, one per credential, and what other scanners reported."""
+    return [
+        (
+            f"{counts.get('total', len(rows))} value(s), each counted once: "
+            f"{counts.get('live_looking_confirmed', 0)} confirmed credential pattern(s), "
+            f"{counts.get('live_looking_random', 0)} random-looking value(s) under a secret-like "
+            f"name, {counts.get('named_like_secret', 0)} named like a secret, to check, "
+            f"{counts.get('development_default', 0)} development default(s) and "
+            f"{counts.get('placeholder_or_test', 0)} in tests or examples, or a placeholder."
+        ),
+        *comparison_text(part),
+    ]
+
+
 def _secrets_html(
     part: Mapping[str, Any], escape: Callable[[object], str], href: Callable[[str], str]
 ) -> str:
@@ -196,13 +224,7 @@ def _secrets_html(
         return "".join(out)
     by_origin_remedy = _mapping(part.get("remediation_by_origin"))
     shown = _report_rows(rows)
-    out.append(
-        f"<p>{counts.get('total', len(rows))} candidate(s): {counts.get('live_looking', 0)} "
-        f"live-looking, {counts.get('secret_name', 0)} marked as the name of a secret, "
-        f"{counts.get('placeholder_or_test', 0)} marked test, example or placeholder; "
-        f"{counts.get('confirmed_pattern', 0)} confirmed pattern, "
-        f"{counts.get('heuristic', 0)} heuristic.</p>"
-    )
+    out.extend(f"<p>{escape(line)}</p>" for line in _count_lines(part, counts, rows))
     out.extend(
         f"<p>{escape(line)}</p>"
         for line in _origin_lines(
@@ -220,7 +242,7 @@ def _secrets_html(
     for row in shown:
         live = row.get("live_looking") is True
         flag = (
-            '<span class="sc-flag sc-flag--live">Live-looking</span>'
+            f'<span class="sc-flag sc-flag--live">{escape(_assessment(row))}</span>'
             if live
             else f'<span class="sc-flag">{escape(_assessment(row))}</span>'
         )
@@ -430,6 +452,8 @@ def render_secrets_crypto_markdown(
     lines.append("")
     if rows:
         shown = _report_rows(rows)
+        for line in _count_lines(secrets, _mapping(secrets.get("counts")), rows):
+            lines.extend([cell(line), ""])
         for line in _origin_lines(
             _mapping(secrets.get("counts")),
             "by_origin",

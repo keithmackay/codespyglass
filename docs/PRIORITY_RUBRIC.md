@@ -139,9 +139,11 @@ The engine selects the highest applicable concern (the lowest number), subject t
 | --- | --- |
 | 1 | A live-looking private key or cloud credential matches a confirmed key format in the working tree or scanned Git history; a match is not proof the credential is valid. |
 | 2 | A live-looking credential matches another confirmed token, URL-credential or connection-string format. |
-| 3 | Only heuristic candidates (secret-named literals or high-entropy values) or medium-severity confirmed formats remain outside test, example and placeholder use. |
-| 4 | Only test, example or placeholder candidates or names of secrets remain, or the working tree is clean but Git history was not fully scanned. |
-| 5 | The working tree and all reachable Git history were scanned with no candidate; the named rules do not detect every credential format. |
+| 3 | Only random-looking values under secret-like names or medium-severity confirmed formats remain outside test, example, placeholder and development-default use. |
+| 4 | Only development defaults or test, example or placeholder candidates remain, or the working tree is clean but Git history was not fully scanned. |
+| 5 | The working tree and all reachable Git history were scanned with no candidate beyond values merely named like a secret; the named rules do not detect every credential format. |
+
+**Evidence rule.** Only a live-looking row can reach levels 1 to 3, and a row is live-looking only when the value itself shows evidence: a documented provider format, a private key block, a password in a connection address whose host is not local or a default, or a random-looking value under a secret-like name. A value found by its name alone is "named like a secret, to check": listed and counted apart, and never graded.
 
 **Origin rule.** Every origin is scanned and every row carries an `origin` label (`team`, `vendored`, `generated` or `unknown`). Origin never changes a secret's level: a live-looking confirmed private key or cloud credential is level 1 (Must fix) in team, vendored, generated or unknown-origin code alike, because a committed credential is exposed wherever it sits. Rows in vendored code also get the hint to update or replace the upstream copy (or report it upstream); rows in generated code, to fix the generator or its source and regenerate.
 

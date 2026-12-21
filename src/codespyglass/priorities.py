@@ -19,11 +19,13 @@ from codespyglass.analyzers.dependencies import Dependency
 from codespyglass.analyzers.inventory import FileInventory
 from codespyglass.analyzers.osv_scanner import PackageLicense, Vulnerability
 from codespyglass.analyzers.package_licenses import DeclaredPackageLicense
-from codespyglass.analyzers.secrets_crypto import secret_assessment
+from codespyglass.analyzers.secret_corroboration import comparison_text
+from codespyglass.analyzers.secrets_crypto import secret_assessment, secret_basis
 from codespyglass.file_classification import counts_as_team_code
 
 # Code copied from upstream or produced by a generator (see the cryptography grading rule).
 UPSTREAM_ORIGINS = frozenset({"vendored", "generated"})
+NOT_REQUESTED = "Not requested for this scan."
 from codespyglass.languages.registry import INFRASTRUCTURE_PACK_IDS
 from codespyglass.languages.runner import SourceAnalysis
 from codespyglass.models import AnalyzerStatus, Finding
@@ -190,9 +192,9 @@ RUBRICS = {
     "security.exposed_secrets": _criteria(
         "A live-looking private key or cloud credential matches a confirmed key format in the working tree or scanned Git history; a match is not proof the credential is valid.",
         "A live-looking credential matches another confirmed token, URL-credential or connection-string format.",
-        "Only heuristic candidates (secret-named literals or high-entropy values) or medium-severity confirmed formats remain outside test, example and placeholder use.",
-        "Only test, example or placeholder candidates or names of secrets remain, or the working tree is clean but Git history was not fully scanned.",
-        "The working tree and all reachable Git history were scanned with no candidate; the named rules do not detect every credential format.",
+        "Only random-looking values under secret-like names or medium-severity confirmed formats remain outside test, example, placeholder and development-default use.",
+        "Only development defaults or test, example or placeholder candidates remain, or the working tree is clean but Git history was not fully scanned.",
+        "The working tree and all reachable Git history were scanned with no candidate beyond values merely named like a secret; the named rules do not detect every credential format.",
     ),
     "security.cryptography": _criteria(
         "A weak cryptographic use is confirmed to protect production data or connections; a pattern match alone cannot trigger this level.",
@@ -1143,34 +1145,80 @@ def _origin_breakdown(counts: object, key: str) -> str:
     )
 
 
-def _confirmed_breakdown(counts: object, live: int) -> str:
-    """`` (2 confirmed credential patterns and 815 heuristic candidates)``, when counted."""
-    confirmed = counts.get("live_looking_confirmed") if isinstance(counts, Mapping) else None
-    if type(confirmed) is not int or not 0 <= confirmed <= live or not live:
-        return ""
-    return (
-        f" ({confirmed} confirmed credential pattern(s) and {live - confirmed} heuristic "
-        "candidate(s))"
-    )
+_SECRET_COUNT_KEYS = (
+    "total", "live_looking", "live_looking_confirmed", "named_like_secret", "development_default",
+    "placeholder_or_test",
+)  # fmt: skip
 
 
-def _secret_totals(
-    part: Mapping[str, Any], rows: Sequence[object], live: Sequence[object]
-) -> tuple[int, int, int]:
-    """Total, live-looking and marked candidates from the scanner's complete counts.
+def _secret_counts(part: Mapping[str, Any], rows: Sequence[Mapping[str, Any]]) -> dict[str, int]:
+    """The scanner's complete counts, one per credential.
 
-    The row list is capped and keeps live-looking rows first, so it is counted only when
-    the complete counts are absent or do not fit the rows.
+    The row list is capped, so it is counted only when the complete counts are absent or do
+    not fit the rows.
     """
     counts = part.get("counts")
     if isinstance(counts, Mapping):
-        total, looking = counts.get("total"), counts.get("live_looking")
-        if type(total) is int and type(looking) is int and total >= len(rows):
-            return total, looking, max(total - looking, 0)
-    return len(rows), len(live), len(rows) - len(live)
+        found = {key: counts.get(key) for key in _SECRET_COUNT_KEYS}
+        if all(type(value) is int for value in found.values()) and counts["total"] >= len(rows):
+            return {key: int(counts[key]) for key in _SECRET_COUNT_KEYS}
+    live = [row for row in rows if row.get("live_looking") is True]
+    kinds = Counter(str(row.get("assessment")) for row in rows)
+    named, default = kinds["named_like_secret"], kinds["development_default"]
+    return {
+        "total": len(rows),
+        "live_looking": len(live),
+        "live_looking_confirmed": sum(_is_confirmed(row) for row in live),
+        "named_like_secret": named,
+        "development_default": default,
+        "placeholder_or_test": len(rows) - len(live) - named - default,
+    }
 
 
-def _exposed_secrets(review: Mapping[str, Any] | None) -> PriorityAssessment:
+def _other_places(row: Mapping[str, Any]) -> str:
+    """``; also in b.yml:4 and 2 more`` for a value found in several places."""
+    total, places = row.get("location_count"), row.get("locations")
+    if type(total) is not int or total < 2 or not isinstance(places, list):
+        return ""
+    named = [f"{item.get('path')}:{item.get('line')}" for item in places[1:4]]
+    more = total - 1 - len(named)
+    return "; also in " + ", ".join(named) + (f" and {more} more" if more > 0 else "")
+
+
+def _is_confirmed(row: Mapping[str, Any]) -> bool:
+    return row.get("confidence") == "confirmed_pattern"
+
+
+def _secret_summary(part: Mapping[str, Any], rows: Sequence[Mapping[str, Any]]) -> str:
+    """Confirmed credentials first; guesses are separate figures, never one mixed total."""
+    counts = _secret_counts(part, rows)
+    confirmed = counts["live_looking_confirmed"]
+    marked = sum(
+        bool(row.get("corroborated_by"))
+        for row in rows
+        if row.get("live_looking") is True and _is_confirmed(row)
+    )
+    random = counts["live_looking"] - confirmed
+    found = [
+        f"{confirmed} confirmed credential pattern(s)"
+        + (f" ({marked} corroborated by another scanner)" if marked else ""),
+        *([f"{random} random-looking value(s) under a secret-like name"] if random else []),
+    ]
+    rest = [
+        f"{counts[key]} {words}"
+        for key, words in (
+            ("named_like_secret", "value(s) named like a secret, to check"),
+            ("development_default", "development default(s)"),
+            ("placeholder_or_test", "in tests or examples, or a placeholder"),
+        )
+        if counts[key]
+    ]
+    return "; ".join([*found, *rest]) + (
+        f" (the {len(rows)} highest-priority are listed)" if len(rows) < counts["total"] else ""
+    )
+
+
+def exposed_secrets(review: Mapping[str, Any] | None) -> PriorityAssessment:
     """Graded only from rows the native scanner produced; values are never present."""
     part = _review_part(review, "secrets")
     metric, title = "security.exposed_secrets", "Secrets in code and history"
@@ -1188,6 +1236,8 @@ def _exposed_secrets(review: Mapping[str, Any] | None) -> PriorityAssessment:
         )
     rows = _rows(part)
     live = [row for row in rows if row.get("live_looking") is True]
+    # A name alone is not evidence, so those rows are listed to check and never graded.
+    graded = [row for row in rows if row.get("assessment") != "named_like_secret"]
     working = _review_part(part, "working_tree") or {}
     history = _review_part(part, "history") or {}
     history_complete = history.get("state") in {"completed", "no_commits"}
@@ -1204,38 +1254,41 @@ def _exposed_secrets(review: Mapping[str, Any] | None) -> PriorityAssessment:
         level = 2
     elif live:
         level = 3
-    elif rows:
+    elif graded:
         level = 4
     elif working.get("status") != "completed":
         level = None
     else:
         level = 5 if history_complete else 4
-    if level is None:
+    if level is None and not rows:
         summary = "The working-tree secret scan was incomplete and found no candidate; no green rating is assigned."
     elif rows:
-        total, looking, marked = _secret_totals(part, rows, live)
-        summary = (
-            f"{total} secret candidate(s): {looking} live-looking"
-            + _confirmed_breakdown(part.get("counts"), looking)
-            + f" and {marked} marked test, example, placeholder or secret name"
-            + (f" (the {len(rows)} highest-priority are listed)" if len(rows) < total else "")
-            + _origin_breakdown(part.get("counts"), "by_origin")
-            + ". A secret is rated the same in team, vendored, generated or unknown-origin "
-            "code. Values are never recorded; a match is not proof a credential is valid."
-            + (
-                " The working-tree scan was partial, so these counts are a lower bound."
-                if working.get("status") == "partial"
-                else ""
-            )
+        summary = " ".join(
+            [
+                _secret_summary(part, rows)
+                + _origin_breakdown(part.get("counts"), "by_origin")
+                + ".",
+                *comparison_text(part),
+                (
+                    "A value in several places is counted once, and rated the same in team, vendored, "
+                    "generated or unknown-origin code. Values are never recorded; a match is not "
+                    "proof a credential is valid."
+                ),
+                *(
+                    ["The working-tree scan was partial, so these counts are a lower bound."]
+                    if working.get("status") == "partial"
+                    else []
+                ),
+            ]
         )
     else:
         summary = "No secret candidate in the working tree. " + str(history.get("message", ""))
-    if live and not any(row.get("confidence") == "confirmed_pattern" for row in live):
-        action = "Check each live-looking heuristic candidate, since some are ordinary identifiers. Rotate or revoke any real credential, then remove it from the code and purge it from Git history."
+    if live and not any(map(_is_confirmed, live)):
+        action = "Check each random-looking value, since some are ordinary identifiers. Rotate or revoke any real credential, then remove it from the code and purge it from Git history."
     elif live:
-        action = "Start with the confirmed patterns, then check the heuristic candidates. Rotate or revoke each live-looking credential first, then remove it from the code and purge it from Git history; load secrets from a secrets manager."
+        action = "Start with the confirmed patterns, then check the random-looking values. Rotate or revoke each live-looking credential first, then remove it from the code and purge it from Git history; load secrets from a secrets manager."
     elif rows:
-        action = "Confirm the marked rows privately, keep real values out of examples and scan the full history before release."
+        action = "Check the listed rows privately, move any real credential to a secret store, keep real values out of examples and scan the full history before release."
     else:
         action = "Keep secret scanning in CI or push protection, and scan the full history before release."
     examples = [
@@ -1247,6 +1300,8 @@ def _exposed_secrets(review: Mapping[str, Any] | None) -> PriorityAssessment:
             + _origin_note(row)
             + "); "
             + secret_assessment(row)
+            + (f", {secret_basis(row)}" if row.get("live_looking") is True else "")
+            + _other_places(row)
             + "; the value is not recorded.",
             f"finding:{row.get('rule_id')}",
         )
@@ -1435,6 +1490,17 @@ def _analysis_coverage(sources: Sequence[SourceAnalysis]) -> PriorityAssessment:
     )
 
 
+def refresh_exposed_secrets(
+    assessments: Sequence[PriorityAssessment], review: Mapping[str, Any] | None
+) -> list[PriorityAssessment]:
+    """Rebuild the secrets row after another scanner's results were compared with it."""
+    fresh = exposed_secrets(review)
+    return [
+        fresh if item.metric_id == fresh.metric_id and item.coverage != NOT_REQUESTED else item
+        for item in assessments
+    ]
+
+
 def build_priority_assessments(
     *,
     items: Sequence[FileInventory] = (),
@@ -1457,7 +1523,7 @@ def build_priority_assessments(
         _ci(language_analysis, findings, analyzers),
         _documentation(findings, analyzers),
         _secrets(findings, analyzers),
-        _exposed_secrets(secrets_crypto),
+        exposed_secrets(secrets_crypto),
         _cryptography(secrets_crypto),
         _source_patterns(language_analysis, findings, analyzers, infrastructure=True),
         _limited_candidates(

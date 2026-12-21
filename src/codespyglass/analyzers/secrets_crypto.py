@@ -46,8 +46,9 @@ from codespyglass.file_classification import (
 from codespyglass.git_stream import git_command, git_environment
 from codespyglass.models import AnalyzerState, AnalyzerStatus, Evidence, Finding
 
-CONTRACT_VERSION = "1.2"
+CONTRACT_VERSION = "1.3"
 MAX_SECRET_ROWS = 500
+MAX_LOCATIONS_PER_ROW = 20
 MAX_CRYPTO_ROWS = 1_000
 MAX_KEY_MATERIAL_ROWS = 200
 MAX_EVIDENCE_PER_FINDING = 50
@@ -77,6 +78,14 @@ REMEDIATION = {
     "history": (
         "The value is no longer in the working tree but stays exposed in history: rotate it, "
         "then purge the history and force-update every clone and fork you control."
+    ),
+    "development_default": (
+        "A stock, local or test value that protects nothing reachable from outside. Leave it, or "
+        "mark it as a default, and make sure no shared environment uses it."
+    ),
+    "named_like_secret": (
+        "Only the name suggests a secret. Check the value; if it is a real credential, rotate it "
+        "and load it from a secret store."
     ),
     "secret_name": (
         "The value reads as an identifier or the name of a secret kept elsewhere. Confirm that; "
@@ -125,8 +134,10 @@ _SECRET_LIMITATIONS = [
         "per-scan salt that is not stored, so it groups repeats within this report only."
     ),
     (
-        "Test, example and placeholder markings are path and value heuristics; review them privately "
-        "before dismissing a row."
+        "Live-looking needs evidence in the value: a documented format, a key block, a password for "
+        "a host that is not local, or a random-looking value under a secret-like name. Everything "
+        "else is a guess from names, paths and values, so a word-based password is listed to check, "
+        "not rated; review the marked rows privately before dismissing them."
     ),
     (
         f"Files larger than {MAX_FILE_BYTES // (1024 * 1024)} MiB and binary files are not read; lines "
@@ -415,11 +426,19 @@ def _origin_detail(path: str | None) -> str:
     return f"{CODE_ORIGIN_LABELS[origin]} ({reason})"
 
 
+# Team code leads a group, so a copied upstream file never hides the team's own use.
+_ASSESSMENT_ORDER = (
+    "credential", "development_default", "named_like_secret", "test_or_example", "placeholder",
+)  # fmt: skip
+_ORIGIN_ORDER = {"team": 0, "unknown": 1, "generated": 2, "vendored": 3}
+
+
 def _secret_sort_key(match: SecretMatch) -> tuple[Any, ...]:
     return (
-        not match.live_looking,
+        _ASSESSMENT_ORDER.index(match.assessment),
         match.confidence != "confirmed_pattern",
         _SEVERITY_RANK.get(match.severity, 9),
+        _ORIGIN_ORDER.get(code_origin(match.path)[0], 9),
         match.source != "working_tree",
         match.path,
         match.line or 0,
@@ -449,16 +468,65 @@ def _merge_secret_matches(
     return sorted(merged, key=_secret_sort_key), repeated
 
 
+_ASSESSMENT_WORDS = {
+    "development_default": "development default",
+    "named_like_secret": "named like a secret, to check",
+    "test_or_example": "test or example",
+    "placeholder": "placeholder",
+}
+BASIS_WORDS = {
+    "provider_format": "matches a documented credential format",
+    "key_block": "private key block",
+    "connection_password": "password in a connection address",
+    "random_value": "random-looking value under a secret-like name",
+    "name_only": "the name only; the value shows no sign of being a credential",
+}
+_EXPOSURE_WORDS = {
+    "local": "local host",
+    "internal": "internal host name",
+    "public": "public host",
+}
+
+
 def secret_assessment(row: Mapping[str, Any]) -> str:
     """What a secret row is taken for, in the words every report uses."""
     if row.get("live_looking") is True:
         return "live-looking"
-    if row.get("test_or_example") is not True and row.get("secret_name") is True:
+    kind = str(row.get("assessment"))
+    if kind == "named_like_secret" and row.get("secret_name") is True:
         return "name of a secret, not a value"
-    return "test, example or placeholder"
+    return _ASSESSMENT_WORDS.get(kind, "test, example or placeholder")
 
 
-def _secret_row(match: SecretMatch) -> dict[str, Any]:
+def secret_basis(row: Mapping[str, Any]) -> str:
+    """Why the row is listed, so a reader can judge it without opening the file."""
+    words = BASIS_WORDS.get(str(row.get("basis")), "")
+    where = _EXPOSURE_WORDS.get(str(row.get("exposure")))
+    return f"{words} ({where})" if words and where else words
+
+
+@dataclass(frozen=True)
+class Credential:
+    """One value, by fingerprint, with every place it was found; the first place leads."""
+
+    places: tuple[SecretMatch, ...]
+
+    @property
+    def lead(self) -> SecretMatch:
+        return self.places[0]
+
+
+def group_credentials(matches: Sequence[SecretMatch]) -> list[Credential]:
+    """Matches in report order, one entry per value. A row without a fingerprint stands alone."""
+    groups: dict[tuple[str, str], list[SecretMatch]] = {}
+    for index, match in enumerate(matches):
+        key = (match.category, match.fingerprint or f"row {index}")
+        groups.setdefault(key, []).append(match)
+    return [Credential(tuple(places)) for places in groups.values()]
+
+
+def _secret_row(credential: Credential) -> dict[str, Any]:
+    match = credential.lead
     return {
         "rule_id": match.rule_id,
         "title": match.title,
@@ -474,6 +542,22 @@ def _secret_row(match: SecretMatch) -> dict[str, Any]:
         "test_or_example": match.test_or_example,
         "secret_name": match.secret_name,
         "live_looking": match.live_looking,
+        "assessment": match.assessment,
+        "basis": match.basis,
+        "exposure": match.exposure,
+        "corroborated_by": [],
+        "location_count": len(credential.places),
+        "locations": [
+            {
+                "path": place.path,
+                "line": place.line,
+                "source": place.source,
+                "commit": place.commit,
+                "assessment": place.assessment,
+                "origin": code_origin(place.path)[0],
+            }
+            for place in credential.places[:MAX_LOCATIONS_PER_ROW]
+        ],
         **origin_fields(match.path),
     }
 
@@ -487,7 +571,8 @@ def _secret_detail(match: SecretMatch) -> str:
     flags = [
         _origin_detail(match.path),
         "confirmed pattern" if match.confidence == "confirmed_pattern" else "heuristic",
-        secret_assessment(_secret_row(match)),
+        secret_assessment(_secret_row(Credential((match,)))),
+        f"basis: {secret_basis({'basis': match.basis, 'exposure': match.exposure})}",
     ]
     if match.fingerprint:
         flags.append(f"fingerprint {match.fingerprint}")
@@ -513,7 +598,7 @@ def _secret_findings(matches: Sequence[SecretMatch], rules: SecretRules) -> list
                 title=first.title,
                 summary=(
                     f"{len(group)} location(s) matched ({live} live-looking, "
-                    f"{len(group) - live} marked test, example, placeholder or secret name; "
+                    f"{len(group) - live} to check or marked as a default, test or placeholder; "
                     f"{history} only in "
                     f"Git history; {_origin_summary(match.path for match in group)}). A secret "
                     "is rated the same in any origin. The value is never recorded."
@@ -654,9 +739,11 @@ def _secrets_section(
     include_hidden: bool,
     tracked: TrackedFiles,
 ) -> dict[str, Any]:
-    live = [match for match in merged if match.live_looking]
-    names = sum(match.secret_name and not match.test_or_example for match in merged)
-    by_category = Counter(match.category for match in merged)
+    credentials = group_credentials(merged)
+    leads = [credential.lead for credential in credentials]
+    live = [match for match in leads if match.live_looking]
+    kinds = Counter(match.assessment for match in leads)
+    by_category = Counter(match.category for match in leads)
     limitations = list(_SECRET_LIMITATIONS)
     if not include_hidden:
         limitations.append(
@@ -698,26 +785,34 @@ def _secrets_section(
             "repeats_of_other_rows": repeated,
         },
         "counts": {
-            "total": len(merged),
-            "confirmed_pattern": sum(m.confidence == "confirmed_pattern" for m in merged),
-            "heuristic": sum(m.confidence == "heuristic" for m in merged),
+            # One per credential: the same value in several places is counted once.
+            "total": len(leads),
+            "locations": len(merged),
+            "confirmed_pattern": sum(m.confidence == "confirmed_pattern" for m in leads),
+            "heuristic": sum(m.confidence == "heuristic" for m in leads),
             "live_looking": len(live),
             "live_looking_confirmed": sum(m.confidence == "confirmed_pattern" for m in live),
             "live_looking_confirmed_critical": sum(
                 m.confidence == "confirmed_pattern" and m.severity == "critical" for m in live
             ),
-            "secret_name": names,
-            "placeholder_or_test": len(merged) - len(live) - names,
-            "working_tree": sum(m.source == "working_tree" for m in merged),
-            "history_only": sum(m.source == "history" for m in merged),
+            "live_looking_random": sum(m.basis == "random_value" for m in live),
+            "named_like_secret": kinds["named_like_secret"],
+            "secret_name": sum(
+                m.secret_name and m.assessment == "named_like_secret" for m in leads
+            ),
+            "development_default": kinds["development_default"],
+            "placeholder_or_test": kinds["placeholder"] + kinds["test_or_example"],
+            "working_tree": sum(m.source == "working_tree" for m in leads),
+            "history_only": sum(m.source == "history" for m in leads),
             "by_category": dict(sorted(by_category.items())),
-            "by_origin": origin_counts(m.path for m in merged),
+            "by_origin": origin_counts(m.path for m in leads),
             "live_looking_by_origin": origin_counts(m.path for m in live),
         },
         "findings": balanced_rows(
-            [_secret_row(match) for match in merged], MAX_SECRET_ROWS, _row_origin
+            [_secret_row(credential) for credential in credentials], MAX_SECRET_ROWS, _row_origin
         ),
-        "findings_truncated": max(len(merged) - MAX_SECRET_ROWS, 0)
+        "corroboration": {"sources": [], "corroborated": 0},
+        "findings_truncated": max(len(leads) - MAX_SECRET_ROWS, 0)
         + working.matches_dropped
         + history.matches_dropped,
         "remediation": REMEDIATION,
@@ -911,8 +1006,10 @@ def review_secrets_and_crypto(
         f"Checked {working.files_scanned} text file(s) with secret catalogue "
         f"{secrets.catalogue.version} ({secrets.catalogue.reviewed}); {counts['total']} "
         f"candidate(s): {counts['confirmed_pattern']} confirmed pattern, {counts['heuristic']} "
-        f"heuristic, {counts['secret_name']} marked as the name of a secret, "
-        f"{counts['placeholder_or_test']} marked test, example or placeholder."
+        f"heuristic, {counts['live_looking']} live-looking, "
+        f"{counts['named_like_secret']} named like a secret, {counts['development_default']} "
+        f"development default(s), {counts['placeholder_or_test']} marked test, example or "
+        "placeholder."
         + (
             f" {len(working.skipped_size)} oversized and {len(working.unreadable)} unreadable "
             "file(s) were not checked."
