@@ -78,6 +78,35 @@ _PIN_VALUE = re.compile(
 )
 _SPDX_LINE = re.compile(r"SPDX-License-Identifier:[ \t]{0,8}([^\r\n]{2,100})")
 _LICENCE_TOKEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9.+-]{1,39}")
+_LICENCE_IDS = frozenset(
+    [
+        "mit",
+        "isc",
+        "zlib",
+        "unlicense",
+        "unlicensed",
+        "0bsd",
+        "wtfpl",
+        "apache",
+        "bsd",
+        "gpl",
+        "lgpl",
+        "agpl",
+        "mpl",
+        "gplv2",
+        "gplv3",
+        "postgresql",
+        "ruby",
+        "curl",
+        "x11",
+        "ncsa",
+        "beerware",
+        "vim",
+        "openssl",
+        "proprietary",
+        "llvm-exception",
+    ]
+)
 _LICENCE_WORDS = frozenset(
     [
         "the",
@@ -125,6 +154,7 @@ LIMITATIONS = [
     "Files and lines cover the file inventory. Committed files in default-ignored folders such as vendor/ are checked for secrets and weak cryptography but are not inventoried.",
     "An advisory match is recorded once per package version. It counts in the tree of the lockfile it is recorded under; other trees with the same match list it as shared.",
     "Upstream and pin are what the tree states about itself. They are not checked against the upstream project.",
+    "Source security and code quality checks do not review vendored code. Other findings counts only what other checks recorded, so none recorded is not a clean result.",
     "A licence is recognized from common wording and is not a legal conclusion.",
 ]
 
@@ -142,8 +172,11 @@ class TreeRoot:
         return "vendored-tree-" + hashlib.sha256(self.path.encode()).hexdigest()[:12]
 
 
-def _declared_root(parts: Sequence[str], patterns: Iterable[str]) -> TreeRoot | None:
-    """The outermost folder each glob matches; the most specific folder glob owns the path."""
+def _declared_root(parts: Sequence[str], patterns: Iterable[str]) -> tuple[TreeRoot | None, bool]:
+    """The outermost folder each glob matches; the most specific folder glob owns the path.
+
+    The flag says whether a folder matched, rather than only the file itself.
+    """
     best: TreeRoot | None = None
     best_rank = (False, -1)
     for pattern in patterns:
@@ -159,7 +192,7 @@ def _declared_root(parts: Sequence[str], patterns: Iterable[str]) -> TreeRoot | 
                     best = TreeRoot("/".join(parts[:depth]) or ".", "declared", pattern)
                     best_rank = (is_folder, depth)
                 break
-    return best
+    return best, best_rank[0]
 
 
 def _conventional_root(parts: Sequence[str]) -> TreeRoot | None:
@@ -201,7 +234,9 @@ class TreeIndex:
         if code_origin(path)[0] != "vendored":
             return None
         parts = path.split("/")
-        found = _declared_root(parts, self._patterns) or _conventional_root(parts)
+        declared, is_folder = _declared_root(parts, self._patterns)
+        # A glob for single files does not split a conventional tree either.
+        found = declared if is_folder else (_conventional_root(parts) or declared)
         # Keep the first rule seen for a folder, so one folder is always one tree.
         return self.roots.setdefault(found.path, found) if found is not None else None
 
@@ -221,6 +256,7 @@ class VendoredTree:
     advisories_shared: int | None = None
     secrets: int | None = None
     cryptography: int | None = None
+    # Never 0: most source checks skip vendored code, so nothing recorded is not a clean result.
     other_findings: int | None = None
     # None when no file of the tree is in the inventory, so nothing was read.
     licence: dict[str, Any] | None = None
@@ -247,9 +283,9 @@ def _read(root: Path, relative: str) -> str:
         return ""
 
 
-def _lines(text: str) -> list[str]:
+def _lines(text: str, limit: int = MAX_LINES) -> list[str]:
     """Bounded lines of an untrusted file; an over-long line is skipped."""
-    return [line for line in text.splitlines()[:MAX_LINES] if len(line) <= MAX_LINE_CHARS]
+    return [line for line in text.splitlines()[:limit] if len(line) <= MAX_LINE_CHARS]
 
 
 def upstream_identity(value: object) -> str | None:
@@ -313,7 +349,7 @@ def _submodules(root: Path) -> dict[str, str | None]:
     """Submodule path to upstream identity, from the scan root's ``.gitmodules``."""
     found: dict[str, str | None] = {}
     path = url = ""
-    for line in [*_lines(_read(root, ".gitmodules")), "["]:
+    for line in [*_lines(_read(root, ".gitmodules"), limit=MAX_READ_BYTES), "["]:
         if line.lstrip().startswith("["):
             if path:
                 found[path] = upstream_identity(url)
@@ -378,14 +414,22 @@ def _upstream(
     }
 
 
+def _is_licence_id(word: str) -> bool:
+    """A known short name, or an identifier with a version; a bare word may be a name."""
+    return word.casefold() in _LICENCE_IDS or bool(
+        _LICENCE_TOKEN.fullmatch(word) and re.search(r"-v?\d", word)
+    )
+
+
 def licence_expression(value: str) -> str | None:
     """The value when it is only a licence identifier, expression or common name."""
     text = " ".join(value.split()) if len(value) <= 100 else ""
-    words = re.sub(r"[(),/]", " ", text).split()
+    # Cargo's older "MIT/Apache-2.0" means OR.
+    words = re.sub(r"[(),]", " ", text.replace("/", " OR ")).split()
     if not words:
         return None
     if all(
-        _LICENCE_TOKEN.fullmatch(word) if index % 2 == 0 else word.upper() in {"OR", "AND", "WITH"}
+        _is_licence_id(word) if index % 2 == 0 else word.upper() in {"OR", "AND", "WITH"}
         for index, word in enumerate(words)
     ):
         return text
@@ -440,18 +484,6 @@ def _licence(
     }
 
 
-# Analyzers whose findings can name a file outside the secret and cryptography reviews.
-_FINDING_ANALYZERS = (
-    "source_security",
-    "repository_hygiene",
-    "complexity",
-    "observability_standards",
-    "data_layer",
-    "frontend_accessibility",
-    "process_artifacts",
-)
-
-
 def _status(analyzers: Sequence[AnalyzerStatus], name: str) -> str:
     return next((item.status for item in analyzers if item.name == name), "skipped")
 
@@ -494,7 +526,6 @@ def build_vendored_trees(
     has_advisories = bool(vulnerabilities) or advisory_status == "completed"
     has_secrets = _ran(analyzers, "secret_scan")
     has_crypto = _ran(analyzers, "crypto_review")
-    has_findings = any(_ran(analyzers, name) for name in _FINDING_ANALYZERS)
     has_declared = _ran(analyzers, "declared_package_licenses")
     partial_checks = [
         label
@@ -520,7 +551,6 @@ def build_vendored_trees(
                 advisories_shared=0 if has_advisories else None,
                 secrets=0 if has_secrets else None,
                 cryptography=0 if has_crypto else None,
-                other_findings=0 if has_findings else None,
                 details={"advisories": [], "secrets": [], "cryptography": [], "other_findings": []},
             )
         return trees[found.path]

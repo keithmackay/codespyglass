@@ -298,7 +298,7 @@ Dependency records carry the same additive `origin` field (`vendored` only when 
 | `combined` | The vendored totals for the whole scan. |
 | `not_attributed` | Secret and cryptography matches in `combined` with no row, because `secrets_crypto_review` keeps a limited number of rows. |
 
-A count is null when its check did not run, or when the advisory lookup failed without returning a match. Generated files inside a vendored tree keep their `generated` label and are not counted in these rows. `vendored_trees` is null when the breakdown itself failed.
+A count is null when its check did not run, or when the advisory lookup failed without returning a match. `other_findings` is null when nothing is recorded: source security and code quality checks do not review vendored code, so that is not a clean result. Generated files inside a vendored tree keep their `generated` label and are not counted in these rows. `vendored_trees` is null when the breakdown itself failed.
 
 ## Secret and cryptography review origins
 

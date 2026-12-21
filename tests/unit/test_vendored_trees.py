@@ -126,7 +126,10 @@ def test_scan_gives_each_vendored_tree_a_row_that_adds_up(project, tmp_path, mon
     for severity, count in combined["advisories"].items():
         assert count == alpha["advisories"][severity] + beta["advisories"][severity]
     for key in ("files", "loc", "lines", "secrets", "cryptography", "other_findings"):
-        assert combined[key] == alpha[key] + beta[key]
+        assert (combined[key] or 0) == (alpha[key] or 0) + (beta[key] or 0)
+    # Source checks skip vendored code, so nothing recorded is never shown as zero.
+    assert alpha["other_findings"] != 0 and beta["other_findings"] != 0
+    assert combined["other_findings"] != 0
     assert alpha["files"] == 3
     third_party = [row for row in results["files"] if row["file_category"] == "third_party"]
     assert combined["files"] == len(third_party)
@@ -190,6 +193,7 @@ def test_checks_that_did_not_run_are_not_shown_as_zero(project, tmp_path, monkey
         (("copied/*.c",), "copied/one.c", "copied"),
         (("libs/sdk", "*.c"), "libs/sdk/src/a.c", "libs/sdk"),
         (("**",), "src/deep/a.py", "."),
+        (("**/*.thing.js",), "third_party/z/js/a.thing.js", "third_party/z"),
         (("one.c",), "one.c", "."),
         ((), "third_party/foo/a.c", "third_party/foo"),
         ((), "app/third_party/a.c", "app/third_party"),
@@ -307,9 +311,30 @@ def test_licence_recognition():
     assert recognize_licence("SPDX-License-Identifier: MIT OR Apache-2.0\n") == "MIT OR Apache-2.0"
 
 
-@pytest.mark.parametrize("value", ["MIT", "(MIT OR Apache-2.0)", "MIT License", "BSD 3-Clause"])
+@pytest.mark.parametrize(
+    "value", ["MIT", "(MIT OR Apache-2.0)", "MIT License", "BSD 3-Clause", "MIT/Apache-2.0"]
+)
 def test_declared_licence_names_are_kept(value):
     assert licence_expression(value) == value
+
+
+@pytest.mark.parametrize("value", ["Johnson and Johnson", "AcmeCorp", "Jean-Luc", "MIT Jane Doe"])
+def test_names_are_not_taken_for_licences(value):
+    assert licence_expression(value) is None
+
+
+def test_every_submodule_in_a_long_file_is_read(tmp_path):
+    root = _write(tmp_path, {"third_party/m899/a.py": "x = 1\n"})
+    (root / ".gitmodules").write_text(
+        "".join(
+            f'[submodule "m{n}"]\n\tpath = third_party/m{n}\n\turl = https://example.org/a/m{n}\n'
+            for n in range(900)
+        ),
+        encoding="utf-8",
+    )
+    items = [inventory_file(root / "third_party/m899/a.py", root)]
+    (tree,) = build_vendored_trees(root, items)["trees"]
+    assert tree["upstream"]["project"] == "example.org/a/m899"
 
 
 def test_declared_licence_text_is_never_copied(tmp_path):

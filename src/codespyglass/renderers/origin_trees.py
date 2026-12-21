@@ -38,6 +38,10 @@ def _number(value: object) -> str:
     return f"{value:,}" if isinstance(value, int) else "Not checked"
 
 
+def _recorded(value: object) -> str:
+    return _number(value) if value else "None recorded"
+
+
 def _files(tree: Mapping[str, Any], key: str) -> str:
     return _number(tree[key]) if tree["files"] else "Not inventoried"
 
@@ -93,7 +97,7 @@ def _cells(tree: Mapping[str, Any]) -> list[str]:
         _upstream(tree),
         _number(tree["secrets"]),
         _number(tree["cryptography"]),
-        _number(tree["other_findings"]),
+        _recorded(tree["other_findings"]),
     ]
 
 
@@ -106,7 +110,7 @@ def _total_cells(combined: Mapping[str, Any]) -> list[str]:
         "",
         _number(combined["secrets"]),
         _number(combined["cryptography"]),
-        _number(combined["other_findings"]),
+        _recorded(combined["other_findings"]),
     ]
 
 
