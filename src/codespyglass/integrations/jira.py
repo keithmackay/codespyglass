@@ -11,6 +11,7 @@ import urllib.parse
 import urllib.request
 from datetime import UTC, datetime
 
+from codespyglass.hosted_budget import Budget, take_or_note
 from codespyglass.integrations.base import (
     HostedEvidence,
     IntegrationCapabilities,
@@ -106,6 +107,18 @@ class JiraCloudAdapter:
             if next_page_token:
                 params["nextPageToken"] = next_page_token
             url = f"{self.origin}/rest/api/3/search/jql?{urllib.parse.urlencode(params)}"
+            stopped = take_or_note(config.budget, "Jira issues")
+            if stopped is not None:
+                return IntegrationResult(
+                    "jira_cloud",
+                    project,
+                    "partial",
+                    self.capabilities,
+                    sorted(
+                        evidence, key=lambda record: (record.created_at or "", record.identifier)
+                    ),
+                    stopped,
+                )
             payload, status, message = self._get_json(url, email, api_token)
             if status != "completed":
                 return IntegrationResult(
@@ -237,8 +250,12 @@ def collect_jira_cloud(
     until: datetime | None = None,
     email: str | None = None,
     api_token: str | None = None,
+    budget: Budget | None = None,
 ) -> IntegrationResult:
-    """Collect explicitly scoped Jira Cloud issues using environment credentials by default."""
+    """Collect explicitly scoped Jira Cloud issues using environment credentials by default.
+
+    `budget` (optional) bounds the requests and seconds; see IntegrationConfig.
+    """
     try:
         adapter = JiraCloudAdapter(site)
     except ValueError as exc:
@@ -253,5 +270,5 @@ def collect_jira_cloud(
         project,
         email or os.environ.get("JIRA_EMAIL"),
         api_token or os.environ.get("JIRA_API_TOKEN"),
-        IntegrationConfig(target=project, since=since, until=until),
+        IntegrationConfig(target=project, since=since, until=until, budget=budget),
     )

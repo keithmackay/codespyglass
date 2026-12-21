@@ -9,6 +9,7 @@ import urllib.parse
 import urllib.request
 from datetime import UTC, datetime
 
+from codespyglass.hosted_budget import Budget, budget_note, take_or_note
 from codespyglass.integrations.azure_token import azure_devops_token
 from codespyglass.integrations.base import (
     HostedEvidence,
@@ -88,6 +89,11 @@ class AzureBoardsAdapter:
             f"https://dev.azure.com/{organization_path}/{project_path}/_apis/wit/wiql?"
             + urllib.parse.urlencode({"$top": MAX_WORK_ITEMS, "api-version": API_VERSION})
         )
+        stopped = take_or_note(config.budget, "Azure Boards work items")
+        if stopped is not None:
+            return IntegrationResult(
+                "azure_boards", target, "partial", self.capabilities, message=stopped
+            )
         query_result, status, message = self._request_json(
             query_url, token, method="POST", body={"query": wiql}
         )
@@ -120,6 +126,9 @@ class AzureBoardsAdapter:
                     "api-version": API_VERSION,
                 }
             )
+            if take_or_note(config.budget, "Azure Boards work items") is not None:
+                partial = True
+                break
             details, details_status, _details_message = self._request_json(details_url, token)
             if details_status != "completed":
                 partial = True
@@ -157,9 +166,12 @@ class AzureBoardsAdapter:
             "partial" if partial else "completed",
             self.capabilities,
             sorted(evidence, key=lambda record: record.identifier),
-            "The result cap was reached or some work-item details were unavailable."
-            if partial
-            else None,
+            budget_note(config.budget)
+            or (
+                "The result cap was reached or some work-item details were unavailable."
+                if partial
+                else None
+            ),
         )
 
     @staticmethod
@@ -229,11 +241,15 @@ def collect_azure_boards(
     since: datetime | None = None,
     until: datetime | None = None,
     token: str | None = None,
+    budget: Budget | None = None,
 ) -> IntegrationResult:
-    """Run explicit Azure Boards collection using the existing `ADO_TOKEN`."""
+    """Run explicit Azure Boards collection using the existing `ADO_TOKEN`.
+
+    `budget` (optional) bounds the requests and seconds; see IntegrationConfig.
+    """
     return AzureBoardsAdapter().collect(
         organization,
         project,
-        IntegrationConfig(target=project, since=since, until=until),
+        IntegrationConfig(target=project, since=since, until=until, budget=budget),
         token or azure_devops_token(),
     )

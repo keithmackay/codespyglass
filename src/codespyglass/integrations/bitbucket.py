@@ -10,6 +10,7 @@ import urllib.parse
 import urllib.request
 from datetime import UTC, datetime
 
+from codespyglass.hosted_budget import Budget, take_or_note
 from codespyglass.integrations.base import (
     HostedEvidence,
     IntegrationCapabilities,
@@ -99,6 +100,16 @@ class BitbucketCloudAdapter:
                     self.capabilities,
                     evidence=evidence,
                     message="Bitbucket pagination returned an unexpected host.",
+                )
+            stopped = take_or_note(config.budget, "Bitbucket pull requests")
+            if stopped is not None:
+                return IntegrationResult(
+                    "bitbucket_cloud",
+                    target,
+                    "partial",
+                    self.capabilities,
+                    evidence=sorted(evidence, key=lambda record: record.identifier),
+                    message=stopped,
                 )
             payload, status, message = self._get_json(next_url, token)
             if status != "completed":
@@ -249,11 +260,17 @@ def collect_bitbucket_cloud(
     since: datetime | None = None,
     until: datetime | None = None,
     token: str | None = None,
+    budget: Budget | None = None,
 ) -> IntegrationResult:
-    """Collect Bitbucket Cloud PR evidence using `BITBUCKET_TOKEN` by default."""
+    """Collect Bitbucket Cloud PR evidence using `BITBUCKET_TOKEN` by default.
+
+    `budget` (optional) bounds the requests and seconds; see IntegrationConfig.
+    """
     return BitbucketCloudAdapter().collect(
         workspace,
         repository,
-        IntegrationConfig(target=f"{workspace}/{repository}", since=since, until=until),
+        IntegrationConfig(
+            target=f"{workspace}/{repository}", since=since, until=until, budget=budget
+        ),
         token or os.environ.get("BITBUCKET_TOKEN"),
     )

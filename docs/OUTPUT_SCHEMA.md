@@ -254,6 +254,21 @@ Each repository has relative path/name, `status`, nullable `commits`, `file_chan
 
 Aggregate mode adds repositories-total/measured coverage, nullable `commit_records` and file-change totals, observed UTC range, yearly rows and an explicit counting basis. Aggregates count repository-commit records; shared commits in clones/worktrees are not globally deduplicated. Year rows include how many repositories had observed commits that year. `unique_author_accounts` remains null at aggregate and yearly aggregate levels: per-repository accounts are never summed into a unique team size. No names, emails, commit hashes or stable author pseudonyms are emitted by this collector. Detailed encrypted developer activity remains separate.
 
+## Hosted request budgets
+
+With `--hosted`, `insights.hosted.github` and `insights.hosted.azure_devops` (present when that provider was selected) each carry a `request_budget` object of the same shape, one per provider:
+
+| Key | Meaning |
+|---|---|
+| `max_requests` | that provider's request budget (`--hosted-max-requests`; default 2,000, at most 50,000) |
+| `used` | requests made to that provider: the pull-request and issue (or work-item) flow plus the delivery-evidence groups |
+| `stopped_by` | what ended collection: `budget`, `time` (`--hosted-max-seconds`), `rate_limited`, GitHub's `reserve`, or `null` when nothing stopped it |
+| `max_seconds` | the time budget of the hosted stage (`--hosted-max-seconds`; default 900, at most 86,400), counted from when the stage began |
+| `max_runs` | GitHub's workflow-run cap (`--hosted-max-runs`); `null` for Azure DevOps |
+| `rate_limit_reserve`, `lowest_rate_limit_remaining` | GitHub's rate-limit reserve and the lowest remaining count it reported; `null` for Azure DevOps |
+
+`azure_devops.request_budget` is new with issue #103; results written earlier have no such key and read as before. A stop keeps what was read: the affected repository, group or project says so in its `reason`, with `status` `partial`, `skipped` (groups and projects not started) or `unavailable` (a repository whose flow was not read, "Not read: ...").
+
 ## Advisory and CVE evidence
 
 Each vulnerability record retains `advisory_id`, `aliases`, ecosystem/package/version, severity, summary, source path, affected ranges, fixed versions and available advisory timestamps. Additive fields are:
