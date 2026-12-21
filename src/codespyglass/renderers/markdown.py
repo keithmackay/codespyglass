@@ -34,6 +34,7 @@ from codespyglass.renderers.line_units import LINE_UNITS_NOTE, format_kloc, form
 from codespyglass.renderers.markdown_brief import render_markdown_brief
 from codespyglass.renderers.markdown_text import escape_markdown, inline_code
 from codespyglass.renderers.origin_labels import origin_text
+from codespyglass.renderers.origin_trees import render_vendored_trees_markdown
 from codespyglass.renderers.priority_dashboard import priority_anchor
 from codespyglass.renderers.secrets_crypto import render_secrets_crypto_markdown
 from codespyglass.renderers.work_estimate import work_estimate_markdown
@@ -896,6 +897,11 @@ def render_report(
         lines.extend(_finding_lines(findings, MAX_MARKDOWN_EXAMPLES))
     else:
         lines.append("No findings were produced by the enabled analyzers.")
+    lines.extend(
+        render_vendored_trees_markdown(
+            (project_structure or {}).get("vendored_trees"), cell=_table_cell
+        )
+    )
     lines.extend(["", "## Dependency inventory", ""])
     if dependencies:
         lines.extend(["| Ecosystem | Packages |", "|---|---:|"])

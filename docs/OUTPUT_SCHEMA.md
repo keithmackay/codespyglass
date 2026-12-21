@@ -282,8 +282,22 @@ Each vulnerability record retains `advisory_id`, `aliases`, ecosystem/package/ve
 | `origin` | `"first_party"` or `"vendored"` | `vendored` when the source lockfile is in a vendored folder (declared with `--vendored` or a conventional third-party folder such as `third_party/`); a match also found in a first-party lockfile stays `first_party`. |
 | `code_origin` | `"team"`, `"vendored"`, `"generated"` or `"unknown"` | The shared path classifier's label for the source lockfile (the same classifier as file categories and team-code scoping). `unknown` when no lockfile path was supplied or the path is outside the bounded rules; it is never assumed to be team code. Metadata only: every origin counts in the totals and grades. |
 | `code_origin_reason` | String or null | The classifier's reason, for example "Conventional third-party dependency directory." or "Declared vendored path (--vendored)." |
+| `other_source_paths` | List of strings | Other lockfiles in scope with the same package version and advisory. The match is recorded and counted once, under `source_path`. |
 
 Dependency records carry the same additive `origin` field (`vendored` only when no source manifest is in team or unknown-origin code and at least one is vendored). Lockfiles in vendored and generated folders are in the dependency and advisory scope; only `--exclude`, hidden-folder rules, default-ignored folders and the scan's own output leave a manifest out. The top-level `vulnerability_origin_counts` object gives `{first_party, vendored}` record counts, `vulnerability_code_origin_counts` gives `{team, vendored, generated, unknown}` counts of the same records, and `scope.vendored_patterns` lists the declared globs. These are additive within `schema_version: "1.0"`; records written before them have no `origin` and mean first-party, and records without `code_origin` predate the label.
+
+`project_structure.vendored_trees` (`contract_version: "1.0"`) splits the vendored figures by upstream tree. A tree is a folder matched by a `--vendored` glob (the most specific glob owns a path), or a folder directly under a conventional third-party folder such as `third_party/`. `node_modules/` is one tree, and so is a `vendor/` folder laid out by host name.
+
+| Field | Meaning |
+|---|---|
+| `trees[]` | One row per tree: `id`, `path`, `detection` (`declared` or `conventional`), `rule`, `files`, `loc`, `lines`, `advisories` by severity, `advisories_shared`, `secrets`, `cryptography`, `other_findings`, `licence`, `upstream` and `details` (at most `detail_row_limit` rows of each kind). |
+| `trees[].advisories_shared` | Matches in this tree that are counted under another lockfile. They are not part of `advisories`, so rows never count a match twice. |
+| `trees[].upstream` | What the tree states about its origin: `project` (`host/owner/name`) and `pin`, each with its source (`marker_file`, `submodule` or `manifest`) and path. Null when nothing is recorded. Not checked against the upstream project. |
+| `trees[].licence` | Licence files nearest the tree root, each with a recognized identifier or null, and licences `declared` in the manifests nearest the root. |
+| `combined` | The vendored totals for the whole scan. |
+| `not_attributed` | Secret and cryptography matches in `combined` with no row, because `secrets_crypto_review` keeps a limited number of rows. |
+
+A count is null when its check did not run. Generated files inside a vendored tree keep their `generated` label and are not counted in these rows. `vendored_trees` is null when the breakdown itself failed.
 
 ## Secret and cryptography review origins
 
