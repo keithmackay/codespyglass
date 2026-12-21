@@ -38,6 +38,7 @@ from pathlib import Path
 from typing import Any
 
 from codespyglass.hosted_budget import PROGRESS_SECONDS, request_phrase, time_phrase
+from codespyglass.hosted_coverage import Window, coverage
 from codespyglass.hosted_paging import (
     CONNECTION,
     MALFORMED,
@@ -53,7 +54,7 @@ from codespyglass.hosted_paging import (
     retry_shrinking,
     timeout_cause,
 )
-from codespyglass.hosted_slicing import Slice, SliceRead, read_slices
+from codespyglass.hosted_slicing import ROW_LIMIT, Slice, SliceRead, read_slices
 from codespyglass.insights import alert_context
 from codespyglass.insights.ado_pipelines import GROUPS as AZURE_GROUPS
 from codespyglass.insights.ado_pipelines import (
@@ -1054,6 +1055,46 @@ def _span_note(read: _RunWindow, today: date, covered_days: int) -> str:
     )
 
 
+def _run_stop(state: _Repository, read: _RunWindow) -> tuple[str | None, int | None]:
+    """The shared stop behind a run window's `cut` phrase, and that stop's number."""
+    session = state.session
+    if read.cut is None:
+        return None, None
+    if read.capped:
+        return ROW_LIMIT, session.max_runs
+    if read.cut.startswith("the safety bound"):
+        return StopReason.PAGE_CAP, MAX_LISTING_PAGES
+    if session.stop is not None and read.cut == session.stop_phrase():
+        if session.stop == StopReason.BUDGET:
+            return session.stop, session.max_requests
+        if session.stop == StopReason.TIME:
+            return session.stop, session.max_seconds
+        return session.stop, None
+    return StopReason.TIMEOUT, None  # timed out (or the connection failed) at the floor
+
+
+def _run_coverage(
+    state: _Repository, read: _RunWindow, since: date, today: date, covered_days: int
+) -> dict[str, Any]:
+    """The workflow-run window's coverage record (additive; `window` keeps GitHub's fields).
+
+    `matched` is GitHub's total_count for the window; days above its per-query limit leave
+    `read` below it, so such a window is partial even when nothing stopped the reading.
+    """
+    stop, limit = _run_stop(state, read)
+    covered_from = (since if read.cut is None else read.covered_from) if covered_days else None
+    record = coverage(
+        len(read.runs),
+        window=Window(since, today, WINDOW_DAYS),
+        matched=read.total,
+        covered_from=covered_from,
+        covered_to=today if covered_from is not None else None,
+        stop=stop,
+        limit=limit,
+    )
+    return record.record("workflow runs")
+
+
 def _pipelines(state: _Repository) -> tuple[dict[str, Any], str | None]:
     t = state.thresholds
     silent_days = t.integer("ci_runs.silent_days")
@@ -1216,6 +1257,7 @@ def _pipelines(state: _Repository) -> tuple[dict[str, Any], str | None]:
         )
     if not complete:
         data["window"]["incomplete_reason"] = notes[0] if notes else None
+    data["coverage"] = [_run_coverage(state, read, since, today, covered_days)]
     return data, " ".join(notes) or None
 
 

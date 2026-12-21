@@ -822,3 +822,34 @@ def test_local_repository_facts_count_source_files_and_ci_configuration():
         "web": {"source_files": 1, "ci_configuration": True},
         "web/nested": {"source_files": 1, "ci_configuration": False},
     }
+
+
+# --- window coverage (#105) ----------------------------------------------------------------
+
+
+def test_pipeline_runs_coverage_complete_and_cut_by_the_page_cap(tmp_path):
+    whole = _group(_hosted(tmp_path / "whole", FakeAdo()), "pipelines")
+    (record,) = whole["coverage"]
+    assert (record["noun"], record["state"], record["stop"]) == ("pipeline runs", "complete", None)
+    assert record["window"] == {"from": "2025-12-17", "to": "2026-12-17", "days": 365}
+
+    class Endless(FakeAdo):
+        def __call__(self, method, url, body, authorization):
+            payload = super().__call__(method, url, body, authorization)
+            if "/PipelineRuns?" in url and "$apply" not in url:
+                return {**payload, "@odata.nextLink": url}  # always another page
+            return payload
+
+    fake = Endless()
+    pipelines = _group(_hosted(tmp_path / "endless", fake), "pipelines")
+    (record,) = pipelines["coverage"]
+    assert (record["state"], record["stop"], record["limit"]) == ("partial", "page_cap", 5)
+    # Analytics pages come in no requested order, so no span is claimed.
+    assert record["covered_from"] is None and record["matched"] is None
+    sentence = (
+        f"Read {record['read']:,} pipeline runs in the 365-day window (2025-12-17 to "
+        "2026-12-17); the provider did not report a total; stopped by the configured 5-page "
+        "limit."
+    )
+    assert record["sentence"] == sentence and pipelines["reason"].endswith(sentence)
+    assert pipelines["status"] == "partial"

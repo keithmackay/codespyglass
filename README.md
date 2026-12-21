@@ -329,10 +329,14 @@ Azure DevOps has its own request budget, `--hosted-max-requests N` (default 2,00
 shared by the pull-request, review-thread and work-item reads and the pipeline and policy groups,
 and stops once `--hosted-max-seconds` (default 900) has passed since the hosted stage began. Each
 HTTP call, a retry included, counts. When either runs out, pull requests and work items already
-read are kept and the repository's reason says what stopped it ("Stopped by the request budget
-(2,000 requests, --hosted-max-requests); only the newest 1,000 pull requests were collected."), a
-repository not reached says "Not read: ...", the group in progress keeps what it read and is
-`partial`, and groups and projects not started are `skipped`, each with the reason.
+read are kept and the repository's reason says how much was read and what stopped it ("Read 1,000
+pull requests over 120 days (2026-08-22 to 2026-12-19); the provider did not report a total;
+stopped by the request budget (2,000 requests, --hosted-max-requests)."), a repository not reached
+says "No pull requests or work items were read; stopped by ...", the group in progress keeps what it read and is
+`partial`, and groups and projects not started are `skipped`, each with the reason. Every hosted
+list, GitHub's included, also carries a `coverage` record in `results.json` (window, matched, read,
+span read, stop and state), and the brief lists each one that was partial, not read or unavailable
+(see [window coverage](docs/INTEGRATIONS.md#window-coverage)).
 `azure_devops.request_budget` records `max_requests`, `used`, `stopped_by` (`budget`, `time`,
 `rate_limited` or null) and `max_seconds`, in the same shape as GitHub's (the GitHub-only
 `max_runs`, `rate_limit_reserve` and `lowest_rate_limit_remaining` are null). Progress goes to
