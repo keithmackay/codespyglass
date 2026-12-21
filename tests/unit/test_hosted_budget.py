@@ -447,15 +447,21 @@ def test_jira_budget_stop_keeps_the_issues_read(monkeypatch):
              "nextPageToken": "again"},
         ]
     )  # fmt: skip
-    monkeypatch.setattr(adapter, "_get_json", lambda *_args: (next(pages), "completed", None))
-    budget = Budget(1, 900, clock=Clock())
+
+    def get_json(*args):
+        # The approximate count (a POST with a body) gives no count here.
+        return ({} if len(args) > 3 else next(pages)), "completed", None
+
+    monkeypatch.setattr(adapter, "_get_json", get_json)
+    # One request for the window's approximate count and one for the first page.
+    budget = Budget(2, 900, clock=Clock())
     result = adapter.collect(
         "ABC", "me@example.com", "secret", IntegrationConfig("ABC", budget=budget)
     )
     assert result.status == "partial"
     assert result.message == (
         "Read 1 Jira issue over 1 day (2026-01-01 to 2026-01-01); the provider did not report "
-        "a total; " + _stopped(1)
+        "a total; " + _stopped(2)
     )
     assert [record.identifier for record in result.evidence] == ["ABC-1"]
 
