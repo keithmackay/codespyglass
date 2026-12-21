@@ -10,6 +10,26 @@ Every HTTPS request (adapters, hosted insights, the LLM commentary call, develop
 
 Some providers return reviewer or author names. By default, those names appear in the separate integration JSON. To pseudonymize them, add `--encrypt-developer-identities` to any `codespyglass integrate` provider command. CodeSpyglass prompts for a seed, replaces hosted reviewer/author names with seed-scoped `DEV-...` IDs, and writes an adjacent `<output-stem>.identities.enc.json` file for authorized decryption with `codespyglass decrypt-identities`. Treat that encrypted map as sensitive and store it separately from the seed. A provider's login/display name is the identity source, so identities are not automatically merged across providers or with local Git identities.
 
+## Shared paging contract
+
+`codespyglass.hosted_paging` holds the provider-neutral paging, page shrinking, throttling and stop-reason logic. GitHub delivery evidence (`insights/github_signals.py`) and the GitHub pull-request and issue flow (`insights/hosted.py`) use it today; the other adapters still have their own fixed page loops and will move to it one provider at a time.
+
+An adapter plugs in by passing a fetch callable to `read_pages`:
+
+- `fetch(token, page_size) -> Page(rows, next_token, retry_after)`. The adapter builds the request (URL, authentication, query), parses the response and returns the page's rows and the token for the next page (a cursor, URL or offset; `None` ends the list). The first call gets `start`. `page_size` is the current size when the list has a `PageSize`, else `None`.
+- A `PageCap` (the safety bound: `max_pages` pages at the initial size; a page read at a smaller size counts in proportion, so shrinking never shortens the list).
+- Optionally a `PageSize(label, initial, minimum=5)` and a `classify(error)` that names a timeout (`timeout_cause(status=..., network=..., malformed=...)` covers HTTP 502/503/504, a connection that failed once made, no response within the request timeout, and a body that is not valid JSON). A timeout reported inside a successful body is raised by the adapter as `PageTimeout(cause)`.
+- Optionally hooks: `before_request()` (a request or time budget; returns a stop reason to refuse the request), `after_page(page)` (the adapter's own end condition, such as reaching the start of its date window), `reserve(page)` (True when the provider's rate-limit reserve is reached), `stop_reason()` (a stop the adapter's own session recorded), a `Backoff` for throttled requests, and `errors`, the exception types that end the read as `error` instead of propagating.
+
+The pager guarantees:
+
+- Rows already read are kept whatever ends the list, and `PageResult` says how it ended: `rows`, `complete`, `stop`, `pages_read`, `page_size_used`, `retries`, `refused` (the stop prevented a request rather than following a page that was used) and `detail` (a sanitised message for `error`).
+- A page that times out is asked for again at half the size, down to the floor, then kept at that size for the rest of the list; at the floor the read stops as `timeout`. Errors a smaller page cannot help propagate unchanged on the first attempt.
+- A request the adapter raises as `Throttled(retry_after)` is retried only with a `Backoff`: it waits the provider's `Retry-After` (or 1 s, 2 s, 4 s, ... capped at `max_wait_seconds`), never longer than the cap, never past its `deadline`, and at most `max_retries` times, with no jitter. Without a `Backoff`, or once it gives up, the read stops as `rate_limited`, which is GitHub's behaviour today. A `retry_after` on a successful page is honoured the same way. The clock and sleeper are injectable, so tests never sleep.
+- It opens no connections and keeps no response bodies; the adapter keeps every provider-specific rule (authentication, URLs, response parsing, GitHub's 10% rate-limit reserve arithmetic and its partial-reason wording).
+
+Stop reasons (`StopReason`) are the strings written to `results.json` (for example `request_budget.stopped_by`): `complete`, `budget` (`--hosted-max-requests`), `time` (`--hosted-max-seconds`), `rate_limited`, `reserve`, `page_cap`, `timeout` and `error`. A session that has not stopped records `null`. An adapter may also return its own value from `after_page` (GitHub uses one for its workflow-run cap) and must turn every stop into a reason a reader can act on.
+
 ## Product matrix
 
 | Product | Repository management / source control | Issues / planning | Initial evidence | Status |
