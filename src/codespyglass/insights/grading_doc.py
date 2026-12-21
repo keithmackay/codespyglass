@@ -798,7 +798,7 @@ def _flow_rules() -> list[SignalRule]:
                 f"changed lines came from accounts with no commit in the last "
                 f"{t.integer('team.inactive_days')} days of history."
             ),
-            "Heuristic. Aliases are not merged.",
+            "Heuristic. Aliases are not merged. " + _PEOPLE_READING,
         ),
         SignalRule(
             "team",
@@ -888,7 +888,9 @@ def _flow_rules() -> list[SignalRule]:
             "team",
             "The agents' operating rules are written down",
             4,
-            lambda t: "Agent instruction files exist but no commit read changes them.",
+            lambda t: (
+                "Agent instruction files exist, but the history read is too short to show their age."
+            ),
             _AI_READING,
         ),
         SignalRule(
@@ -896,7 +898,16 @@ def _flow_rules() -> list[SignalRule]:
             "The agents' operating rules may be out of date",
             3,
             lambda t: (
-                f"They last changed more than {t.integer('ai_delivery.rules_stale_days')} days before the latest commit."
+                f"The least recently updated ones changed more than {t.integer('ai_delivery.rules_stale_days')} days before the latest commit."
+            ),
+            _AI_READING,
+        ),
+        SignalRule(
+            "team",
+            "Some repositories have no written agent rules",
+            3,
+            lambda t: (
+                "At least one scanned repository has agent instruction files and one has none."
             ),
             _AI_READING,
         ),
@@ -961,7 +972,9 @@ def _flow_rules() -> list[SignalRule]:
             "team",
             "One person operates the system",
             2,
-            lambda t: "Exactly one such account.",
+            lambda t: (
+                f"Exactly one such account, with the merging account known for at least {t.integer('review.min_merged_pull_requests')} pull requests."
+            ),
             _AI_READING,
         ),
         SignalRule(

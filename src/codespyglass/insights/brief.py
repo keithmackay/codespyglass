@@ -591,7 +591,8 @@ def delivery_signals(
     inactive = people.get("inactive_author_line_share")
     inactive_share = t.number("team.inactive_line_share_warn")
     inactive_days = t.integer("team.inactive_days")
-    if isinstance(inactive, (int, float)) and inactive >= inactive_share:
+    # An agent account that stopped committing is not a person who left.
+    if isinstance(inactive, (int, float)) and inactive >= inactive_share and not automated:
         signals.append(
             Signal(
                 "team",
@@ -1356,7 +1357,8 @@ def build_brief(
 
     t = thresholds or default_thresholds()
     metric_signals, unmeasured, unmeasured_by_area = _priority_signals(priorities)
-    coverage_gaps = [*coverage_gaps, *operator_gap(ai_delivery, hosted, t)]
+    operator_rows = operator_gap(ai_delivery, hosted, t)
+    coverage_gaps = [*coverage_gaps, *operator_rows]
     unmeasured_by_area = [*unmeasured_by_area, *(dict(gap) for gap in coverage_gaps)]
     unmeasured = [*unmeasured, *(f"{gap['title']}: {gap['current']}" for gap in coverage_gaps)]
     signals = [
@@ -1374,7 +1376,7 @@ def build_brief(
     area_limitations: dict[str, list[str]] = defaultdict(list)
     for row in coverage_limits:
         area_limitations[row["area"]].append(row["current"])
-    reading = reading_note(ai_delivery) if ai_delivery else None
+    reading = reading_note(ai_delivery, not operator_rows) if ai_delivery else None
     if reading:
         area_limitations["team"].append(reading)
     credit_signals = t.integer("grade.credit_min_signals")

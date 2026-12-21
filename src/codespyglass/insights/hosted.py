@@ -620,15 +620,20 @@ def _is_bot(value: object) -> bool:
     return isinstance(value, dict) and value.get("__typename") == "Bot"
 
 
-def _operators(nodes: Sequence[Mapping[str, Any]], since: datetime) -> dict[str, int | None]:
-    """Distinct accounts not marked as bots that approved or merged; logins stay in memory."""
+def _operators(nodes: Sequence[Mapping[str, Any]], since: datetime) -> dict[str, Any]:
+    """Distinct accounts not marked as bots that approved or merged; logins stay in memory.
+
+    The counts describe only the merged pull requests read, so what was covered is kept too.
+    """
     approving: set[str] = set()
     merging: set[str] = set()
-    known = False
+    merged: list[datetime] = []
+    known = 0
     for node in nodes:
         merged_at = _time(node.get("mergedAt"))
         if merged_at is None or merged_at < since:
             continue
+        merged.append(merged_at)
         author, merger = _login(node.get("author")), node.get("mergedBy")
         block = node.get("reviews")
         for review in block.get("nodes") or [] if isinstance(block, dict) else []:
@@ -636,18 +641,21 @@ def _operators(nodes: Sequence[Mapping[str, Any]], since: datetime) -> dict[str,
             login = _login(reviewer)
             if login in {None, author} or review.get("state") != "APPROVED":
                 continue
-            known = True
             if login and not _is_bot(reviewer):
                 approving.add(login)
         login = _login(merger)
         if login is not None:
-            known = True
+            known += 1
             if not _is_bot(merger):
                 merging.add(login)
+    measured = bool(known or approving)
     return {
-        "operator_accounts": len(approving | merging) if known else None,
-        "approving_accounts": len(approving) if known else None,
+        "operator_accounts": len(approving | merging) if measured else None,
+        "approving_accounts": len(approving) if measured else None,
         "merging_accounts": len(merging) if known else None,
+        "operator_pull_requests": len(merged),
+        "operator_mergers_known": known,
+        "operator_since": min(merged).date().isoformat() if merged else None,
     }
 
 
@@ -730,7 +738,6 @@ def summarize_pull_requests(
         "bot_authored": bots,
         "automation_authored": automation,
         **_operators(nodes, now - timedelta(days=operator_days)),
-        "operator_window_days": operator_days,
         "cycle_time_hours": _stats(cycle),
         "time_to_first_review_hours": _stats(first_review),
         "merged_size_lines": _stats(sizes, 0),

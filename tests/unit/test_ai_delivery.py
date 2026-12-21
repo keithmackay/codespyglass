@@ -13,9 +13,10 @@ from codespyglass.insights.ai_delivery import (
     assess_ai_delivery,
     document_kinds,
     find_agent_rules,
+    knowledge_signals,
 )
 from codespyglass.insights.brief import build_brief
-from codespyglass.insights.delivery import _AUTOMATED_INTEGRATION
+from codespyglass.insights.delivery import collect_delivery_insights, is_automated_integration
 from codespyglass.insights.enrich import InsightOptions, build_insights
 from codespyglass.insights.github_signals import summarize_rules
 from codespyglass.insights.hosted import summarize_pull_requests
@@ -101,6 +102,7 @@ def test_machine_rate_repository_is_likely_and_graded_on_knowledge(tmp_path):
     assert "is not graded" in _tile(brief, "people")["detail"]
     assert _tile(brief, "people")["tone"] == "neutral"
     assert "not when people worked" in _tile(brief, "cadence")["detail"]
+    assert "was not measured" in _team(result)["limitations"][0]
     # Nothing hosted was read, so operators are unmeasured rather than assumed healthy.
     assert any(line.startswith("People who can operate") for line in brief["unmeasured"])
     assert "example.com" not in json.dumps(result) and "Private Person" not in json.dumps(result)
@@ -118,7 +120,7 @@ def test_same_concentration_at_human_rate_without_markers_is_graded_as_before(tm
 
 
 def test_a_fast_human_account_without_other_signals_keeps_the_standard_reading(tmp_path):
-    root = _factory(tmp_path / "p", per_day=120, days=2, rules=False)
+    root = _factory(tmp_path / "p", per_day=120, days=3, rules=False)
     result = _insights(root)
 
     assert result["ai_delivery"]["status"] == "possible"
@@ -179,7 +181,7 @@ def _hosted_brief(operators, gates=None):
     if gates:
         row["pipeline_evidence"] = {"status": "completed", "has_content": True, **gates}
     hosted = {"repositories": [row]}
-    evidence = AiDeliveryEvidence(("AGENTS.md",), ("entry_points", "runbooks"))
+    evidence = AiDeliveryEvidence({".": ("AGENTS.md",)}, ("entry_points", "runbooks"))
     assessment = assess_ai_delivery(None, hosted, evidence, T, choice="yes")
     return build_brief([], hosted=hosted, ai_delivery=assessment)
 
@@ -225,12 +227,14 @@ def test_merge_queue_rule_is_recorded():
         ("Merge branch 'claude/tidy-up'", True),
         ("Merge train: 4 branches", True),
         ("Merge branch 'release/2026-01'", False),
+        ("Merge branch 'feature/2024-redesign'", False),
+        ("Explain the merge queue", False),
         ("Merge pull request #7 from someone/patch-1", False),
         ("#12: explain the merge", False),
     ],
 )
 def test_automated_integration_subjects(subject, expected):
-    assert bool(_AUTOMATED_INTEGRATION.search(subject)) is expected
+    assert is_automated_integration(subject) is expected
 
 
 def test_rule_files_honour_excludes_and_symlinks(tmp_path):
@@ -243,10 +247,94 @@ def test_rule_files_honour_excludes_and_symlinks(tmp_path):
     except OSError:
         pass
 
-    assert find_agent_rules(tmp_path, [".", "sub"]) == (
-        "AGENTS.md", ".cursor/rules", "sub/CLAUDE.md",
-    )  # fmt: skip
-    assert find_agent_rules(tmp_path, [".", "sub"], ["sub", "AGENTS.md"]) == (".cursor/rules",)
+    assert find_agent_rules(tmp_path, [".", "sub"]) == {
+        ".": ("AGENTS.md", ".cursor/rules"),
+        "sub": ("sub/CLAUDE.md",),
+    }
+    assert find_agent_rules(tmp_path, [".", "sub"], ["sub", "AGENTS.md"]) == {
+        ".": (".cursor/rules",),
+        "sub": (),
+    }
+
+
+def test_a_scanned_subfolder_uses_the_rules_of_its_checkout(tmp_path):
+    (tmp_path / ".git").mkdir()
+    (tmp_path / "AGENTS.md").write_text("x")
+    child = tmp_path / "packages" / "a"
+    child.mkdir(parents=True)
+    assert find_agent_rules(child, ["."]) == {".": ("../../AGENTS.md",)}
+    # A repository of its own does not inherit its neighbour's rules.
+    (child / ".git").mkdir()
+    assert find_agent_rules(child, ["."]) == {".": ()}
+
+
+def _knowledge(rules, repositories=(), hosted=None):
+    delivery = {"repositories": [{"summary": {"automation": row}} for row in repositories]}
+    assessment = assess_ai_delivery(delivery, hosted, AiDeliveryEvidence(rules), T, choice="yes")
+    return {s.title: s for s in knowledge_signals(assessment, delivery, hosted, T)}
+
+
+def test_one_repository_with_rules_does_not_speak_for_the_others():
+    signal = _knowledge({"r1": ("r1/AGENTS.md",), "r2": ()})[
+        "Some repositories have no written agent rules"
+    ]
+    assert signal.level == 3 and "r2" in signal.detail
+
+
+@pytest.mark.parametrize(
+    ("rows", "level", "words"),
+    [
+        ([(3, 400)], 5, "last changed 3 days"),
+        ([(3, 400), (200, 400)], 3, "last changed 200 days"),
+        ([(None, 400)], 3, "not changed in the 400 days"),
+        ([(None, 10)], 4, "too short"),
+    ],
+)
+def test_rule_age_uses_the_stalest_repository(rows, level, words):
+    facts = [{"agent_rules_age_days": age, "history_days": span} for age, span in rows]
+    signal = next(
+        s for t, s in _knowledge({".": ("AGENTS.md",)}, facts).items() if "operating rules" in t
+    )
+    assert signal.level == level and words in signal.detail
+
+
+def test_operator_claim_states_its_coverage_and_needs_known_mergers():
+    pulls = summarize_pull_requests([_pull("ops", "ops") for _ in range(8)], NOW, T)
+    hosted = {"repositories": [{"provider": "github", "pull_requests": pulls}]}
+    detail = _knowledge({}, hosted=hosted)["One person operates the system"].detail
+    assert "8 merged pull requests read, which go back to 2026-06-02" in detail
+    # Approvals alone, with nobody known to have merged, do not prove a single operator.
+    nodes = [{**_pull("ops", "x", approver="lee"), "mergedBy": None} for _ in range(8)]
+    pulls = summarize_pull_requests(nodes, NOW, T)
+    assert (pulls["operator_accounts"], pulls["merging_accounts"]) == (1, None)
+    hosted = {"repositories": [{"provider": "azure-devops", "pull_requests": pulls}]}
+    assert "One person operates the system" not in _knowledge({}, hosted=hosted)
+
+
+def test_only_real_issue_links_make_a_merged_branch_traceable(tmp_path):
+    def share(name, merge, subject="wip"):
+        root = _factory(tmp_path / name, per_day=1, days=1, rules=False)
+        env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull}
+        for role in ("AUTHOR", "COMMITTER"):
+            env |= {f"GIT_{role}_NAME": "x", f"GIT_{role}_EMAIL": "ops@example.com"}
+        git = ["git", "-C", str(root)]
+        subprocess.run([*git, "checkout", "-q", "-b", "side"], check=True, env=env)
+        for _ in range(8):
+            subprocess.run([*git, "commit", "-qm", subject, "--allow-empty"], check=True, env=env)
+        subprocess.run([*git, "checkout", "-q", "main"], check=True, env=env)
+        subprocess.run([*git, "merge", "-q", "--no-ff", "side", "-m", merge], check=True, env=env)
+        report = collect_delivery_insights(root, ["."]).report
+        return report["aggregate"]["automation"]["traceable_share"]
+
+    # The two set-up commits reference an issue; the eight on the branch do not.
+    assert share("agent", "Merge branch 'claude/tidy-up'") == 0.2
+    assert share("term", "Merge branch 'side'", "Fix UTF-8 bug") == 0.2
+    assert share("issue", "Merge branch 'fix/12-tidy-up'") == 1.0
+
+
+def test_one_busy_day_is_not_a_delivery_pattern(tmp_path):
+    result = _insights(_factory(tmp_path / "p", per_day=120, days=1))
+    assert result["ai_delivery"]["reading"] == "people"
 
 
 def test_document_kinds_ignore_third_party_folders():

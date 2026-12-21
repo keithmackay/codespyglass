@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any, Literal
 
@@ -53,8 +53,13 @@ _ANCHOR = "shop-profile"
 class AiDeliveryEvidence:
     """File-name evidence gathered from the scanned tree."""
 
-    rule_files: tuple[str, ...] = ()
+    # Repository path -> instruction files that apply to it (empty when it has none).
+    rules: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
     document_kinds: tuple[str, ...] = ()
+
+    @property
+    def rule_files(self) -> tuple[str, ...]:
+        return tuple(dict.fromkeys(path for paths in self.rules.values() for path in paths))
 
 
 def is_agent_rule_path(path: str) -> bool:
@@ -64,24 +69,40 @@ def is_agent_rule_path(path: str) -> bool:
     )
 
 
+def _rules_in(folder: Path) -> list[str]:
+    found = []
+    for name in (*AGENT_RULE_PATHS, *AGENT_RULE_FOLDERS):
+        target = folder / name
+        # Symlinks are skipped as everywhere else in a scan, including a linked parent.
+        if target.is_symlink() or target.parent.is_symlink():
+            continue
+        if target.is_dir() if name in AGENT_RULE_FOLDERS else target.is_file():
+            found.append(name)
+    return found
+
+
+def _enclosing_rules(folder: Path) -> list[str]:
+    """Rules at the root of the Git checkout around a scanned subfolder; agents read those too."""
+    if (folder / ".git").exists():
+        return []
+    for depth, parent in enumerate(folder.resolve().parents, 1):
+        if (parent / ".git").exists():
+            return ["../" * depth + name for name in _rules_in(parent)]
+    return []
+
+
 def find_agent_rules(
     root: Path, repository_paths: Sequence[str], excludes: Sequence[str] = ()
-) -> tuple[str, ...]:
-    """Agent instruction files present at each repository root, honouring ``--exclude``."""
-    found = []
+) -> dict[str, tuple[str, ...]]:
+    """Agent instruction files that apply to each repository, honouring ``--exclude``."""
+    found = {}
     for repository in repository_paths:
         prefix = "" if repository == "." else repository.rstrip("/") + "/"
-        for name in (*AGENT_RULE_PATHS, *AGENT_RULE_FOLDERS):
-            relative = prefix + name
-            target = root / relative
-            if matches_glob_subtree(relative, excludes):
-                continue
-            # Symlinks are skipped as everywhere else in a scan, including a linked parent.
-            if any(part.is_symlink() for part in (target, target.parent)):
-                continue
-            if target.is_dir() if name in AGENT_RULE_FOLDERS else target.is_file():
-                found.append(relative)
-    return tuple(found)
+        folder = root / repository
+        own = [prefix + name for name in _rules_in(folder)]
+        kept = [path for path in own if not matches_glob_subtree(path, excludes)]
+        found[repository] = tuple(kept or _enclosing_rules(folder))
+    return found
 
 
 def document_kinds(files: Iterable[Mapping[str, Any]]) -> tuple[str, ...]:
@@ -138,11 +159,12 @@ def _detect(
             None
             if top is None or rate is None
             else top >= t.number("ai_delivery.top_account_share")
-            and rate >= t.number("ai_delivery.commits_per_day"),
+            and rate >= t.number("ai_delivery.commits_per_day")
+            and (facts.get("active_days") or 0) >= t.integer("ai_delivery.min_active_days"),
             "Commit rate was not measured."
             if top is None or rate is None
             else f"one account wrote {_pct(top)} of commits in {window}, a median of "
-            f"{_num(rate)} on each day it was active, across "
+            f"{_num(rate)} on each of the {facts.get('active_days')} days it was active, across "
             f"{facts.get('hours_of_day_covered')} of 24 hours of the day and with "
             f"{_pct(facts.get('weekend_share'))} at weekends",
         ),
@@ -232,6 +254,9 @@ def assess_ai_delivery(
         "choice_saved": bool(saved and choice != "auto"),
         "signals": signals,
         "agent_rule_files": list(evidence.rule_files),
+        "repositories_without_agent_rules": [
+            path for path, files in evidence.rules.items() if not files
+        ],
         "document_kinds": list(evidence.document_kinds),
         "summary": f"{seen} {used}",
         "basis": "Heuristic: likely needs one account at a commit rate no person sustains plus "
@@ -243,7 +268,7 @@ def is_automated(assessment: Mapping[str, Any] | None) -> bool:
     return (assessment or {}).get("reading") == "ai_delivery"
 
 
-def reading_note(assessment: Mapping[str, Any]) -> str | None:
+def reading_note(assessment: Mapping[str, Any], operators_measured: bool) -> str | None:
     """A line for the Team & knowledge scorecard when the reading is not the default one."""
     by = (
         "set by the user"
@@ -254,6 +279,7 @@ def reading_note(assessment: Mapping[str, Any]) -> str | None:
         return (
             f"Read as AI-assisted delivery ({by}): graded on written knowledge and operators, "
             "not on commit concentration."
+            + ("" if operators_measured else " How many people can operate it was not measured.")
         )
     return f"Read as people's work ({by})." if assessment.get("set_by") == "user" else None
 
@@ -276,10 +302,10 @@ def gate_clause(hosted: Mapping[str, Any] | None) -> str:
     parts = []
     if gates:
         required = sum(bool(row.get("build")) for _, row in gates)
-        queued = sum(bool(row.get("merge_queue")) for _, row in gates)
+        queues = [row["merge_queue"] for _, row in gates if "merge_queue" in row]
         parts.append(
             f"the default branch requires passing checks in {required} of {len(gates)} "
-            f"repositories and a merge queue in {queued}"
+            "repositories" + (f" and a merge queue in {sum(queues)}" if queues else "")
         )
     if merged:
         parts.append(f"{passed} of {merged} recent merged pull requests had passing checks")
@@ -348,20 +374,40 @@ def _upkeep_signal(facts: Mapping[str, Any], t: Thresholds) -> list[Signal]:
     ]
 
 
-def _rules_signal(assessment: Mapping[str, Any], facts: Mapping[str, Any], t: Thresholds) -> Signal:
+def _rules_age(delivery: Mapping[str, Any] | None) -> tuple[float | None, bool]:
+    """(days since the stalest repository's rules changed, whether that is a lower bound).
+
+    A repository whose rules never change in the history read is at least that old.
+    """
+    ages: list[tuple[float, bool]] = []
+    for row in (delivery or {}).get("repositories") or []:
+        facts = (row.get("summary") or {}).get("automation") or {}
+        age, span = facts.get("agent_rules_age_days"), facts.get("history_days")
+        if age is not None:
+            ages.append((age, False))
+        elif span is not None:
+            ages.append((span, True))
+    return max(ages, default=(None, False), key=lambda item: item[0] or 0.0)
+
+
+def _rules_signal(
+    assessment: Mapping[str, Any], delivery: Mapping[str, Any] | None, t: Thresholds
+) -> Signal:
     files = assessment.get("agent_rule_files") or []
-    age, stale_days = facts.get("agent_rules_age_days"), t.integer("ai_delivery.rules_stale_days")
-    target = (
-        "Agent operating rules are in the repository and changed within "
-        f"{stale_days} days of the latest commit."
-    )
+    without = assessment.get("repositories_without_agent_rules") or []
+    stale_days = t.integer("ai_delivery.rules_stale_days")
+    age, at_least = _rules_age(delivery)
+    named = ", ".join(files[:4]) + ("…" if len(files) > 4 else "")
     if not files:
         level, title = 2, "The agents' operating rules are not written down"
         detail = "No agent instruction file (such as AGENTS.md or CLAUDE.md) was found."
-    elif age is None:
+    elif without:
+        level, title = 3, "Some repositories have no written agent rules"
+        detail = f"Found {named}, but {len(without)} scanned repositories have none: "
+        detail += ", ".join(without[:4]) + ("…" if len(without) > 4 else "") + "."
+    elif age is None or (at_least and age <= stale_days):
         level, title = 4, "The agents' operating rules are written down"
-        detail = f"Found {', '.join(files[:4])}. No commit in the history read changes them, so "
-        detail += "their age is unknown."
+        detail = f"Found {named}. The history read is too short to show how old they are."
     else:
         level = 5 if age <= stale_days else 3
         title = (
@@ -369,8 +415,11 @@ def _rules_signal(assessment: Mapping[str, Any], facts: Mapping[str, Any], t: Th
             if level == 5
             else "The agents' operating rules may be out of date"
         )
-        detail = f"Found {', '.join(files[:4])}; last changed {_num(round(age))} days before the "
-        detail += "latest commit."
+        detail = f"Found {named}; the least recently updated were " + (
+            f"not changed in the {_num(round(age))} days of history read."
+            if at_least
+            else f"last changed {_num(round(age))} days before the latest commit."
+        )
     return Signal(
         "team",
         level,
@@ -382,7 +431,8 @@ def _rules_signal(assessment: Mapping[str, Any], facts: Mapping[str, Any], t: Th
         "equivalent, and review it whenever that process changes.",
         effort="S",
         anchor=_ANCHOR,
-        target=target,
+        target="Every repository has agent operating rules that changed within "
+        f"{stale_days} days of its latest commit.",
     )
 
 
@@ -421,10 +471,19 @@ def _trace_signal(facts: Mapping[str, Any], t: Thresholds) -> list[Signal]:
     ]
 
 
-def _operator_signal(pulls: Mapping[str, Any], t: Thresholds) -> list[Signal]:
+def _operators_measured(pulls: Mapping[str, Any], t: Thresholds) -> bool:
+    """One or no operator is a claim only when enough merges name who merged them."""
     count = pulls.get("operator_accounts")
     if not isinstance(count, int):
+        return False
+    known = pulls.get("operator_mergers_known") or 0
+    return count > 1 or known >= t.integer("review.min_merged_pull_requests")
+
+
+def _operator_signal(pulls: Mapping[str, Any], t: Thresholds) -> list[Signal]:
+    if not _operators_measured(pulls, t):
         return []
+    count = int(pulls["operator_accounts"])
     best = t.integer("ai_delivery.operators_best")
     level = 5 if count >= best else 4 if count > 1 else 2
     title = (
@@ -439,10 +498,12 @@ def _operator_signal(pulls: Mapping[str, Any], t: Thresholds) -> list[Signal]:
             "team",
             level,
             title,
-            f"{count} account(s) not marked as bots approved or merged pull requests in "
-            f"{_window(int(pulls.get('operator_window_days') or 0))}. This is separate from who "
-            "wrote the commits. A service account not marked as a bot counts here, and release "
-            "and administrator rights are not read.",
+            f"{count} account(s) not marked as bots approved or merged the "
+            f"{pulls.get('operator_pull_requests')} merged pull requests read, which go back to "
+            f"{pulls.get('operator_since')}; who merged is known for "
+            f"{pulls.get('operator_mergers_known')} of them. This is separate from who wrote the "
+            "commits. A service account not marked as a bot counts here, and release and "
+            "administrator rights are not read.",
             basis="heuristic",
             action="Give a second person the access and practice to operate the system",
             how="Name a backup operator with approval, release and administrator rights, and have "
@@ -467,7 +528,7 @@ def knowledge_signals(
     return [
         _document_signal(assessment),
         *_upkeep_signal(facts, t),
-        _rules_signal(assessment, facts, t),
+        _rules_signal(assessment, delivery, t),
         *_trace_signal(facts, t),
         *_operator_signal(_pulls(hosted), t),
     ]
@@ -477,14 +538,14 @@ def operator_gap(
     assessment: Mapping[str, Any] | None, hosted: Mapping[str, Any] | None, t: Thresholds
 ) -> list[dict[str, Any]]:
     """The unmeasured row shown when nothing says how many people can operate the system."""
-    if not is_automated(assessment) or isinstance(_pulls(hosted).get("operator_accounts"), int):
+    if not is_automated(assessment) or _operators_measured(_pulls(hosted), t):
         return []
     return [
         {
             "area": "team",
             "title": "People who can operate the system",
-            "current": "Not measured: no hosted record of who approved or merged changes was "
-            "available. Having one operator is a risk whoever writes the commits.",
+            "current": "Not measured: hosted records do not show who approved or merged enough "
+            "changes. Having one operator is a risk whoever writes the commits.",
             "target": f"At least {t.integer('ai_delivery.operators_best')} people approve or "
             "merge changes (add --hosted github or --hosted azure-devops to measure it).",
         }

@@ -768,9 +768,9 @@ signals found:
 
 | Signal | Counts when (default) |
 |---|---|
-| One account at machine rate | one account wrote at least 90% of the last year's commits, with a median of at least 50 on each day it was active |
+| One account at machine rate | one account wrote at least 90% of the last year's commits, with a median of at least 50 on each day it was active, over at least 3 days |
 | AI commit markers | at least 30% of commits have an allowlisted AI author or co-author address |
-| Agent instructions | `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.cursorrules`, `.windsurfrules`, `.cursor/rules`, `.github/copilot-instructions.md` or `.github/instructions` exists at a repository root (names only; contents are not read) |
+| Agent instructions | `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.cursorrules`, `.windsurfrules`, `.cursor/rules`, `.github/copilot-instructions.md` or `.github/instructions` exists at a repository root, or at the root of the checkout around a scanned subfolder (names only; contents are not read) |
 | Automated integration | at least 20% of main-branch commits name a merge queue, a merge train, or an issue-numbered or agent branch |
 | Automation pull requests (`--hosted github`) | at least 20% of pull requests come from bot accounts other than Dependabot and Renovate |
 
@@ -785,10 +785,11 @@ facts without grading them, and grades these instead (exact limits are in
 
 - which kinds of knowledge document exist: entry points, architecture, decision records, runbooks;
 - how often documentation changes in the same commit as source code;
-- whether the agents' operating rules are in the repository and changed recently;
+- whether every scanned repository has written agent rules, and how old the least recently updated are;
 - the share of commits that trace to an issue or pull request, directly or through their merge;
-- how many accounts not marked as bots approved or merged pull requests in the last year. One
-  operator is named as its own risk. Without hosted data this is listed as not measured.
+- how many accounts not marked as bots approved or merged the pull requests read (at most the last
+  year's; the signal says how far back it reached). One operator is named as its own risk. Without
+  hosted data, or when too few merges name who merged them, this is listed as not measured.
 
 Review signals then say that the same account opened and merged the changes, and which automated
 gate applied (required checks, merge queue, checks passed at merge). They keep their grade: a gate
