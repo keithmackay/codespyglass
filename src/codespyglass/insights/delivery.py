@@ -158,8 +158,7 @@ class _Repo:
     reason: str | None = None
     commits: list[_Commit] = field(default_factory=list)
     truncated: bool = False
-    # Older history may exist that was not read: commit limit, stopped read, shallow clone
-    # or a requested start date.
+    # Older history may exist that was not read: commit limit, stopped read or shallow clone.
     history_cut: bool = False
     mainline: list[_Commit] = field(default_factory=list)
     branch_lifetimes: list[float] = field(default_factory=list)
@@ -366,7 +365,7 @@ def _collect_repo(root: Path, path: str, since: str | None, until: str | None, n
     )
     if stop and not commits:
         if outcome.timed_out:
-            return _Repo(path, "unavailable", stop)
+            return _Repo(path, "unavailable", stop, history_cut=True)
         return _Repo(path, "unavailable", outcome.reason or unreadable_reason(outcome.category))
     repo = _Repo(path, "completed", commits=commits)
     reasons = [stop] if stop else []
@@ -386,10 +385,7 @@ def _collect_repo(root: Path, path: str, since: str | None, until: str | None, n
         repo.reason = " ".join(reasons)
     shallow = run("rev-parse", "--is-shallow-repository")
     repo.history_cut = bool(
-        repo.truncated
-        or stop
-        or since
-        or (shallow.returncode == 0 and shallow.stdout.strip() == "true")
+        repo.truncated or stop or (shallow.returncode == 0 and shallow.stdout.strip() == "true")
     )
     _analyze_branches(repo)
     refs = _git(
@@ -721,6 +717,39 @@ def _file_stats(
     return dict(stats), couplings
 
 
+def _requested_epoch(value: str, *, end: bool) -> int | None:
+    """The requested bound as an epoch; a bare end date includes that whole day."""
+    try:
+        moment = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=UTC)
+    return int(moment.timestamp()) + (86400 if end and len(value) == 10 else 0)
+
+
+def _period_cut(
+    repos: Sequence[_Repo], start: int, now: int, since: str | None, until: str | None
+) -> bool:
+    """True when commits between `start` and `now` may exist that were not read.
+
+    Judged per repository: older commits elsewhere cannot make up for a read cut short here.
+    """
+    if since:
+        first = _requested_epoch(since, end=False)
+        if first is None or first > start:
+            return True
+    if until:
+        last = _requested_epoch(until, end=True)
+        if last is None or last < now:
+            return True
+    return any(
+        repo.history_cut
+        and (not repo.commits or min(commit.committed for commit in repo.commits) > start)
+        for repo in repos
+    )
+
+
 def sample_subjects(
     commits: Iterable[tuple[int, str]],
     now: int,
@@ -733,7 +762,7 @@ def sample_subjects(
 
     `commits` are (committed epoch, subject) of non-merge commits. Picking at equal steps
     through the ordered commits gives every day its proportional share. `truncated` says
-    that some repository's history read stopped inside the period.
+    that part of the period was not read.
     """
     newest = sorted(commits, key=lambda commit: -commit[0])
     start = now - days * 86400
@@ -822,8 +851,6 @@ def collect_delivery_insights(
             ),
         ],
     }
-    # Judged per repository: older commits elsewhere cannot make up for a read cut short here.
-    sample_start = stamp - WORK_SAMPLE_DAYS * 86400
     subjects, subject_window = sample_subjects(
         (
             (commit.committed, commit.subject)
@@ -832,9 +859,6 @@ def collect_delivery_insights(
             if len(commit.parents) < 2
         ),
         stamp,
-        truncated=any(
-            repo.history_cut and min(commit.committed for commit in repo.commits) > sample_start
-            for repo in usable
-        ),
+        truncated=_period_cut(repos, stamp - WORK_SAMPLE_DAYS * 86400, stamp, since, until),
     )
     return DeliveryCollection(report, stats, subjects, subject_window)

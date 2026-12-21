@@ -172,7 +172,12 @@ def test_history_cut_inside_the_window_is_reported_per_repository(tmp_path, monk
 
     complete = _window(tmp_path, "busy", "old")
     assert complete["history_covers_window"] is True and complete["commits_in_window"] == 23
-    assert _window(tmp_path, "busy", since="2026-05-05")["history_covers_window"] is False
+    for bounds, covered in (
+        ({"since": "2026-05-05"}, False),
+        ({"until": "2026-05-15"}, False),
+        ({"since": "2020-01-01", "until": "2026-06-01"}, True),
+    ):
+        assert _window(tmp_path, "busy", **bounds)["history_covers_window"] is covered
 
     monkeypatch.setattr(delivery, "COMMIT_LIMIT", 15)
     # The old repository reaches past the window, but the busy one was still cut short.

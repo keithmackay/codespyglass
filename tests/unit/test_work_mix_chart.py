@@ -220,7 +220,7 @@ def test_heading_names_the_period_and_sample_size():
 
 def test_history_shorter_than_the_period_is_marked_partial():
     text = _text(render_work_mix(_mix(window=_window(history_covers_window=False))))
-    assert "does not reach back the full 90 days" in text and "partial view" in text
+    assert "does not cover the full 90 days" in text and "partial view" in text
 
 
 def test_fallback_window_keeps_the_newest_commits_heading():

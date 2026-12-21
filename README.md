@@ -413,9 +413,9 @@ codespyglass scan PATH --output OUT --llm anthropic-api --llm-model claude-haiku
 ```
 
 This sends relative file paths, module names, sizes, dependency edges, measured values and up to
-1,000 commit subjects from the last 90 days (the newest 200 when that
-period has fewer than 10 commits). Commit subjects are not source code but can contain
-names or ticket text. Security triage is skipped in this mode.
+1,000 commit subjects from the last 90 days (or the newest 200 if that period has fewer than 10).
+Commit subjects are not source code but can contain names or ticket text. Security triage is
+skipped in this mode.
 
 **Level 2: add bounded source excerpts.**
 

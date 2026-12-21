@@ -235,8 +235,8 @@ def _coverage(mix: Mapping[str, Any], label: int) -> tuple[str, str]:
         notes.append("The commits classified are an even sample across the period.")
     if window.get("history_covers_window") is False:
         notes.append(
-            f"The Git history that was read does not reach back the full {days:,} days, so this "
-            "is a partial view of that period."
+            f"The Git history that was read does not cover the full {days:,} days, so this is a "
+            "partial view of that period."
         )
     counted = f"{label:,} of {total:,} commits sampled" if sampled else f"{total:,} commits"
     return f"last {days:,} days: {counted}", " ".join(notes)
