@@ -1121,20 +1121,20 @@ def _resolve_project_reporting(
                 ),
             )
             prompted = True
-    remembered = saved.ai_delivery if saved else "auto"
+    saved_answer = saved.ai_delivery if saved else "auto"
     preferences = ProjectPreferences(
         selected_layout or "overall",
         selected_activity or "separate",
-        ai_delivery=ai_delivery or remembered,
+        ai_delivery=ai_delivery or saved_answer,
     )
-    if ai_delivery is None and remembered != "auto":
-        print(f"codespyglass: using the saved --ai-delivery {remembered}", file=sys.stderr)
+    if ai_delivery is None and saved_answer != "auto":
+        print(f"codespyglass: using the saved --ai-delivery {saved_answer}", file=sys.stderr)
     if prompted or save_preferences:
         try:
             # A prompted layout choice alone never saves this run's --ai-delivery answer.
             save_project_preferences(
                 root,
-                preferences if save_preferences else replace(preferences, ai_delivery=remembered),
+                preferences if save_preferences else replace(preferences, ai_delivery=saved_answer),
             )
         except ProjectPreferencesError:
             if save_preferences:

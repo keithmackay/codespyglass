@@ -234,11 +234,14 @@ def delivery_signals(
         reviewed = pulls.get("independent_review_share") or 0.0
         detail = (
             f"{_pct(reviewed)} of {merged} merged pull requests had a review from someone other "
-            f"than the author; {_self_merged_clause(pulls, automated)}."
+            f"than the author; {_self_merged_clause(pulls)}."
         )
         if automated:
             from codespyglass.insights.ai_delivery import gate_clause
 
+            detail = detail.replace(
+                _self_merged_clause(pulls), _self_merged_clause(pulls, automated=True)
+            )
             detail += f" {gate_clause(hosted)}."
         if reviewed < review_low:
             signals.append(
