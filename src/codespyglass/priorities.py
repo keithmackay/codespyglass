@@ -490,7 +490,7 @@ def _dependencies(
     )
 
 
-_CALLABLES = (
+FUNCTION_CHECKS = (
     (
         "maintainability.branching",
         "Complicated functions",
@@ -521,6 +521,12 @@ _CALLABLES = (
 )
 
 
+def function_level(maximum: int, thresholds: Sequence[int], complete: bool) -> int | None:
+    """1-5 rating of the worst function; missing measurements cannot earn a green one."""
+    level = next((index for index, limit in enumerate(thresholds, 1) if maximum >= limit), 5)
+    return level if complete or level < 4 else None
+
+
 def _callables(
     sources: Sequence[SourceAnalysis], findings: Sequence[Finding]
 ) -> list[PriorityAssessment]:
@@ -531,7 +537,7 @@ def _callables(
     ]
     excluded = len(sources) - len(_project_sources(sources))
     output = []
-    for metric_id, title, raw_id, attribute, thresholds, review_limit, unit in _CALLABLES:
+    for metric_id, title, raw_id, attribute, thresholds, review_limit, unit in FUNCTION_CHECKS:
         level: int | None
         values: list[tuple[int, str, int | None]] = []
         applicable = measured = 0
@@ -575,9 +581,7 @@ def _callables(
         ]
         if values:
             maximum = values[0][0]
-            level = next(
-                (index for index, threshold in enumerate(thresholds, 1) if maximum >= threshold), 5
-            )
+            level = function_level(maximum, thresholds, complete)
             count = sum(value > review_limit for value, _, _ in values)
             if metric_id == "maintainability.function_length":
                 summary = (
@@ -594,8 +598,7 @@ def _callables(
                     f"{count:,} of {len(values):,} functions go more than {review_limit:,} levels deep; "
                     f"deepest {maximum:,} levels."
                 )
-            if not complete and level >= 4:
-                level = None
+            if level is None:
                 summary += " Missing measurements prevent a green rating."
             action = (
                 "Split the worst functions into smaller, named steps and add focused tests before refactoring. "

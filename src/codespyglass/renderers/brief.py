@@ -924,6 +924,7 @@ def render_brief(insights: Mapping[str, Any]) -> str:
         + work_mix
         + _module_map(insights.get("module_graph") or {})
         + _hotspots(insights)
+        + render_vendored_assessment(insights)
         + (
             '<details class="brief-more" id="not-measured"><summary>What this scan did not measure '
             f"({len(unmeasured) + len(hosted_notes)})</summary><ul>{missing}</ul></details>"

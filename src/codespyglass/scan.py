@@ -142,15 +142,19 @@ def _with_declared_vendored(scan: Callable[P, None]) -> Callable[P, None]:
 
     Every classifier call during the scan (inventory categories, source origin,
     dependency scope, insights) reads the declaration, so analyzers need no extra
-    parameter; nested child scans declare their own re-rooted patterns.
+    parameter; nested child scans declare their own re-rooted patterns. A tree to
+    assess on its own (``assess_vendored``) is vendored too.
     """
     signature = inspect.signature(scan)
 
     @wraps(scan)
     def run(*args: P.args, **kwargs: P.kwargs) -> None:
-        patterns = signature.bind(*args, **kwargs).arguments.get("vendored", ())
-        with declared_vendored_paths(tuple(patterns)):
-            scan(*args, **kwargs)
+        bound = signature.bind(*args, **kwargs)
+        assessed = tuple(bound.arguments.get("assess_vendored", ()))
+        patterns = tuple(dict.fromkeys((*bound.arguments.get("vendored", ()), *assessed)))
+        bound.arguments["vendored"] = patterns
+        with declared_vendored_paths(patterns):
+            scan(*bound.args, **bound.kwargs)
 
     return run
 
@@ -422,6 +426,7 @@ def write_scan(
     insight_options: InsightOptions | None = None,
     sibling_links: Sequence[SiblingReportLink] = (),
     vendored: tuple[str, ...] = (),
+    assess_vendored: tuple[str, ...] = (),
     tool_max_files: int = DEFAULT_TOOL_MAX_FILES,
     tool_max_bytes: int = DEFAULT_TOOL_MAX_BYTES,
     lookup_timeout: int = DEFAULT_LOOKUP_TIMEOUT_SECONDS,
@@ -584,6 +589,7 @@ def write_scan(
             scan_kwargs={
                 "excludes": excludes,
                 "vendored": vendored,
+                "assess_vendored": assess_vendored,
                 "include_hidden": include_hidden,
                 "force": force,
                 "identity_seed": identity_seed,
@@ -1634,7 +1640,10 @@ def write_scan(
         root,
         serialized_results,
         repo_paths if wanted("repository") else [],
-        insight_options or InsightOptions(delivery=analysis_profile != "minimal"),
+        replace(
+            insight_options or InsightOptions(delivery=analysis_profile != "minimal"),
+            assess_vendored=tuple(dict.fromkeys(filter(None, assess_vendored))),
+        ),
         git_since,
         git_until,
     )

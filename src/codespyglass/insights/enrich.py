@@ -38,6 +38,10 @@ from codespyglass.insights.module_graph import (
     collect_imports,
 )
 from codespyglass.insights.thresholds import Thresholds, default_thresholds
+from codespyglass.insights.vendored_assessment import (
+    assessed_source_paths,
+    build_vendored_assessment,
+)
 from codespyglass.priorities import CI_PATH_MARKERS
 from codespyglass.sql_dialect_inference import brief_coverage_gaps
 
@@ -61,6 +65,8 @@ class InsightOptions:
     thresholds: Thresholds | None = None
     # File types left out of the work-mix estimate's default view (report filters still list them).
     work_mix_exclude: tuple[str, ...] = ()
+    # Vendored trees (relative globs) that also get their own section; set by the scan.
+    assess_vendored: tuple[str, ...] = ()
 
 
 def _hosted_progress(message: str) -> None:
@@ -226,6 +232,7 @@ def build_insights(
             until=until,
             thresholds=thresholds,
             work_mix_exclude=options.work_mix_exclude,
+            separate_paths=assessed_source_paths(payload, options.assess_vendored),
         )
         if options.delivery and repository_paths
         else DeliveryCollection({"status": "not_requested", "aggregate": None, "repositories": []})
@@ -343,4 +350,19 @@ def build_insights(
         "hidden_coupling": hidden,
         "llm": model,
         "thresholds": thresholds.report(),
+        **(
+            {
+                "vendored_assessment": build_vendored_assessment(
+                    payload,
+                    options.assess_vendored,
+                    hotspots=(
+                        lambda scores: _hotspots(scores, collection.separate_stats, thresholds)
+                    )
+                    if collection.report.get("aggregate")
+                    else None,
+                )
+            }
+            if options.assess_vendored
+            else {}
+        ),
     }

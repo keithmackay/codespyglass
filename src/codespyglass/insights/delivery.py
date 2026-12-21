@@ -141,6 +141,8 @@ class DeliveryCollection:
     file_stats: dict[str, FileStat] = field(default_factory=dict, repr=False)
     # Kept in memory for the opt-in model classifier only; never written to reports.
     recent_subjects: list[str] = field(default_factory=list, repr=False)
+    # Change counts for ``separate_paths``, never mixed into the team's statistics.
+    separate_stats: dict[str, FileStat] = field(default_factory=dict, repr=False)
 
 
 @dataclass
@@ -713,6 +715,7 @@ def collect_delivery_insights(
     now: datetime | None = None,
     thresholds: Thresholds | None = None,
     work_mix_exclude: Sequence[str] = (),
+    separate_paths: Iterable[str] = (),
 ) -> DeliveryCollection:
     """Collect aggregate working-practice signals for each repository and overall."""
     from codespyglass.insights.work_estimate import build_work_estimate, reviewed_labels
@@ -772,4 +775,10 @@ def collect_delivery_insights(
         (commit for repo in usable for commit in repo.commits if len(commit.parents) < 2),
         key=lambda commit: -commit.committed,
     )
-    return DeliveryCollection(report, stats, [commit.subject for commit in newest[:300]])
+    separate = frozenset(separate_paths)
+    return DeliveryCollection(
+        report,
+        stats,
+        [commit.subject for commit in newest[:300]],
+        _file_stats(usable, separate, limits)[0] if separate else {},
+    )

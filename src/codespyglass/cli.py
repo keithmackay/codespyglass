@@ -360,6 +360,15 @@ def build_parser() -> argparse.ArgumentParser:
         "separately as in vendored code",
     )
     scan.add_argument(
+        "--assess-vendored",
+        action="append",
+        default=[],
+        metavar="GLOB",
+        help="like --vendored, and also give the matching tree its own report section with size, "
+        "complexity, change hotspots, code patterns, dependencies, advisories and secrets "
+        "(repeatable). First-party grades and totals are the same as with --vendored",
+    )
+    scan.add_argument(
         "--include-hidden", action="store_true", help="include files in hidden folders"
     )
     scan.add_argument(
@@ -1552,6 +1561,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     work_mix_exclude=tuple(args.work_mix_exclude),
                 ),
                 vendored=tuple(args.vendored),
+                assess_vendored=tuple(args.assess_vendored),
                 lookup_timeout=args.lookup_timeout,
             )
         except FileExistsError as exc:

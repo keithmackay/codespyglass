@@ -214,6 +214,7 @@ def render_markdown_brief(
         lines.extend(["### To reach A", ""])
         for area in below_a:
             lines.extend(_path_to_a(area, area["to_reach_a"]))
+    lines.extend(render_vendored_assessment_markdown(insights))
     missing = [*(brief.get("unmeasured") or []), *brief_limitations(insights)]
     if missing:
         lines.extend(["### What this scan did not measure", ""])
