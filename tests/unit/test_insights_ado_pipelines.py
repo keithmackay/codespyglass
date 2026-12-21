@@ -15,7 +15,6 @@ import pytest
 
 from codespyglass.cli import build_parser
 from codespyglass.insights.ado_pipelines import (
-    _AZURE_THROTTLED,
     AZURE_CONTINUATION,
     GROUPS,
     ProjectTarget,
@@ -32,7 +31,12 @@ from codespyglass.insights.brief_pipelines import (
     unmeasured_notes,
 )
 from codespyglass.insights.github_signals import ALL_GROUPS
-from codespyglass.insights.hosted import HostedHttpError, HostedRateLimited, collect_hosted_activity
+from codespyglass.insights.hosted import (
+    _AZURE_THROTTLED,
+    HostedHttpError,
+    HostedRateLimited,
+    collect_hosted_activity,
+)
 from codespyglass.insights.thresholds import ThresholdsError, merge_overrides
 from codespyglass.renderers.brief import render_brief
 from codespyglass.renderers.priority_dashboard import priority_anchor
@@ -499,25 +503,51 @@ def test_rate_limit_stops_collection_with_partial_results(tmp_path):
     fake = FakeAdo(
         fail={"analytics.dev.azure.com": HostedRateLimited("Azure DevOps rate limit was reached.")}
     )
-    report = _hosted(tmp_path, fake)
+    waits = []
+    report = _hosted(tmp_path, fake, sleep=waits.append)
     assert _group(report, "branch-policies")["status"] == "completed"
     for group in ("pipelines", "tests", "approvals", "deploys", "advanced-security"):
         assert _group(report, group)["status"] == "unavailable"
         assert "rate-limited" in _group(report, group)["reason"]
     assert report["azure_devops"]["status"] == "partial"
-    assert not fake.hits("advsec.dev.azure.com")  # nothing after the 429
+    assert not fake.hits("advsec.dev.azure.com")  # nothing after the 429 was given up
+    # The 429 was waited out three times (1, 2, 4 s) before collection stopped.
+    assert waits == [1.0, 2.0, 4.0] and len(fake.hits("analytics.dev.azure.com")) == 4
 
 
-def test_retry_after_on_a_success_uses_that_page_then_stops(tmp_path):
-    class Slow(FakeAdo):
-        def __call__(self, method, url, body, authorization):
-            payload = super().__call__(method, url, body, authorization)
-            return {**payload, _AZURE_THROTTLED: True} if "/policy/" in url else payload
+class _Slow(FakeAdo):
+    """Policy pages carry Retry-After: `seconds`, or a header with no number."""
 
-    report = _hosted(tmp_path, Slow())
+    def __init__(self, seconds=None, **kwargs):
+        super().__init__(**kwargs)
+        self.seconds = seconds
+
+    def __call__(self, method, url, body, authorization):
+        payload = super().__call__(method, url, body, authorization)
+        if "/policy/" not in url:
+            return payload
+        extra = {_AZURE_THROTTLED: True}
+        if self.seconds is not None:
+            extra["_codespyglass_retry_after_seconds"] = self.seconds
+        return {**payload, **extra}
+
+
+def test_retry_after_on_a_success_is_waited_out_before_the_next_request(tmp_path):
+    waits = []
+    report = _hosted(tmp_path, _Slow(seconds=3.0), sleep=waits.append)
+    gates = _group(report, "branch-policies")
+    assert gates["status"] == "completed" and gates["configurations"] == len(POLICIES)
+    assert _group(report, "pipelines")["status"] == "completed"
+    assert waits == [3.0, 3.0]  # after each of the two policy pages
+
+
+def test_retry_after_on_a_success_beyond_the_cap_uses_that_page_then_stops(tmp_path):
+    waits = []
+    report = _hosted(tmp_path, _Slow(seconds=600.0), sleep=waits.append)
     gates = _group(report, "branch-policies")
     assert gates["status"] == "partial" and gates["configurations"] == 3
     assert _group(report, "pipelines")["status"] == "unavailable"
+    assert waits == []
 
 
 def test_one_transient_failure_is_retried_and_repeated_item_failures_are_skipped(tmp_path):
@@ -827,7 +857,9 @@ def test_local_repository_facts_count_source_files_and_ci_configuration():
 # --- window coverage (#105) ----------------------------------------------------------------
 
 
-def test_pipeline_runs_coverage_complete_and_cut_by_the_page_cap(tmp_path):
+def test_pipeline_runs_coverage_complete_and_cut_by_the_page_cap(tmp_path, monkeypatch):
+    # The safety bound is 200 pages; five keep the endless fake short.
+    monkeypatch.setattr("codespyglass.insights.ado_pipelines.MAX_PAGES", 5)
     whole = _group(_hosted(tmp_path / "whole", FakeAdo()), "pipelines")
     (record,) = whole["coverage"]
     assert (record["noun"], record["state"], record["stop"]) == ("pipeline runs", "complete", None)
