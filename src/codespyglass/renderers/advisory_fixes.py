@@ -16,8 +16,8 @@ _HEADINGS = ["Package", "Installed", "Update to", "Bump", "Closes", "Imported (i
 _INTRO = (
     "A patch or minor update of a direct dependency closes these advisories. The target is the "
     "lowest version outside every affected range matched here; it has not been tested with this "
-    "project or checked for advisories that do not affect the installed version. Below 1.0, "
-    "where a minor release may break, only patch updates are listed. Scan again afterwards: another package may still "
+    "project or checked for advisories that do not affect the installed version. Below 1.0 only "
+    "patch updates are listed, and below 0.1 none, because such steps may break. Scan again afterwards: another package may still "
     "bring in the old version."
 )
 _IMPORT_USE = {

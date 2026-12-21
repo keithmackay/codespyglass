@@ -183,6 +183,8 @@ def affected_intervals(
 
 
 def _contains(ecosystem: str, interval: Interval, version: str) -> bool:
+    if interval == UNREADABLE:
+        return False  # it bounds nothing; callers give up on the whole package instead
     key = version_key(ecosystem, version)
     start, end, inclusive = interval
     low = version_key(ecosystem, start) if start is not None else None
