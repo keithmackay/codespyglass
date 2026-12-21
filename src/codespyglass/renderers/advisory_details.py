@@ -89,8 +89,12 @@ def render_advisory_preview(
                 (
                     "<br><strong>Fix for this version:</strong> "
                     f"{e(fix_text(item.fix_status, item.fixed_version, item.bump_kind))}; "
-                    f"{e(relation_text(item.direct))}; imported: "
-                    f"{e(import_text(item.first_party_import).lower())} (inferred)"
+                    f"{e(relation_text(item.direct))}"
+                    + (
+                        f"; imported: {e(import_text(item.first_party_import).lower())} (inferred)"
+                        if item.first_party_import
+                        else ""
+                    )
                 ),
                 f"<br>{primary}<details><summary>Why flagged and affected versions</summary>",
                 f"<p>{e(item.summary or 'No advisory description was supplied. Open the advisory overview for details.')}</p>",

@@ -185,6 +185,9 @@ def test_without_usage_evidence_direct_use_is_not_determined(tmp_path, monkeypat
         ("1.0.0", [("0", "fixed", "garbage")], (None, "unknown")),
         ("1.0.0", [], (None, "unknown")),
         ("2.0.0-rc.1", [("0", "fixed", "2.0.0")], ("2.0.0", "fixed")),
+        ("1.0.0", [("0", "limit", "2.0.0")], (None, "unknown")),
+        # One unreadable range: the readable fix 1.1.0 may lie inside it.
+        ("1.0.0", [("0", "fixed", "1.1.0"), ("1.1.0", "fixed", "1.1.x")], (None, "unknown")),
     ],
 )
 def test_the_fix_is_for_the_installed_release_line(version, lines, expected):
@@ -204,6 +207,19 @@ def test_events_of_one_range_may_hold_several_lines_in_any_order():
     intervals = affected_intervals(advisory, "npm", "demo")
     assert fixed_release("npm", "2.0.0", intervals) == ("2.5.3", "fixed")
     assert fixed_release("npm", "3.0.1", intervals) == ("3.1.2", "fixed")
+
+
+def test_a_bound_recorded_outside_the_events_is_not_read_as_no_fix():
+    advisory = _advisory("GHSA-x", "demo", ("0",))
+    advisory["affected"][0]["database_specific"] = {"last_known_affected_version_range": "< 2.0"}
+    intervals = affected_intervals(advisory, "npm", "demo")
+    assert fixed_release("npm", "1.0.0", intervals) == (None, "unknown")
+
+
+def test_composer_patch_releases_follow_their_base():
+    assert version_key("Packagist", "2.4.3") < version_key("Packagist", "2.4.3-p1")
+    assert version_key("Packagist", "2.4.3-p1") < version_key("Packagist", "2.4.4")
+    assert version_key("Packagist", "2.4.3-RC1") < version_key("Packagist", "2.4.3")
 
 
 def test_another_packages_fix_is_never_offered(tmp_path):
@@ -327,6 +343,27 @@ def test_a_target_that_would_need_a_major_step_drops_that_advisory(tmp_path):
     (row,) = ready_to_apply(records, _usage(records), [])["updates"]
     assert (row["target_version"], row["closes"], row["still_open"]) == ("1.2.4", ["GHSA-1"], 1)
     assert row["manifest"] == "package-lock.json"  # no package.json in the inventory
+
+
+@pytest.mark.parametrize(
+    ("installed", "fix", "listed"),
+    [("0.2.3", "0.3.0", False), ("0.2.3", "0.2.4", True), ("0.0.3", "0.0.4", False)],
+)
+def test_below_one_only_safe_steps_are_listed(tmp_path, installed, fix, listed):
+    records = _demo(tmp_path, _advisory("GHSA-1", "demo", ("0", "fixed", fix)), version=installed)
+    assert bool(ready_to_apply(records, _usage(records), [])["updates"]) is listed
+
+
+def test_direct_is_claimed_only_for_the_lockfile_that_declares_it(tmp_path):
+    from codespyglass.advisory_fixes import with_usage
+
+    records = _demo(tmp_path, _advisory("GHSA-1", "demo", ("0", "fixed", "1.2.1")))
+    here = _usage(records)
+    there = _usage(records, places=(("other/package-lock.json", "other"),))
+    assert with_usage(records, here)[0].direct is True
+    assert with_usage(records, there)[0].direct is None
+    transitive = _usage(records, relation="transitive", places=())
+    assert with_usage(records, transitive)[0].direct is False
 
 
 def test_major_prerelease_transitive_and_vendored_fixes_are_not_listed(tmp_path):

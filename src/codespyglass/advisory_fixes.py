@@ -28,6 +28,10 @@ VersionKey = tuple[tuple[int, ...], int, tuple[tuple[int, int, str], ...]]
 # (introduced, end, end is itself affected); no introduced means every earlier version
 # and no end means every later one.
 Interval = tuple[str | None, str | None, bool]
+# Added to a package's intervals when one of its ranges could not be read, or is bounded
+# in a way this module does not model (a ``limit`` event, or GitHub's
+# ``last_known_affected_version_range``). Any answer then is "not identified".
+UNREADABLE: Interval = ("", "", False)
 
 _SEMVER = {"npm", "crates.io", "go", "nuget", "composer", "hex", "pub"}
 _SUPPORTED = _SEMVER | {"pypi", "rubygems", "maven"}
@@ -61,6 +65,9 @@ _MANIFESTS = {
     "poetry.lock": "pyproject.toml",
     "composer.lock": "composer.json",
     "gemfile.lock": "Gemfile",
+    "pipfile.lock": "Pipfile",
+    "pubspec.lock": "pubspec.yaml",
+    "gradle.lockfile": "build.gradle",
 }
 
 
@@ -78,6 +85,8 @@ def version_key(ecosystem: str, version: str) -> VersionKey | None:
     rest = match[2].split("+", 1)[0]
     if not rest:
         return release, 0, ()
+    if system == "composer" and (patch := re.fullmatch(r"-p([0-9]{1,9})", rest)):
+        return release, 1, ((int(patch[1]), 0, ""),)  # Composer patch release, after the base
     if system in _SEMVER:
         pre = _SEMVER_PRE.fullmatch(rest)
         if pre is None:
@@ -119,6 +128,8 @@ def _range_intervals(ecosystem: str, events: object) -> list[Interval] | None:
         return None
     ordered: list[tuple[int, VersionKey, int, str, str | None]] = []
     for event in events:
+        if isinstance(event, dict) and "limit" in event:
+            return None
         for rank, name in enumerate(("fixed", "introduced", "last_affected")):
             value = event.get(name) if isinstance(event, dict) else None
             if value is None:
@@ -160,10 +171,14 @@ def affected_intervals(
             system, str(subject.get("name"))
         ) != name_key(system, package):
             continue
+        extra = entry.get("database_specific")
+        if isinstance(extra, dict) and extra.get("last_known_affected_version_range"):
+            found.append(UNREADABLE)
         ranges = entry.get("ranges")
         for item in ranges if isinstance(ranges, list) else []:
             if isinstance(item, dict) and item.get("type") in {"SEMVER", "ECOSYSTEM"}:
-                found.extend(_range_intervals(system, item.get("events")) or [])
+                read = _range_intervals(system, item.get("events"))
+                found.extend(read if read is not None else [UNREADABLE])
     return tuple(dict.fromkeys(found))
 
 
@@ -185,6 +200,8 @@ def fixed_release(
     ``none`` needs positive evidence: the version is in a range the publisher left open.
     A range that only names the last affected version has a later release, but not which.
     """
+    if UNREADABLE in intervals:
+        return None, "unknown"
     target = version
     for _step in range(len(intervals) + 1):
         hits = [item for item in intervals if _contains(ecosystem, item, target)]
@@ -251,7 +268,10 @@ def with_usage(
     result = []
     for item in vulnerabilities:
         entry = _entry(entries, item)
-        direct = {"direct": True, "transitive": False}.get(str(entry.get("relation")))
+        # Direct only where this match's own lockfile declares it; elsewhere it may not be.
+        places = {str(place.get("lockfile")) for place in entry.get("direct_in") or []}
+        relation = str(entry.get("relation"))
+        direct = True if item.source_path in places else False if relation == "transitive" else None
         result.append(replace(item, direct=direct, first_party_import=_import_use(usage, entry)))
     return result
 
@@ -269,7 +289,13 @@ def _small_step(ecosystem: str, installed: str, target: str | None) -> BumpKind 
         return None
     key = version_key(ecosystem, target)
     kind = bump_kind(ecosystem, installed, target)
-    return kind if key is not None and key[1] >= 0 and kind in {"patch", "minor"} else None
+    if key is None or key[1] < 0 or kind not in {"patch", "minor"}:
+        return None
+    # Below 1.0 a minor step (and below 0.1 a patch step) may break, as caret ranges assume.
+    old = (*(version_key(ecosystem, installed) or ((0,), 0, ()))[0], 0, 0)
+    if old[0] == 0 and (kind == "minor" or old[1] == 0):
+        return None
+    return kind
 
 
 def _closing_target(items: Sequence[Vulnerability]) -> tuple[str, list[Vulnerability]] | None:
