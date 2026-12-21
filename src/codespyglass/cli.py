@@ -1534,6 +1534,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 report_layout=reporting.report_layout,
                 activity_view=reporting.activity_view,
                 subproject_discovery=subproject_discovery,
+                assess_vendored=tuple(args.assess_vendored),
                 developer_pseudonyms=bool(args.developer_pseudonyms or args.developer_decoder),
                 developer_decoder_path=args.developer_decoder,
                 developer_handle_mapping_path=args.developer_handle_mapping,
@@ -1561,7 +1562,6 @@ def main(argv: Sequence[str] | None = None) -> int:
                     work_mix_exclude=tuple(args.work_mix_exclude),
                 ),
                 vendored=tuple(args.vendored),
-                assess_vendored=tuple(args.assess_vendored),
                 lookup_timeout=args.lookup_timeout,
             )
         except FileExistsError as exc:

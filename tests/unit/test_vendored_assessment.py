@@ -262,7 +262,7 @@ def test_hotspots_are_only_ruled_out_with_scores_and_history() -> None:
     assert "Change hotspots: none. 1 of 2 measured files have changes" in ruled_out
     unmeasured = {"files": [{"path": "a/x.pl"}]}
     text = _markdown(_assess(unmeasured, "a", changed=("a/x.pl",)))
-    assert "Complexity: not checked. This scan analyzed no source file" in text
+    assert "Complexity: not checked. This scan measured no function in this tree." in text
     assert "Change hotspots: not checked. No function in this tree was measured." in text
 
 
@@ -276,3 +276,9 @@ def test_an_unread_manifest_is_not_a_clean_dependency_count() -> None:
     )
     assert "- Declared dependencies: 0.\n" in text("completed")
     assert "Declared dependencies: not checked." in text("skipped")
+
+
+def test_complexity_left_out_of_the_scan_is_not_checked() -> None:
+    row = {**_source("a/x.py"), "functions": None, "status": "skipped"}
+    text = _markdown(_assess(_payload([row]), "a"))
+    assert "Complexity: not checked. This scan measured no function in this tree." in text

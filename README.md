@@ -525,8 +525,6 @@ codespyglass scan PATH --minimal --output OUTPUT_DIR
 codespyglass scan PATH --report-layout overall --activity-view aggregate --save-project-preferences --output OUTPUT_DIR
 # Folders that are vendored copies of upstream projects: not the team's code, still checked for advisories
 codespyglass scan PATH --vendored upstream-sdk --vendored 'libs/**/flags-service' --output OUTPUT_DIR
-# The same, plus a separate report section assessing that upstream copy
-codespyglass scan PATH --assess-vendored upstream-sdk --output OUTPUT_DIR
 codespyglass integrate github OWNER/REPOSITORY --output hosted/github.json
 ```
 

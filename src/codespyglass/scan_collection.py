@@ -481,13 +481,6 @@ def write_scan_collection(
                         for mapped in _mapped_vendored_globs(pattern, plan)
                     )
                 ),
-                assess_vendored=tuple(
-                    dict.fromkeys(
-                        mapped
-                        for pattern in scan_kwargs.get("assess_vendored", ())
-                        for mapped in _mapped_vendored_globs(pattern, plan)
-                    )
-                ),
                 sql_dialect_overrides=tuple(
                     (mapped, dialect)
                     for pattern, dialect in scan_kwargs.get("sql_dialect_overrides", ())
@@ -500,6 +493,13 @@ def write_scan_collection(
                 ),
                 _collection_dispatch=False,
                 _collection_exclude_paths=tuple(dict.fromkeys(extra_paths)),
+            )
+            kwargs["assess_vendored"] = tuple(
+                dict.fromkeys(
+                    mapped
+                    for pattern in scan_kwargs.get("assess_vendored", ())
+                    for mapped in _mapped_vendored_globs(pattern, plan)
+                )
             )
             if plan.project.id == "root":
                 kwargs["_report_label"] = plan.project.name

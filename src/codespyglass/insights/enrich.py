@@ -38,10 +38,6 @@ from codespyglass.insights.module_graph import (
     collect_imports,
 )
 from codespyglass.insights.thresholds import Thresholds, default_thresholds
-from codespyglass.insights.vendored_assessment import (
-    AssessedTrees,
-    build_vendored_assessment,
-)
 from codespyglass.priorities import CI_PATH_MARKERS
 from codespyglass.sql_dialect_inference import brief_coverage_gaps
 
@@ -63,10 +59,10 @@ class InsightOptions:
     llm_model: str | None = None
     llm_excerpts: bool = False
     thresholds: Thresholds | None = None
-    # File types left out of the work-mix estimate's default view (report filters still list them).
-    work_mix_exclude: tuple[str, ...] = ()
     # Vendored trees (relative globs) that also get their own section; set by the scan.
     assess_vendored: tuple[str, ...] = ()
+    # File types left out of the work-mix estimate's default view (report filters still list them).
+    work_mix_exclude: tuple[str, ...] = ()
 
 
 def _hosted_progress(message: str) -> None:
@@ -222,7 +218,13 @@ def build_insights(
     source = [row for row in files if row.get("file_category") == "source_code"]
     source_paths = [str(row["path"]) for row in source if not row.get("is_binary")]
     thresholds = options.thresholds or default_thresholds()
+    from codespyglass.insights.vendored_assessment import (
+        AssessedTrees,
+        build_vendored_assessment,
+    )
+
     assessed = AssessedTrees(payload, options.assess_vendored)
+    separate_stats: dict[str, FileStat] = {}
 
     collection = (
         collect_delivery_insights(
@@ -234,6 +236,7 @@ def build_insights(
             thresholds=thresholds,
             work_mix_exclude=options.work_mix_exclude,
             separate_paths=assessed.source_paths(),
+            separate_stats=separate_stats,
         )
         if options.delivery and repository_paths
         else DeliveryCollection({"status": "not_requested", "aggregate": None, "repositories": []})
@@ -356,10 +359,8 @@ def build_insights(
                 "vendored_assessment": build_vendored_assessment(
                     payload,
                     assessed,
-                    changed=collection.separate_stats,
-                    rank_hotspots=lambda scores: _hotspots(
-                        scores, collection.separate_stats, thresholds
-                    ),
+                    changed=separate_stats,
+                    rank_hotspots=lambda scores: _hotspots(scores, separate_stats, thresholds),
                 )
             }
             if options.assess_vendored

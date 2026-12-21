@@ -74,7 +74,6 @@ from codespyglass.renderers.system_sections import (
     render_repository_activity,
     render_system_overview,
 )
-from codespyglass.renderers.vendored_assessment import render_vendored_assessment_html
 from codespyglass.report_context import build_report_context
 from codespyglass.report_links import SiblingReportLink
 from codespyglass.run_contact import RunContact, RunContactError, parse_run_contact
@@ -458,6 +457,8 @@ def render_html_report(
     dependency_usage: Mapping[str, Any] | None = None,
 ) -> str:
     """Render summary, descriptive inventory, grouped evidence, and limitations."""
+    from codespyglass.renderers.vendored_assessment import render_vendored_assessment_html
+
     brief_markup = render_brief(insights) if insights else ""
     saved_results_supplied = results_json is not None
     priorities = (

@@ -113,6 +113,8 @@ def _complexity(sources: Sequence[Row]) -> dict[str, Any]:
             }
         )
     return {
+        # False when the scan measured no function at all, for example a security-only run.
+        "requested": any(row.get("functions") is not None for row in sources),
         "files_with_functions": len(applicable),
         "files_measured": measured,
         "functions": functions,

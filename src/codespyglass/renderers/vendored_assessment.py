@@ -49,8 +49,8 @@ def _recorded(row: Mapping[str, Any], incomplete: set[str]) -> list[str]:
 
 def _facts(tree: Mapping[str, Any]) -> list[str]:
     complexity, patterns, hotspots = tree["complexity"], tree["code_patterns"], tree["hotspots"]
-    if not tree["source_files"]:
-        facts = ["Complexity: not checked. This scan analyzed no source file in this tree."]
+    if not tree["source_files"] or not complexity["requested"]:
+        facts = ["Complexity: not checked. This scan measured no function in this tree."]
     elif not complexity["functions"]:
         facts = ["Complexity: no function could be measured in this tree."]
     else:
