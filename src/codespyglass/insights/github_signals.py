@@ -37,6 +37,7 @@ from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from codespyglass.hosted_budget import PROGRESS_SECONDS, request_phrase, time_phrase
 from codespyglass.hosted_paging import (
     CONNECTION,
     MALFORMED,
@@ -102,8 +103,7 @@ MAX_RUN_SECONDS = 35 * 86400  # GitHub's workflow run time limit
 # check_suite_id, created, event, head_sha or status; paging just ends there. The response's
 # total_count still says how many matched, so a window is read in `created` date slices.
 RESULT_CAP = 1000
-# A long hosted read prints a progress line at most this often (seconds).
-PROGRESS_SECONDS = 30
+# A long hosted read prints a progress line at most every PROGRESS_SECONDS (hosted_budget).
 # A covered span this long or longer is a long window for default-branch health; a shorter one
 # (a partial read) is reported but not graded as the year's picture.
 LONG_WINDOW_DAYS = 90
@@ -362,7 +362,9 @@ GitHubTransport = AzureTransport  # (method, url, JSON body or None, token) -> J
 
 @dataclass
 class _Session:
-    """One hosted run's GitHub requests, drawn from one shared budget.
+    """One hosted run's GitHub requests, drawn from GitHub's own budget (Azure DevOps has its
+    own `hosted_budget.Budget`; GitHub keeps these counters because it also tracks the
+    rate-limit reserve and the flow's `prior` requests, and uses the shared wording).
 
     `stop` names what ended collection: "budget" (--hosted-max-requests), "time"
     (--hosted-max-seconds passed on `clock` since `started`), "reserve" (GitHub
@@ -431,9 +433,9 @@ class _Session:
     def stop_phrase(self) -> str:
         """What stopped collection, for a reason: "stopped by <this>"."""
         if self.stop == "budget":
-            return f"the request budget ({self.max_requests:,} requests, --hosted-max-requests)"
+            return request_phrase(self.max_requests)
         if self.stop == "time":
-            return f"the time budget ({self.max_seconds:,} seconds, --hosted-max-seconds)"
+            return time_phrase(self.max_seconds)
         if self.stop == "reserve":
             return (
                 f"the rate-limit reserve (GitHub reported {self.lowest_remaining or 0:,} left in "

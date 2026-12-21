@@ -10,6 +10,7 @@ import urllib.parse
 import urllib.request
 from datetime import UTC, datetime
 
+from codespyglass.hosted_budget import Budget, take_or_note
 from codespyglass.integrations.base import (
     HostedEvidence,
     IntegrationCapabilities,
@@ -93,6 +94,18 @@ class YouTrackAdapter:
         for page in range(MAX_PAGES):
             page_params = [*params, ("$skip", str(page * PAGE_SIZE))]
             url = f"{self.base_url}/issues?{urllib.parse.urlencode(page_params)}"
+            stopped = take_or_note(config.budget, "YouTrack issues")
+            if stopped is not None:
+                return IntegrationResult(
+                    "youtrack",
+                    project,
+                    "partial",
+                    self.capabilities,
+                    sorted(
+                        evidence, key=lambda record: (record.created_at or "", record.identifier)
+                    ),
+                    stopped,
+                )
             rows, status, message = self._get_issues(url, token)
             if status != "completed":
                 return IntegrationResult(
@@ -235,8 +248,12 @@ def collect_youtrack(
     since: datetime | None = None,
     until: datetime | None = None,
     token: str | None = None,
+    budget: Budget | None = None,
 ) -> IntegrationResult:
-    """Collect explicitly scoped YouTrack issues using a permanent token by default."""
+    """Collect explicitly scoped YouTrack issues using a permanent token by default.
+
+    `budget` (optional) bounds the requests and seconds; see IntegrationConfig.
+    """
     try:
         adapter = YouTrackAdapter(host)
     except ValueError as exc:
@@ -246,5 +263,5 @@ def collect_youtrack(
     return adapter.collect(
         project,
         token or os.environ.get("YOUTRACK_TOKEN"),
-        IntegrationConfig(target=project, since=since, until=until),
+        IntegrationConfig(target=project, since=since, until=until, budget=budget),
     )

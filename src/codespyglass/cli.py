@@ -42,6 +42,7 @@ from codespyglass.contact_prompt import (
 from codespyglass.container_runtime import check_container_runtimes, render_preflight_text
 from codespyglass.credential_prompts import add_credentials_command
 from codespyglass.env_file import EnvFileError, env_file_path, load_saved_credentials
+from codespyglass.hosted_budget import Budget
 from codespyglass.identity_crypto import decrypt_identity_map, encrypt_identity_map
 from codespyglass.identity_mapping import load_identity_mapping
 from codespyglass.insights.enrich import InsightOptions
@@ -157,6 +158,20 @@ def _run_cap(value: str) -> int:
 
 def _time_budget(value: str) -> int:
     return _bounded_int(value, MAX_SECONDS_CEILING)
+
+
+def _integration_budget(args: argparse.Namespace, label: str) -> Budget | None:
+    """The `integrate` request and time budget, or None when neither flag was given."""
+    requests = getattr(args, "max_requests", None)
+    seconds = getattr(args, "max_seconds", None)
+    if requests is None and seconds is None:
+        return None
+    return Budget(
+        requests or MAX_REQUESTS_CEILING,
+        seconds or MAX_SECONDS_CEILING,
+        progress=lambda line: print(f"codespyglass: {line}", file=sys.stderr, flush=True),
+        label=label,
+    )
 
 
 def _tool_max_files(value: str) -> int:
@@ -379,12 +394,12 @@ def build_parser() -> argparse.ArgumentParser:
         type=_request_budget,
         default=DEFAULT_MAX_REQUESTS,
         metavar="N",
-        help="with --hosted github, the most GitHub API requests one scan makes (pull requests, "
-        "issues and delivery evidence together; default "
-        f"{DEFAULT_MAX_REQUESTS}, at most {MAX_REQUESTS_CEILING}). Each delivery-evidence group "
-        "reads its whole window unless this budget, or GitHub's remaining rate limit falling "
-        "below 10%% of the hourly limit, stops it; a stopped group is partial and says what "
-        "it covered",
+        help="with --hosted, the most API requests one scan makes per provider (github and "
+        "azure-devops each get their own budget, reported separately; pull requests, issues or "
+        f"work items and delivery evidence together; default {DEFAULT_MAX_REQUESTS}, at most "
+        f"{MAX_REQUESTS_CEILING}). Each delivery-evidence group reads its whole window unless "
+        "this budget (or, for GitHub, its remaining rate limit falling below 10%% of the "
+        "hourly limit) stops it; a stopped group is partial and says what it covered",
     )
     scan.add_argument(
         "--hosted-max-runs",
@@ -400,8 +415,9 @@ def build_parser() -> argparse.ArgumentParser:
         type=_time_budget,
         default=DEFAULT_MAX_SECONDS,
         metavar="N",
-        help="with --hosted github, the most seconds the hosted stage spends on GitHub "
-        f"(default {DEFAULT_MAX_SECONDS}, at most {MAX_SECONDS_CEILING}). When it runs out, "
+        help="with --hosted, the most seconds the hosted stage spends, for each provider "
+        "(github and azure-devops; counted from when the hosted stage starts; default "
+        f"{DEFAULT_MAX_SECONDS}, at most {MAX_SECONDS_CEILING}). When it runs out, "
         "groups already read are kept, the group in progress is partial and groups not "
         "started are skipped, each with the reason; progress is printed to standard error "
         "at most every 30 seconds",
@@ -850,6 +866,25 @@ def build_parser() -> argparse.ArgumentParser:
     youtrack.add_argument(
         "--until", type=_iso_date, help="include issues created through this date"
     )
+    for provider_parser in (gitlab, azdo, boards, jira, bitbucket, tfvc, youtrack):
+        provider_parser.add_argument(
+            "--hosted-max-requests",
+            dest="max_requests",
+            type=_request_budget,
+            metavar="N",
+            help="the most API requests this collection makes (at most "
+            f"{MAX_REQUESTS_CEILING}; default: no budget, only the page cap); once spent the "
+            "result is partial, keeps what was read and says why",
+        )
+        provider_parser.add_argument(
+            "--hosted-max-seconds",
+            dest="max_seconds",
+            type=_time_budget,
+            metavar="N",
+            help=f"the most seconds this collection spends (at most {MAX_SECONDS_CEILING}; "
+            "default: no limit beyond each request's timeout); once spent the result is "
+            "partial, keeps what was read and says why",
+        )
     for provider_parser in (github, gitlab, azdo, boards, jira, bitbucket, tfvc, youtrack):
         provider_parser.add_argument(
             "--encrypt-developer-identities",
@@ -1699,7 +1734,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             datetime.combine(date.fromisoformat(args.until), time.max, UTC) if args.until else None
         )
         try:
-            result = collect_gitlab(args.project, since=since, until=until, host=args.host)
+            result = collect_gitlab(
+                args.project,
+                since=since,
+                until=until,
+                host=args.host,
+                budget=_integration_budget(args, "GitLab"),
+            )
         except ValueError as exc:
             print(f"codespyglass: {exc}", file=sys.stderr)
             return 2
@@ -1718,7 +1759,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             datetime.combine(date.fromisoformat(args.until), time.max, UTC) if args.until else None
         )
         result = collect_azure_devops_git(
-            args.organization, args.project, args.repository, since=since, until=until
+            args.organization,
+            args.project,
+            args.repository,
+            since=since,
+            until=until,
+            budget=_integration_budget(args, "Azure DevOps Git"),
         )
         if not _write_integration_output(args.output, result, integration_seed):
             return 1
@@ -1734,7 +1780,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         until = (
             datetime.combine(date.fromisoformat(args.until), time.max, UTC) if args.until else None
         )
-        result = collect_azure_boards(args.organization, args.project, since=since, until=until)
+        result = collect_azure_boards(
+            args.organization,
+            args.project,
+            since=since,
+            until=until,
+            budget=_integration_budget(args, "Azure Boards"),
+        )
         if not _write_integration_output(args.output, result, integration_seed):
             return 1
         print(f"Azure Boards integration {result.status}; evidence written to {args.output}")
@@ -1749,7 +1801,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         until = (
             datetime.combine(date.fromisoformat(args.until), time.max, UTC) if args.until else None
         )
-        result = collect_jira_cloud(args.site, args.project, since=since, until=until)
+        result = collect_jira_cloud(
+            args.site,
+            args.project,
+            since=since,
+            until=until,
+            budget=_integration_budget(args, "Jira Cloud"),
+        )
         if not _write_integration_output(args.output, result, integration_seed):
             return 1
         print(f"Jira Cloud integration {result.status}; evidence written to {args.output}")
@@ -1764,7 +1822,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         until = (
             datetime.combine(date.fromisoformat(args.until), time.max, UTC) if args.until else None
         )
-        result = collect_bitbucket_cloud(args.workspace, args.repository, since=since, until=until)
+        result = collect_bitbucket_cloud(
+            args.workspace,
+            args.repository,
+            since=since,
+            until=until,
+            budget=_integration_budget(args, "Bitbucket Cloud"),
+        )
         if not _write_integration_output(args.output, result, integration_seed):
             return 1
         print(f"Bitbucket Cloud integration {result.status}; evidence written to {args.output}")
@@ -1779,7 +1843,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         until = (
             datetime.combine(date.fromisoformat(args.until), time.max, UTC) if args.until else None
         )
-        result = collect_youtrack(args.site, args.project, since=since, until=until)
+        result = collect_youtrack(
+            args.site,
+            args.project,
+            since=since,
+            until=until,
+            budget=_integration_budget(args, "YouTrack"),
+        )
         if not _write_integration_output(args.output, result, integration_seed):
             return 1
         print(f"YouTrack integration {result.status}; evidence written to {args.output}")
@@ -1796,7 +1866,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         organization = "" if args.organization == "-" else args.organization
         result = collect_azure_devops_tfvc(
-            organization, args.project, since=since, until=until, host=args.host
+            organization,
+            args.project,
+            since=since,
+            until=until,
+            host=args.host,
+            budget=_integration_budget(args, "Azure DevOps TFVC"),
         )
         if not _write_integration_output(args.output, result, integration_seed):
             return 1
