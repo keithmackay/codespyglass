@@ -14,6 +14,9 @@ from typing import Any
 from codespyglass.analyzers.osv_scanner import _EXACT_VERSION, _PEP440_VERSION
 from codespyglass.clone_state import PARTIAL_FIX, SHALLOW_FIX, CloneState, clone_notices
 
+# Named here so callers need no import of the clone module.
+Clones = Sequence[CloneState]
+
 CONTRACT_VERSION = "1.0"
 _OPTION = re.compile(r"--[a-z][a-z-]+[a-z]")
 _TOOL_AREAS = {"scc": "code", "ruff": "code"}  # the other optional tools check security
