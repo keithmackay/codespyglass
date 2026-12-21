@@ -514,7 +514,9 @@ def test_youtrack_budget_stop_keeps_the_issues_read(monkeypatch):
     monkeypatch.setattr(adapter, "_get_issues", lambda *_args: (rows, "completed", None))
     result = adapter.collect("ABC", "secret", IntegrationConfig("ABC", budget=Budget(1, 900, clock=Clock())))  # fmt: skip
     assert result.status == "partial" and result.message == (
-        "Read 100 YouTrack issues; the provider did not report a total; " + _stopped(1)
+        # Issues are read newest first (`sort by: created desc`), so the span is known.
+        "Read 100 YouTrack issues over 1 day (2026-01-01 to 2026-01-01); the provider did not "
+        "report a total; " + _stopped(1)
     )
     assert len(result.evidence) == 100
 
