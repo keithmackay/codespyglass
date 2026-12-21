@@ -62,6 +62,8 @@ def _assessment(row: Mapping[str, Any]) -> str:
     text += f": {basis}" if basis else ""
     if row.get("live_looking") is True:
         text += f"; also reported by {', '.join(marks)}" if marks else ""
+        if row.get("upstream_example") is True:
+            text += "; only in vendored code, probably upstream example material"
     return text[:1].upper() + text[1:]
 
 

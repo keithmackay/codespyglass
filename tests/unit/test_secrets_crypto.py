@@ -239,19 +239,16 @@ def test_headline_and_action_separate_confirmed_patterns_from_heuristics(tmp_pat
         return next(item for item in rows if item.metric_id == "security.exposed_secrets")
 
     only = row(heuristic, "one")
-    figures = "{} confirmed credential pattern(s); 1 random-looking value(s) under a secret-like"
-    assert only.summary.startswith(figures.format(0))
-    assert only.level == 3 and only.action.startswith("Check each random-looking value")
+    guess = "; 1 random-looking value(s) under a secret-like name, to check"
+    assert only.summary.startswith("No confirmed credential was found" + guess)
+    assert only.level == 4 and only.action.startswith("Check each random-looking value")
     both = row({**heuristic, "src/b.py": f"token = '{secrets.github_token}'"}, "two")
-    assert both.summary.startswith(figures.format(1))
+    assert both.summary.startswith("1 confirmed credential pattern(s)" + guess)
     assert both.level < 3 and both.action.startswith("Start with the confirmed patterns")
     assert both.examples[0].path == "src/b.py"
-    titles = [
-        next(a["title"] for a in build_brief([asdict(item)])["actions"]) for item in (only, both)
-    ]
-    assert titles == [
-        "Check the possible secrets and rotate any real credential",
-        "Rotate exposed credentials and purge them from Git history",
+    assert build_brief([asdict(only)])["risks"] == []
+    assert [a["title"] for a in build_brief([asdict(both)])["actions"]] == [
+        "Rotate exposed credentials and purge them from Git history"
     ]
 
 
@@ -646,7 +643,7 @@ def _levels(section) -> dict[str, int | None]:
             {"total": 2302, "live_looking": 817, "live_looking_confirmed": 700,
              "named_like_secret": 1400, "development_default": 5, "placeholder_or_test": 80},
             ("700 confirmed credential pattern(s); 117 random-looking value(s) under a "
-            "secret-like name; 1400 value(s) named like a secret, to check; 5 development "
+            "secret-like name, to check; 1400 value(s) named like a secret, to check; 5 development "
             "default(s); 80 in tests or examples, or a placeholder (the 500 highest-priority "
             "are listed)."),
         ),
@@ -671,7 +668,7 @@ def test_priority_levels_follow_the_rubric(tmp_path):
     cases = [
         ({"src/a.py": f"k = '{secrets.aws_key_id}'\n"}, 1),
         ({"src/a.py": f"k = '{secrets.github_token}'\n"}, 2),
-        ({"src/a.py": f"password = '{secrets.password}'\n"}, 3),
+        ({"src/a.py": f"password = '{secrets.password}'\n"}, 4),
         ({"tests/test_a.py": f"k = '{secrets.github_token}'\n"}, 4),
         ({"src/a.py": "x = 1\n"}, 4),  # clean tree, but history was not scanned
     ]

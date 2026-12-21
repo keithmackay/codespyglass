@@ -46,7 +46,7 @@ from codespyglass.file_classification import (
 from codespyglass.git_stream import git_command, git_environment
 from codespyglass.models import AnalyzerState, AnalyzerStatus, Evidence, Finding
 
-CONTRACT_VERSION = "1.3"
+CONTRACT_VERSION = "1.4"
 MAX_SECRET_ROWS = 500
 MAX_LOCATIONS_PER_ROW = 20
 MAX_CRYPTO_ROWS = 1_000
@@ -515,6 +515,14 @@ class Credential:
     def lead(self) -> SecretMatch:
         return self.places[0]
 
+    @property
+    def upstream_example(self) -> bool:
+        return (
+            self.lead.live_looking
+            and self.lead.confidence == "confirmed_pattern"
+            and all(code_origin(place.path)[0] == "vendored" for place in self.places)
+        )
+
 
 def group_credentials(matches: Sequence[SecretMatch]) -> list[Credential]:
     """Matches in report order, one entry per value. A row without a fingerprint stands alone."""
@@ -545,6 +553,8 @@ def _secret_row(credential: Credential) -> dict[str, Any]:
         "assessment": match.assessment,
         "basis": match.basis,
         "exposure": match.exposure,
+        # A provider format or key that no team file holds: most likely the library's own sample.
+        "upstream_example": credential.upstream_example,
         "corroborated_by": [],
         "location_count": len(credential.places),
         "locations": [

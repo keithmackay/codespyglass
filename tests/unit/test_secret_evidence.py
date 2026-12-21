@@ -21,6 +21,7 @@ from codespyglass.analyzers.secret_corroboration import (
 from codespyglass.analyzers.secret_scan import SecretMatch, scan_secret_lines, secret_rules
 from codespyglass.analyzers.secret_values import is_random_value, is_secret_like_name
 from codespyglass.analyzers.secrets_crypto import review_secrets_and_crypto
+from codespyglass.insights.brief import build_brief
 from codespyglass.priorities import exposed_secrets, refresh_exposed_secrets
 from codespyglass.renderers.secrets_crypto import (
     render_secrets_crypto_html,
@@ -228,7 +229,7 @@ def test_names_alone_never_grade_and_defaults_are_counted_apart(tmp_path):
     rated = exposed_secrets(named.section)
     assert rated.level == 5
     assert rated.summary.startswith(
-        "0 confirmed credential pattern(s); 1 value(s) named like a secret, to check."
+        "No confirmed credential was found; 1 value(s) named like a secret, to check."
     )
     compose = _review(tmp_path / "b", {"docker-compose.yml": "POSTGRES_PASSWORD: postgres\n"})
     assert exposed_secrets(compose.section).level == 4
@@ -263,10 +264,11 @@ def test_other_scanners_corroborate_rows_and_disagreement_is_stated(tmp_path):
     assert "Gitleaks reports 2 candidate(s); 1 at a place listed here." in after.summary
 
     corroborate(section, [host_source(_hosted({"open_secrets": 0, "secret_locations": []}))])
-    assert comparison_text(section["secrets"])[-1] == (
-        "GitHub secret scanning reports 0 open alert(s), so it does not confirm the "
-        "live-looking rows."
+    said = comparison_text(section["secrets"])
+    assert said[1] == (
+        "GitHub secret scanning is on with 0 open alert(s); push protection could not be read."
     )
+    assert "evidence against a live provider credential" in said[2] and "not passwords" in said[2]
     places = [{"path": "src/a.py", "line": 1}]
     corroborate(section, [host_source(_hosted({"open_secrets": 1, "secret_locations": places}))])
     assert len(section["secrets"]["corroboration"]["sources"]) == 2  # replaced, not repeated
@@ -275,7 +277,7 @@ def test_other_scanners_corroborate_rows_and_disagreement_is_stated(tmp_path):
     text = "\n".join(render_secrets_crypto_markdown(section, cell=str, code=str))
     for output in (page, text):
         assert "matches a documented credential format; also reported by Gitleaks" in output
-        assert "GitHub secret scanning reports 1 open alert(s)" in output
+        assert "GitHub secret scanning is on with 1 open alert(s)" in output
 
 
 def test_host_source_states_what_was_not_read():
@@ -288,3 +290,46 @@ def test_host_source_states_what_was_not_read():
     cut = host_source(_hosted({"open_secrets": 3, "secrets_complete": False}))
     assert (cut["status"], cut["reported"]) == ("partial", 3)
     assert gitleaks_source([{"tool_id": "gitleaks", "status": "failed", "findings": []}]) is None
+
+
+def test_guesses_and_defaults_are_never_a_biggest_risk_when_the_host_has_no_alerts(tmp_path):
+    files = {
+        "src/a.py": f'api_key = "{pseudo_random("guess", 32)}"\n',
+        "deploy/values.yaml": "JWT_SECRET: app-jwt-secret\n",
+        "docker-compose.yml": "POSTGRES_PASSWORD: postgres\n",
+    }
+    section = _review(tmp_path, files).section
+    alerts = {"open_secrets": 0, "secret_locations": []}
+    corroborate(section, [host_source(_hosted(alerts, push_protection="enabled"))])
+    rated = exposed_secrets(section)
+    brief = build_brief([asdict(rated)])
+    assert rated.level == 4 and brief["risks"] == []
+    assert rated.summary.startswith("No confirmed credential was found; 1 random-looking value(s)")
+    assert "is on with 0 open alert(s); push protection is on." in rated.summary
+    assert len(section["secrets"]["findings"]) == 3  # still listed for checking
+
+
+@pytest.mark.parametrize(
+    ("state", "words"),
+    [("enabled", "is on"), ("not_enabled", "is off"), ("unknown", "could not be read")],
+)
+def test_push_protection_is_stated_beside_the_alert_count(tmp_path, state, words):
+    section = _review(tmp_path, {"a.py": "x = 1\n"}).section
+    corroborate(section, [host_source(_hosted({"open_secrets": 2}, push_protection=state))])
+    (text,) = comparison_text(section["secrets"])
+    assert f"2 open alert(s); push protection {words}." in text
+
+
+def test_vendored_patterns_are_labelled_unless_team_code_holds_them_too(tmp_path):
+    line = f"x = '{synthetic_secrets().github_token}'\n"
+    alone = _review(tmp_path / "a", {"vendor/lib/sample.py": line}).section
+    (row,) = alone["secrets"]["findings"]
+    assert row["upstream_example"] and row["live_looking"]
+    rated = exposed_secrets(alone)
+    assert rated.level == 2  # labelled, but graded like any other origin
+    assert "1 only in vendored code, probably upstream example material" in rated.summary
+    page = render_secrets_crypto_html(alone, escape=str, finding_href=str)
+    assert "probably upstream example material" in page
+    both = _review(tmp_path / "b", {"vendor/lib/sample.py": line, "src/a.py": line}).section
+    (row,) = both["secrets"]["findings"]
+    assert not row["upstream_example"] and row["path"] == "src/a.py"

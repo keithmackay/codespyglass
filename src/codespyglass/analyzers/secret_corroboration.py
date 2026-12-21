@@ -116,6 +116,44 @@ def corroborate(section: Mapping[str, Any], sources: Sequence[Mapping[str, Any] 
     )
 
 
+_PUSH_PROTECTION = {
+    "enabled": "push protection is on",
+    "not_enabled": "push protection is off",
+    "mixed": "push protection is on in only some repositories",
+}
+
+
+def _host_text(item: Mapping[str, Any], live: object) -> list[str]:
+    """The host's own result and what it does not cover, as evidence for or against exposure."""
+    label, status, reported = item.get("label"), item.get("status"), item.get("reported")
+    push = _PUSH_PROTECTION.get(
+        str(item.get("push_protection")), "push protection could not be read"
+    )
+    if status == "not_enabled":
+        return [f"{label} is not enabled; {push}."]
+    if type(reported) is not int:
+        return []
+    part = " (read in part)" if status == "partial" else ""
+    text = f"{label} is on with {reported} open alert(s){part}; {push}."
+    if reported:
+        return [f"{text} {item.get('matched', 0)} of them at a place listed here."]
+    if part:
+        return [text]
+    against = (
+        "That is evidence against a live provider credential here"
+        if live
+        else "That agrees with this result"
+    )
+    return [
+        text,
+        (
+            f"{against}, but it covers only the formats GitHub knows: not passwords, "
+            "connection addresses, custom formats or alerts already closed. Push protection does "
+            "not cover what was pushed before it was turned on."
+        ),
+    ]
+
+
 def comparison_text(section: Mapping[str, Any]) -> list[str]:
     """One sentence per other source, saying plainly when it disagrees with the rows."""
     sentences = []
@@ -124,13 +162,12 @@ def comparison_text(section: Mapping[str, Any]) -> list[str]:
     live = counts.get("live_looking") if isinstance(counts, Mapping) else None
     for item in (record.get("sources") if isinstance(record, Mapping) else None) or []:
         label, status, reported = item.get("label"), item.get("status"), item.get("reported")
-        if status == "not_enabled":
-            sentences.append(f"{label} is not enabled.")
+        if item.get("source") == HOST:
+            sentences.extend(_host_text(item, live))
             continue
         if type(reported) is not int:
             continue
-        noun = "open alert(s)" if item.get("source") == HOST else "candidate(s)"
-        text = f"{label} reports {reported} {noun}"
+        text = f"{label} reports {reported} candidate(s)"
         if reported:
             text += f"; {item.get('matched', 0)} at a place listed here"
         elif live:
