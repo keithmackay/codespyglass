@@ -6,7 +6,12 @@ from pathlib import Path
 
 import pytest
 
-from codespyglass.insights.delivery import collect_delivery_insights, commit_type
+from codespyglass.insights import delivery
+from codespyglass.insights.delivery import (
+    collect_delivery_insights,
+    commit_type,
+    sample_subjects,
+)
 
 NOW = datetime(2026, 6, 1, tzinfo=UTC)
 
@@ -111,3 +116,75 @@ def test_missing_or_non_git_directory_is_unavailable_not_an_error(tmp_path):
 )
 def test_commit_type_prefers_explicit_convention_then_keywords(subject, expected):
     assert commit_type(subject) == expected
+
+
+def test_subject_sample_is_even_across_ninety_days():
+    now = int(NOW.timestamp())
+    commits = [
+        (now - day * 86400 - 3600 - i, f"day {day}") for day in range(120) for i in range(100)
+    ]
+    commits += [(now - 60 - i % 3000, "day 0") for i in range(5000)]
+    subjects, info = sample_subjects(commits, now)
+
+    per_day = {day: subjects.count(f"day {day}") for day in range(120)}
+    assert len(subjects) == info["commits_sampled"] == 1000
+    assert info["window_days"] == 90 and info["commits_in_window"] == 14_000
+    assert info["history_covers_window"] is True
+    assert all(per_day[day] == 0 for day in range(90, 120))
+    assert all(6 <= per_day[day] <= 8 for day in range(1, 90))
+    # 5,100 of the 14,000 commits landed on the newest day: its proportional share, no more.
+    assert 360 <= per_day[0] <= 368
+    assert (info["from"], info["to"]) == ("2026-03-03", "2026-05-31")
+
+
+def test_quiet_history_falls_back_to_the_newest_commits():
+    now = int(NOW.timestamp())
+    subjects, info = sample_subjects(
+        [(now - (200 + i) * 86400, f"commit {i}") for i in range(300)], now
+    )
+
+    assert subjects == [f"commit {i}" for i in range(200)]
+    assert info["window_days"] is None and info["commits_in_window"] == 200
+    assert "history_covers_window" not in info
+    assert sample_subjects([], now) == (
+        [],
+        {"window_days": None, "commits_in_window": 0, "commits_sampled": 0},
+    )
+
+
+def _history(root: Path, name: str, dates: list[str]) -> Path:
+    repo = root / name
+    repo.mkdir(parents=True)
+    _git(repo, "init", "-b", "main")
+    for index, date in enumerate(dates):
+        _git(repo, "commit", "--allow-empty", "-m", f"fix: {name} {index}", date=date)
+    return repo
+
+
+def _window(root: Path, *paths: str, **kwargs: str) -> dict:
+    return collect_delivery_insights(root, list(paths), now=NOW, **kwargs).subject_window
+
+
+def test_history_cut_inside_the_window_is_reported_per_repository(tmp_path, monkeypatch):
+    busy = [f"2026-05-{day:02d}T10:00:00+00:00" for day in range(1, 21)]
+    _history(tmp_path, "busy", busy)
+    _history(tmp_path, "old", ["2024-01-01T10:00:00+00:00", *busy[:3]])
+
+    complete = _window(tmp_path, "busy", "old")
+    assert complete["history_covers_window"] is True and complete["commits_in_window"] == 23
+    assert _window(tmp_path, "busy", since="2026-05-05")["history_covers_window"] is False
+
+    monkeypatch.setattr(delivery, "COMMIT_LIMIT", 15)
+    # The old repository reaches past the window, but the busy one was still cut short.
+    assert _window(tmp_path, "busy", "old")["history_covers_window"] is False
+
+
+def test_shallow_clone_does_not_claim_to_cover_the_window(tmp_path):
+    source = _history(
+        tmp_path, "source", [f"2026-05-{day:02d}T10:00:00+00:00" for day in range(1, 21)]
+    )
+    _git(tmp_path, "clone", "--depth", "12", source.as_uri(), str(tmp_path / "shallow"))
+
+    info = _window(tmp_path, "shallow")
+    assert info["commits_in_window"] == 12 and info["history_covers_window"] is False
+    assert info["from"] == "2026-05-09"
