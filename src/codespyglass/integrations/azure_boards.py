@@ -9,12 +9,17 @@ import urllib.parse
 import urllib.request
 from datetime import UTC, datetime
 
+from codespyglass.hosted_budget import Budget
+from codespyglass.hosted_paging import StopReason
+from codespyglass.hosted_slicing import ROW_LIMIT
 from codespyglass.integrations.azure_token import azure_devops_token
 from codespyglass.integrations.base import (
     HostedEvidence,
     IntegrationCapabilities,
     IntegrationConfig,
     IntegrationResult,
+    error_stop,
+    finish,
 )
 from codespyglass.network_tls import tls_failure_message, urlopen_verified
 
@@ -23,6 +28,8 @@ MAX_WORK_ITEMS = 1000
 BATCH_SIZE = 200
 TIMEOUT_SECONDS = 15
 MAX_RESPONSE_BYTES = 5 * 1024 * 1024
+RATE_LIMITED_MESSAGE = "Azure Boards API rate limit was reached."
+DETAILS_MISSING = "Some work-item details were unavailable."
 
 
 class AzureBoardsAdapter:
@@ -88,27 +95,41 @@ class AzureBoardsAdapter:
             f"https://dev.azure.com/{organization_path}/{project_path}/_apis/wit/wiql?"
             + urllib.parse.urlencode({"$top": MAX_WORK_ITEMS, "api-version": API_VERSION})
         )
+        evidence: list[HostedEvidence] = []
+
+        def done(
+            stop: str | None,
+            message: str | None = None,
+            *,
+            matched: int | None = None,
+            gaps: bool = False,
+        ) -> IntegrationResult:
+            # The WIQL query lists work items newest first, at most MAX_WORK_ITEMS of them.
+            return finish(
+                "azure_boards", target, self.capabilities, config,
+                sorted(evidence, key=lambda record: record.identifier), stop, message=message,
+                matched=matched, limit=MAX_WORK_ITEMS if stop == ROW_LIMIT else None,
+                note=DETAILS_MISSING if gaps else None,
+                status="partial" if gaps or stop is not None else None,
+            )  # fmt: skip
+
+        if config.budget is not None and (refused := config.budget.take("Azure Boards work items")):
+            return done(refused)
         query_result, status, message = self._request_json(
             query_url, token, method="POST", body={"query": wiql}
         )
         if status != "completed":
-            return IntegrationResult(
-                "azure_boards", target, "partial", self.capabilities, message=message
-            )
+            stop = error_stop(message, RATE_LIMITED_MESSAGE)
+            return done(stop, None if stop == StopReason.RATE_LIMITED else message)
         refs = query_result.get("workItems")
         if not isinstance(refs, list) or any(not isinstance(ref, dict) for ref in refs):
-            return IntegrationResult(
-                "azure_boards",
-                target,
-                "partial",
-                self.capabilities,
-                message="Azure Boards returned an unexpected WIQL response shape.",
+            return done(
+                StopReason.ERROR, "Azure Boards returned an unexpected WIQL response shape."
             )
         ids = [ref.get("id") for ref in refs if isinstance(ref.get("id"), int)]
-        partial = len(ids) >= MAX_WORK_ITEMS
-        if len(ids) != len(refs):
-            partial = True
-        evidence: list[HostedEvidence] = []
+        capped = len(ids) >= MAX_WORK_ITEMS
+        gaps = len(ids) != len(refs)
+        refused = None
         fields = "System.Id,System.WorkItemType,System.State,System.CreatedDate,System.ChangedDate"
         base_url = f"https://dev.azure.com/{organization_path}/{project_path}/_apis/wit/workitems"
         for start in range(0, len(ids), BATCH_SIZE):
@@ -120,26 +141,30 @@ class AzureBoardsAdapter:
                     "api-version": API_VERSION,
                 }
             )
+            if config.budget is not None and (
+                refused := config.budget.take("Azure Boards work items")
+            ):
+                break
             details, details_status, _details_message = self._request_json(details_url, token)
             if details_status != "completed":
-                partial = True
+                gaps = True
                 continue
             rows = details.get("value")
             if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
-                partial = True
+                gaps = True
                 continue
             returned_ids = {row.get("id") for row in rows if isinstance(row.get("id"), int)}
             if returned_ids != set(id_values):
-                partial = True
+                gaps = True
             for row in rows:
                 identifier = row.get("id")
                 values = row.get("fields")
                 if not isinstance(identifier, int) or not isinstance(values, dict):
-                    partial = True
+                    gaps = True
                     continue
                 created = values.get("System.CreatedDate")
                 if not isinstance(created, str):
-                    partial = True
+                    gaps = True
                     continue
                 evidence.append(
                     HostedEvidence(
@@ -151,16 +176,10 @@ class AzureBoardsAdapter:
                         detail=f"type={self._optional_string(values.get('System.WorkItemType')) or 'unknown'}",
                     )
                 )
-        return IntegrationResult(
-            "azure_boards",
-            target,
-            "partial" if partial else "completed",
-            self.capabilities,
-            sorted(evidence, key=lambda record: record.identifier),
-            "The result cap was reached or some work-item details were unavailable."
-            if partial
-            else None,
-        )
+        ended = refused or (ROW_LIMIT if capped else None)
+        # Below the cap the WIQL query lists every matching work item, so its length is the
+        # window's total.
+        return done(ended, matched=None if capped else len(refs), gaps=gaps)
 
     @staticmethod
     def _optional_string(value: object) -> str | None:
@@ -196,7 +215,7 @@ class AzureBoardsAdapter:
             return payload, "completed", None
         except urllib.error.HTTPError as exc:
             if exc.code == 429:
-                return {}, "partial", "Azure Boards API rate limit was reached."
+                return {}, "partial", RATE_LIMITED_MESSAGE
             if exc.code in {401, 403}:
                 return (
                     {},
@@ -229,11 +248,15 @@ def collect_azure_boards(
     since: datetime | None = None,
     until: datetime | None = None,
     token: str | None = None,
+    budget: Budget | None = None,
 ) -> IntegrationResult:
-    """Run explicit Azure Boards collection using the existing `ADO_TOKEN`."""
+    """Run explicit Azure Boards collection using the existing `ADO_TOKEN`.
+
+    `budget` (optional) bounds the requests and seconds; see IntegrationConfig.
+    """
     return AzureBoardsAdapter().collect(
         organization,
         project,
-        IntegrationConfig(target=project, since=since, until=until),
+        IntegrationConfig(target=project, since=since, until=until, budget=budget),
         token or azure_devops_token(),
     )

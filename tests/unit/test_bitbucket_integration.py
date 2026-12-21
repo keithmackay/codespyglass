@@ -128,7 +128,11 @@ def test_bitbucket_rejects_external_pagination_and_reports_page_limit(monkeypatc
     )
     limited = adapter.collect("workspace", "repo", IntegrationConfig("target"), "secret")
     assert limited.status == "partial"
-    assert "20-page limit" in limited.message
+    # The message names the cap in force (patched to one page here), not a fixed "20".
+    assert limited.message == (
+        "Read 1 Bitbucket pull request; the provider did not report a total; stopped by the "
+        "configured 1-page limit."
+    )
 
 
 def test_bitbucket_http_errors_are_sanitized_and_token_uses_bearer(monkeypatch):

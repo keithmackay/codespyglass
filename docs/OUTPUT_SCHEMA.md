@@ -254,6 +254,29 @@ Each repository has relative path/name, `status`, nullable `commits`, `file_chan
 
 Aggregate mode adds repositories-total/measured coverage, nullable `commit_records` and file-change totals, observed UTC range, yearly rows and an explicit counting basis. Aggregates count repository-commit records; shared commits in clones/worktrees are not globally deduplicated. Year rows include how many repositories had observed commits that year. `unique_author_accounts` remains null at aggregate and yearly aggregate levels: per-repository accounts are never summed into a unique team size. No names, emails, commit hashes or stable author pseudonyms are emitted by this collector. Detailed encrypted developer activity remains separate.
 
+## Hosted request budgets
+
+With `--hosted`, `insights.hosted.github` and `insights.hosted.azure_devops` (present when that provider was selected) each carry a `request_budget` object of the same shape, one per provider:
+
+| Key | Meaning |
+|---|---|
+| `max_requests` | that provider's request budget (`--hosted-max-requests`; default 2,000, at most 50,000) |
+| `used` | requests made to that provider: the pull-request and issue (or work-item) flow plus the delivery-evidence groups |
+| `stopped_by` | what ended collection: `budget`, `time` (`--hosted-max-seconds`), `rate_limited`, GitHub's `reserve`, or `null` when nothing stopped it |
+| `max_seconds` | the time budget of the hosted stage (`--hosted-max-seconds`; default 900, at most 86,400), counted from when the stage began |
+| `max_runs` | GitHub's workflow-run cap (`--hosted-max-runs`); `null` for Azure DevOps |
+| `rate_limit_reserve`, `lowest_rate_limit_remaining` | GitHub's rate-limit reserve and the lowest remaining count it reported; `null` for Azure DevOps |
+
+`azure_devops.request_budget` is new with issue #103; results written earlier have no such key and read as before. A stop keeps what was read: the affected repository, group or project says so in its `reason`, with `status` `partial`, `skipped` (groups and projects not started) or `unavailable` (a repository whose flow was not read: GitHub's "Not read: ...", or Azure DevOps's "No pull requests or work items were read; stopped by ...").
+
+## Hosted window coverage
+
+Each hosted list carries a `coverage` array ([schema](../schemas/hosted-coverage-v1.schema.json)), one record per list read: `noun`, `state` (`complete`, `partial`, `not_read` or `unavailable`; none of them means zero), `window` (`{from, to, days}` or null), `matched` (the provider's total, or null when it reported none), `read`, `covered_from`, `covered_to`, `covered_days` (the span read, or null), `stop` (`budget`, `time`, `rate_limited`, `reserve`, `page_cap`, `timeout`, `error`, `row_limit` or null), `limit` (the stop's number, or null) and `sentence` ("Read 1,200 of 3,400 pull requests over 90 of 365 days (2026-09-21 to 2026-12-19); stopped by the request budget (2,000 requests, --hosted-max-requests)."). It appears on each `insights.hosted.repositories[]` entry (pull requests, then issues or work items), on the `pipelines` group of each `insights.hosted.github.repositories[]` and `insights.hosted.azure_devops.projects[]` entry (workflow or pipeline runs), and on every `codespyglass integrate` output. See [window coverage](INTEGRATIONS.md#window-coverage) for the wording rules.
+
+Migration (issue #105): `coverage` is additive. GitHub's existing fields are unchanged, including `window` (`from`, `covered_days`, `runs_total`, `runs_read`, `complete`, `incomplete_reason`, ...), `status` and every `reason`; `coverage.matched` is `window.runs_total`, `coverage.read` is `window.runs_read` and `coverage.stop` names the stop behind `window.incomplete_reason`. Azure DevOps flow and pipeline-run reasons and the `integrate` adapters' messages now use the coverage sentence where they used free text for a page cap, rate limit or budget stop ("Only the newest pull requests were collected.", "... pagination reached the configured 20-page limit.", "... API rate limit was reached.", "Stopped by the request budget (...); later requests were not made."). Results written before `coverage` have no such key and render as before.
+
+GitHub's workflow-run `window` (issue #35): `runs_total` is the sum of GitHub's `total_count` over the `created` slices read (a halved slice counts as its halves; a slice left unread by a stop counts through its parent's `total_count`), so it is never below `runs_read`; it is `null` when that sum is unknown, with `runs_total_reason` (present only then) saying why, for example when GitHub's `total_count` for a slice was below the runs it returned. A busy day is read in hourly, then one-minute slices, so `truncated_days` lists only one-minute slices still above GitHub's 1,000-result limit, each `{day, from, to, runs_read, runs_total}` with `from`/`to` the slice's first and last second in UTC (`2026-12-15T11:59:00Z`, `2026-12-15T11:59:59Z`). `from`, `to` and `covered_days` describe the span of whole days read in full (a stop part-way through a day leaves that day out); when nothing stopped the reading the whole window was read, `covered_days` is the window's length and `from` is the oldest run's date. `requested_days` keeps the window asked for. Results written before #35 have day-only `truncated_days` rows (`{day, runs_read, runs_total}`).
+
 ## Advisory and CVE evidence
 
 Each vulnerability record retains `advisory_id`, `aliases`, ecosystem/package/version, severity, summary, source path, affected ranges, fixed versions and available advisory timestamps. Additive fields are:

@@ -295,6 +295,29 @@ Sent to `dev.azure.com`: organization, project and repository names, pull-reques
 work-item query naming the project, and the credential. No source code is sent. The pipeline and
 policy evidence below sends more, to two more hosts.
 
+**Request and time budgets.** Azure DevOps has its own request budget, separate from GitHub's:
+`--hosted-max-requests N` (default 2,000, at most 50,000) covers every Azure DevOps HTTP call of
+the scan (pull-request pages, review threads, the work-item query and batches, and the pipeline and
+policy groups), a retried call included. `--hosted-max-seconds N` (default 900, at most 86,400)
+stops Azure DevOps requests once that many seconds have passed since the hosted stage began (the
+same clock GitHub uses). The response that uses up the request budget is still used. When either
+runs out: pull requests and work items already read are kept and the repository is `partial` with
+a window-coverage sentence as the reason ("Read 1,000 pull requests over 120 days (2026-08-22 to
+2026-12-19); the provider did not report a total; stopped by the request budget (2,000 requests,
+--hosted-max-requests).", "Read 200 of 300 work items ...; stopped by ..."); a repository whose
+first request was refused is `unavailable` with "No pull requests or work items were read; stopped
+by the request budget (...)." (or the time budget); in the pipeline and policy groups, a list cut short keeps its pages and its group is
+`partial` with "Stopped by the request budget (...)." appended, a group refused after it had
+started is `unavailable` with "Not collected: stopped by ... before this group was read.", and
+groups (and whole projects) not started are `skipped` with "Not collected: stopped by ... before
+this group was started.". `azure_devops.request_budget` records `max_requests`, `used` (flow and
+groups), `stopped_by` (`budget`, `time`, `rate_limited` or `null`) and `max_seconds`, in the same
+shape as `github.request_budget`; `max_runs`, `rate_limit_reserve` and
+`lowest_rate_limit_remaining` are GitHub's and are `null` here. A progress line naming the project
+and group goes to standard error at most every 30 seconds. `--hosted-max-runs` (workflow runs) is
+GitHub-only. The 1,000 pull-request and 1,000 work-item caps, the 5-page pipeline list cap and the
+50 repository lookups still apply.
+
 ### Pipeline and policy evidence (optional scopes)
 
 Git history and pull requests cannot show whether merges are gated, whether CI really runs, or
@@ -377,7 +400,8 @@ Accepted remotes: `https://[user@]dev.azure.com/ORG/PROJECT/_git/REPO`,
 | `Azure DevOps denied access; check the credential's Code (Read) and Work Items (Read) scopes.` | HTTP 401 or 403: wrong or expired token, a scope missing, the PAT is for a different organization, or the account cannot see the project. |
 | `Azure DevOps project or repository was not found or is not accessible.` | HTTP 404: the remote names a project or repository the credential cannot see; check the `origin` URL spelling. |
 | `Azure DevOps returned a non-JSON response; the credential may be invalid or expired.` | Azure DevOps answered with its sign-in page. Create a new PAT or run `az login` again. |
-| `Azure DevOps rate limit was reached` / `asked CodeSpyglass to slow down` | The result is `partial`; only the newest records were collected. Re-run later or lower `--hosted-review-threads`. |
+| `stopped by the API rate limit` / `Azure DevOps rate limit was reached` | Azure DevOps answered HTTP 429 or asked CodeSpyglass to slow down (Retry-After). The result is `partial` and its sentence says how many records were read over which days. Re-run later or lower `--hosted-review-threads`. |
+| `stopped by the request budget` / `No pull requests or work items were read; stopped by ...` / `stopped by the time budget` | Azure DevOps's own request or time budget ran out; what was read is kept. Re-run with a larger `--hosted-max-requests` or `--hosted-max-seconds`, or lower `--hosted-review-threads`. |
 | `Not requested; add --hosted azure-devops to collect it.` | The remote is Azure DevOps but the flag was not given. |
 | `The azure-devops remote address is not in a supported form.` | Use one of the accepted remote forms above. Azure DevOps Server is not accepted. |
 | `Not collected: the credential does not grant Analytics (Read) ...` (or Build, Test Management, Advanced Security) | Code (Read) worked but that optional scope is missing. Add it to the token, or leave it out and accept the gap; `--hosted-signals` stops CodeSpyglass from asking. |
@@ -389,7 +413,8 @@ Accepted remotes: `https://[user@]dev.azure.com/ORG/PROJECT/_git/REPO`,
 `codespyglass integrate azure-devops-git ORGANIZATION PROJECT REPOSITORY`,
 `codespyglass integrate azure-boards ORGANIZATION PROJECT` and
 `codespyglass integrate azure-devops-tfvc ORGANIZATION PROJECT [--host URL]` (each with `--output FILE`
-and optional `--since`/`--until`) read the same `ADO_TOKEN`. They need **Code (Read)** for the Git
+and optional `--since`/`--until`, `--hosted-max-requests` and `--hosted-max-seconds`) read the same
+`ADO_TOKEN`. They need **Code (Read)** for the Git
 and TFVC commands and **Work Items (Read)** for Azure Boards. They do not use the Azure CLI
 fallback. See [INTEGRATIONS.md](INTEGRATIONS.md).
 
@@ -445,7 +470,8 @@ signals and thresholds; only the wording differs where the facts differ. Reposit
 **Windows and the request budget.** Each group reads its whole stated window: a list is paged until
 its rows fall outside the window or the pages end, never to a fixed page count. All GitHub requests
 of one scan (pull requests, issues and every delivery-evidence group, quiet-workflow lookups
-included) draw from one budget, `--hosted-max-requests N` (default 2,000, at most 50,000), and
+included) draw from one budget, `--hosted-max-requests N` (default 2,000, at most 50,000; Azure
+DevOps has its own budget of the same size, see the Azure DevOps setup guide), and
 collection also stops when GitHub reports fewer requests or GraphQL points left than a reserve of
 10% of its hourly limit (at least 100; 500 for a standard 5,000-per-hour token), so the token keeps
 room for other tools. A safety bound of 200 pages per list stops a pathological list; it is counted in rows at the
@@ -463,7 +489,7 @@ when the reserve stopped it, rerun after GitHub's hourly window resets.
 
 **Time budget and progress.** `--hosted-max-seconds N` (default 900, at most 86,400) bounds the
 hosted stage by wall-clock time, counted from the start of the stage (pull requests and issues
-included). When it runs out, no further GitHub request is made: groups already read keep their
+included) and applied to every provider. When it runs out, no further GitHub request is made: groups already read keep their
 results, the group in progress keeps what it read and is `partial` with a reason naming "the time
 budget (900 seconds, --hosted-max-seconds)", and groups not yet started (or a group whose first
 request the budget stopped) are `skipped` with "Not collected: stopped by the time budget (...)
@@ -476,25 +502,35 @@ most 1,000 runs when the query is filtered by `actor`, `branch`, `check_suite_id
 `event`, `head_sha` or `status`; paging ends there without an error, while `total_count` still
 gives the number that matched. A real scan of a busy repository once read exactly 1,000 runs, one
 day of a 365-day window, and reported it as the year. The pipelines group therefore reads the run
-window in `created=A..B` date slices: the whole window first (one request for most repositories),
-and any slice whose `total_count` is above 1,000 is halved after its first page, the newer half
-first, down to one day. Runs are deduplicated by id. A day that alone has more than 1,000 runs keeps
-its newest 1,000 and is listed in `window.truncated_days` (`day`, `runs_read`, `runs_total`); the
-group is `partial` with a reason naming those days, and the default branch's own runs
-(`branch=<default>`, sliced the same way) are read for the covered span so default-branch health
-counts the runs the busy day hid. A list without a `total_count` that ends at exactly 1,000 rows is
-treated as cut there. Every slice draws from the request budget. When the budget, the reserve, a
-timeout or the safety bound stops the reading, the days after the oldest run of the interrupted
-slice were read in full (the list is newest first); every statistic (default-branch health, events,
+window in `created=A..B` slices: the whole window first (one request for most repositories), and
+any slice whose `total_count` is above 1,000 is halved after its first page, the newer half first,
+by whole days (`created=2026-12-01..2026-12-15`), then a busy day by whole hours and an hour by
+minutes, down to one minute. Parts of a day use UTC timestamps,
+`created=2026-12-15T13:00:00Z..2026-12-15T13:59:59Z`: GitHub's
+[search date syntax](https://docs.github.com/en/search-github/getting-started-with-searching-on-github/understanding-the-search-syntax#query-for-dates)
+accepts `THH:MM:SS` times with `Z` and both ends of a range are inclusive, so each range ends on
+its slice's last second; run times have one-second resolution, so neighbouring slices share no run
+and leave none out. Runs are deduplicated by id. A minute that alone has more than 1,000 runs keeps
+its newest 1,000 and is listed in `window.truncated_days` (`day`, `from`, `to`, `runs_read`,
+`runs_total`); the group is `partial` with a reason naming those minutes, and the default branch's
+own runs (`branch=<default>`, sliced the same way) are read for the covered span so default-branch
+health counts the runs the busy minute hid. A list without a `total_count` that ends at exactly
+1,000 rows is treated as cut there, and so is a slice whose `total_count` is below the rows it
+returned (GitHub's count is then not trusted). Every slice draws from the request budget. When the
+budget, the reserve, a timeout or the safety bound stops the reading, the minutes after the oldest
+run of the interrupted slice were read in full (the list is newest first); statistics use whole
+days, so the span starts at the next midnight, and every statistic (default-branch health, events,
 queue and run seconds, reruns) is computed on that newest contiguous span only, and the reason says
 so, for example "Workflow runs created from 2026-11-17 to 2026-12-17 were read in full (31 of the
 365-day window; 296 runs of the 2,500 GitHub reported for the window); stopped by the request
 budget (9 requests, --hosted-max-requests). Run statistics and default-branch health cover
 2026-11-17 to 2026-12-17 only." The `window` block records `from` (the start of the span read in
 full; the oldest run when the whole window was read), `to`, `requested_days`, `covered_days`,
-`complete` (false when a stop, a truncated day or a `total_count` above the runs read left runs
-out), `runs_total` (GitHub's `total_count` for the window), `runs_read` (the runs the statistics
-use), `truncated_days` and `long_window`, which is true only when `covered_days` is at least 90.
+`complete` (false when a stop, a truncated minute or a `total_count` above the runs read left runs
+out), `runs_total` (the sum of GitHub's `total_count` over the slices read, never below
+`runs_read`; a slice a stop left unread counts through its parent's `total_count`; `null` when
+unknown, with `runs_total_reason`), `runs_read` (the runs the statistics use), `truncated_days`
+and `long_window`, which is true only when `covered_days` is at least 90.
 
 **Run cap.** `--hosted-max-runs N` (default 5,000, at most 1,000,000) caps the workflow runs read
 for pipeline statistics. Slices and pages are read newest first, so once N runs are kept no older
@@ -545,7 +581,7 @@ retried, since a smaller page cannot help. Other errors (any 4xx, and 500) are n
 | Group (`--hosted-signals`) | Permission (fine-grained) | Calls | Stored | In the brief |
 |---|---|---|---|---|
 | `branch-policies` | Metadata (Read); Administration (Read) adds classic details | `GET /branches/{default}`, `GET /rules/branches/{default}`, `GET /branches/{default}/protection` only when the branch is protected | required status checks, required approving reviews and count, code-owner review, conversation resolution, signed commits, linear history, force pushes, admin enforcement (classic only), active rule count | Merge-gate signal (shared); Merge gates tile |
-| `pipelines` | Actions (Read) | `GET /actions/workflows`, `GET /actions/runs?created=A..B` in date slices (the whole 365-day window, then halves of any slice over GitHub's 1,000-result limit, down to one day; Link pages within each slice), the default-branch runs by `branch=` (sliced the same way) only when a day was over the limit, `GET /actions/workflows/{id}/runs?per_page=1` for every quiet workflow, log retention (admin, optional) | workflows active, disabled, GitHub-managed; last-run buckets; runs by event; default-branch runs, failed and canceled shares, failure-to-next-success time; queue and run time median and p90 | CI coverage, silent pipelines, default-branch health and recovery (shared); CI workflows and Default branch health tiles |
+| `pipelines` | Actions (Read) | `GET /actions/workflows`, `GET /actions/runs?created=A..B` in slices (the whole 365-day window, then halves of any slice over GitHub's 1,000-result limit by days, then hours, then minutes with UTC timestamp ranges, down to one minute; Link pages within each slice), the default-branch runs by `branch=` (sliced the same way) only when a minute was over the limit, `GET /actions/workflows/{id}/runs?per_page=1` for every quiet workflow, log retention (admin, optional) | workflows active, disabled, GitHub-managed; last-run buckets; runs by event; default-branch runs, failed and canceled shares, failure-to-next-success time; queue and run time median and p90 | CI coverage, silent pipelines, default-branch health and recovery (shared); CI workflows and Default branch health tiles |
 | `pr-checks` | Pull requests, Checks and Commit statuses (Read) | one GraphQL query of merged pull requests (50 per page, newest first, paged back to the start of the `pr_checks.window_days` window) with `commits(last:1){statusCheckRollup}`, reviews and review threads | per merged pull request into the default branch: passed, failing, no checks or not finished at merge; fork count; check-app slugs that are product names; `change_path`: the share of the default branch's first-parent commits in the window that a merged pull request put there (from local `git log` in the scanned checkout, with no extra request; `unavailable` with a reason when the checkout is shallow, does not match GitHub, or not every pull request was read) | "Pull requests merge without passing checks"; Checks at merge tile |
 | `reviews` | Pull requests (Read) | the same query | changes requested at merge, unresolved threads, approval-to-merge time, first-time contributor share | "Pull requests merge with open review concerns" |
 | `tests` | Checks (Read), Actions (Read) | GraphQL default-branch history of the window (all commits, 100 per page) with check rollups; `GET /actions/artifacts` (newest 100) | test-like checks from non-pull-request runs and their failures; merged pull requests that passed a test-like check before merge; coverage apps; report-like artifact count | Test evidence tile only (heuristic) |

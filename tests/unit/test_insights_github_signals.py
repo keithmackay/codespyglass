@@ -1078,13 +1078,15 @@ def test_board_summary_counts_closed_items_not_marked_done_and_caps_nothing_sile
 
 
 def _runs_page(url, runs):
-    """GitHub's filtered run list: `created=A..B` and `branch=` applied, newest first, with
-    the true total_count but at most 1,000 rows reachable by paging."""
+    """GitHub's filtered run list: `created=A..B` (dates, or UTC timestamps to the second, both
+    ends inclusive) and `branch=` applied, newest first, with the true total_count but at most
+    1,000 rows reachable by paging. Run times compare at GitHub's one-second resolution."""
     query = {k: v[0] for k, v in urllib.parse.parse_qs(urllib.parse.urlsplit(url).query).items()}
     low, _, high = query.get("created", "..").partition("..")
+    width = 19 if "T" in low else 10  # YYYY-MM-DDTHH:MM:SS or YYYY-MM-DD
     matched = [
         run for run in runs
-        if (not low or low <= run["created_at"][:10] <= high)
+        if (not low or low[:width] <= run["created_at"][:width] <= high[:width])
         and ("branch" not in query or run["head_branch"] == query["branch"])
     ]  # fmt: skip
     reachable = matched[:1000]
@@ -2309,27 +2311,37 @@ def test_a_window_over_the_result_limit_is_read_in_date_slices(tmp_path):
     assert not fake.hits("&branch=")  # nothing was hidden, so no default-branch query
 
 
-def test_a_day_over_the_result_limit_is_reported_truncated(tmp_path):
-    # 1,300 pull-request runs on 2026-12-15 hide 30 older default-branch runs of the same day
-    # from the all-runs query; the default-branch query reads them.
-    busy_day = [_run(9000 + i, 1, "pull_request", PLANTED[3], "success", 2 + i * 0.0003)
-                for i in range(1300)]  # fmt: skip
+def _busy_minute(count, first=9000):
+    """`count` pull-request runs between 11:59:11 and 11:59:59 UTC on 2026-12-15."""
+    return [_run(first + i, 1, "pull_request", PLANTED[3], "success", 2 + (1 + i % 49) / 86400)
+            for i in range(count)]  # fmt: skip
+
+
+def test_a_minute_over_the_result_limit_is_reported_truncated(tmp_path):
+    # 1,300 pull-request runs in one minute (11:59 UTC on 2026-12-15) hide 30 older
+    # default-branch runs of the same minute from the all-runs query, even after the day was
+    # split into hours and minutes; the default-branch query reads them. (#35: a busy day is
+    # no longer truncated as a whole, so the busy period is one minute here.)
+    busy_minute = _busy_minute(1300)
     main_runs = [_run(8000 + i, 1, "push", "main", "failure" if i < 3 else "success",
-                      2.42 + i * 0.001) for i in range(30)]  # fmt: skip
+                      2 + (51 + i % 8) / 86400) for i in range(30)]  # fmt: skip
     others = [_run(7000 + i, 1, "push", "main", "success", 5 + i) for i in range(20)]
-    fake = BusyGitHub(quiet=0, runs=[*busy_day, *main_runs, *others])
+    fake = BusyGitHub(quiet=0, runs=[*busy_minute, *main_runs, *others])
     report = _budgeted(tmp_path, fake, groups=("pipelines",))
     pipelines = report["github"]["repositories"][0]["groups"]["pipelines"]
     window = pipelines["window"]
     assert window["truncated_days"] == [
-        {"day": "2026-12-15", "runs_read": 1000, "runs_total": 1330}
-    ]
+        {"day": "2026-12-15", "from": "2026-12-15T11:59:00Z", "to": "2026-12-15T11:59:59Z",
+         "runs_read": 1000, "runs_total": 1330}
+    ]  # fmt: skip
     assert window["complete"] is False and window["covered_days"] == 365
     assert window["long_window"] is True and window["runs_total"] == 1350
+    assert window["runs_read"] <= window["runs_total"]
     assert pipelines["status"] == "partial"
     assert pipelines["reason"] == (
-        "GitHub returns at most 1,000 workflow runs for one filtered query, and 1 day(s) had "
-        "more, so only the newest 1,000 of each were read: 2026-12-15 (1,000 of 1,330)."
+        "GitHub returns at most 1,000 workflow runs for one filtered query, and 1 minute(s) "
+        "still had more after busy days were split into hours and minutes, so only the newest "
+        "1,000 of each were read: 2026-12-15 11:59 UTC (1,000 of 1,330)."
     )
     assert fake.hits("&branch=main&created=")
     assert pipelines["default_branch"]["runs"] == 50  # the 30 hidden runs are counted
@@ -2635,3 +2647,276 @@ def test_cli_run_cap_and_time_budget_defaults_reach_the_collector(tmp_path, monk
         enrich.build_insights(tmp_path, {}, [], options)
     assert (seen["max_runs"], seen["max_seconds"]) == (800, 60)
     assert callable(seen["progress"])
+
+
+# --- window coverage (#105): an additive record next to GitHub's own window fields -----------
+
+
+def _run_record(report):
+    pipelines = report["github"]["repositories"][0]["groups"]["pipelines"]
+    (record,) = pipelines["coverage"]
+    assert record["noun"] == "workflow runs"
+    assert record["window"] == {"from": "2025-12-17", "to": "2026-12-17", "days": 365}
+    return pipelines, record
+
+
+def test_run_coverage_of_a_whole_window_is_complete(tmp_path):
+    report = _budgeted(tmp_path, BusyGitHub(quiet=0, runs=_spread(2500, 1, 10)),
+                       groups=("pipelines",))  # fmt: skip
+    pipelines, record = _run_record(report)
+    assert (record["state"], record["matched"], record["read"], record["stop"]) == (
+        "complete", 2500, 2500, None,
+    )  # fmt: skip
+    assert (record["covered_from"], record["covered_to"], record["covered_days"]) == (
+        "2025-12-17", "2026-12-17", 365,
+    )  # fmt: skip
+    assert pipelines["window"]["complete"] is True  # GitHub's own field agrees
+
+
+def test_run_coverage_of_a_budget_stop_names_the_span_and_the_budget(tmp_path):
+    fake = BusyGitHub(quiet=0, runs=_spread(2500, 1, 10))
+    pipelines, record = _run_record(
+        _budgeted(tmp_path, fake, groups=("pipelines",), max_requests=9)
+    )
+    assert (record["state"], record["stop"], record["limit"]) == ("partial", "budget", 9)
+    assert record["sentence"] == (
+        "Read 296 of 2,500 workflow runs over 31 of 365 days (2026-11-17 to 2026-12-17); "
+        "stopped by the request budget (9 requests, --hosted-max-requests)."
+    )
+    # GitHub's reason keeps its own wording.
+    assert pipelines["reason"].startswith("Workflow runs created from 2026-11-17 to 2026-12-17")
+
+
+def test_run_coverage_of_the_run_cap_and_of_a_truncated_day(tmp_path):
+    fake = BusyGitHub(quiet=0, runs=_spread(12000, 1, 40))
+    _, record = _run_record(_limited(tmp_path, fake, groups=("pipelines",), max_runs=500))
+    assert (record["state"], record["stop"], record["limit"], record["read"]) == (
+        "partial", "row_limit", 500, 461,
+    )  # fmt: skip
+    assert record["sentence"].endswith(
+        "over 13 of 365 days (2026-12-05 to 2026-12-17); stopped by the result cap of 500 "
+        "workflow runs."
+    )
+    report = _budgeted(tmp_path / "busy", BusyGitHub(quiet=0, runs=_busy_minute(1300)),
+                       groups=("pipelines",))  # fmt: skip
+    _, truncated = _run_record(report)
+    # A minute above GitHub's per-query limit (#35: a busy day is split into hours and
+    # minutes first): nothing stopped the read, but fewer were read.
+    assert (truncated["state"], truncated["stop"]) == ("partial", None)
+    assert truncated["read"] < truncated["matched"]
+    assert truncated["sentence"].endswith("; the provider returned fewer than it reported.")
+
+
+def test_run_coverage_of_a_time_stop(tmp_path):
+    report = _limited(tmp_path, BusyGitHub(quiet=0), groups=("branch-policies", "pipelines"),
+                      clock=_Clock(step=10.0), max_seconds=200)  # fmt: skip
+    _, record = _run_record(report)
+    assert (record["state"], record["stop"], record["limit"]) == ("partial", "time", 200)
+    assert record["sentence"].endswith(
+        "stopped by the time budget (200 seconds, --hosted-max-seconds)."
+    )
+
+
+# --- busy days split into hours and minutes; consistent window totals (#35) -----------------
+
+
+def _at(identifier, stamp):
+    """A push run on main created at the UTC time `stamp` (YYYY-MM-DDTHH:MM:SS)."""
+    run = _run(identifier, 1, "push", "main", "success", 1)
+    run["created_at"] = run["run_started_at"] = run["updated_at"] = stamp + "Z"
+    return run
+
+
+def _busy_day(count, first=20000):
+    """`count` runs spread over 2026-12-15 (UTC) on whole seconds, newest at 23:59:59."""
+    step = 85000 // count
+    return [_run(first + k, 1, "push", "main", "success", 1.5 + (1 + k * step) / 86400)
+            for k in range(count)]  # fmt: skip
+
+
+def _busy_hour(count=1500):
+    """`count` runs two seconds apart from 11:55 UTC on 2026-12-15 (1,350 of them from 12:00
+    to 12:44:58, more than GitHub returns for one query)."""
+    return [_run(30000 + k, 1, "push", "main", "success", 2 + (5 * 60 - 2 * k) / 86400)
+            for k in range(count)]  # fmt: skip
+
+
+def _read_window(fake, **limits):
+    from codespyglass.insights.github_signals import _read_runs, _Repository, _Session
+    from codespyglass.insights.thresholds import default_thresholds
+
+    session = _Session(TOKEN, fake, **limits)
+    state = _Repository(OWNER, NAME, "repository 1", session, NOW, default_thresholds())
+    return _read_runs(state, "", NOW.date() - timedelta(days=365), NOW.date())
+
+
+def _sub_day(fake):
+    return [part for part in dict.fromkeys(_created_ranges(fake)) if "T" in part]
+
+
+def _consistent(window):
+    """The window block agrees with itself (#35)."""
+    assert window["runs_total"] is None or window["runs_read"] <= window["runs_total"]
+    if window["covered_days"] < window["requested_days"] and window["from"] is not None:
+        start, end = (datetime.fromisoformat(window[key]) for key in ("from", "to"))
+        assert window["covered_days"] == (end - start).days + 1
+
+
+def test_a_busy_day_is_read_in_full_through_hourly_slices(tmp_path):
+    fake = BusyGitHub(quiet=0, runs=_busy_day(2500))
+    pipelines = _group(_budgeted(tmp_path, fake, groups=("pipelines",)), "pipelines")
+    assert pipelines["status"] == "completed" and pipelines["reason"] is None
+    assert pipelines["runs"] == sum(pipelines["events"].values()) == 2500
+    assert pipelines["window"] == {
+        "from": "2026-12-15", "to": "2026-12-17", "requested_days": 365, "covered_days": 365,
+        "long_window": True, "complete": True, "runs_total": 2500, "runs_read": 2500,
+        "truncated_days": [], "run_cap": 5000, "run_cap_reached": False,
+        "incomplete_reason": None,
+    }  # fmt: skip
+    _consistent(pipelines["window"])
+    # The day (2,500 runs) is halved by hours: 12-hour probes, then 6-hour slices of ~625.
+    assert _sub_day(fake) == [
+        "2026-12-15T12:00:00Z..2026-12-15T23:59:59Z", "2026-12-15T18:00:00Z..2026-12-15T23:59:59Z",
+        "2026-12-15T12:00:00Z..2026-12-15T17:59:59Z", "2026-12-15T00:00:00Z..2026-12-15T11:59:59Z",
+        "2026-12-15T06:00:00Z..2026-12-15T11:59:59Z", "2026-12-15T00:00:00Z..2026-12-15T05:59:59Z",
+    ]  # fmt: skip
+    # Seventeen whole-day requests (probes and quiet slices), two 12-hour probes, then the
+    # 27 pages of the four 6-hour slices (7 + 7 + 7 + 6).
+    assert len(fake.hits("/actions/runs?per_page")) == 17 + 2 + 27
+    assert pipelines["coverage"][0]["matched"] == 2500
+    assert pipelines["coverage"][0]["state"] == "complete"
+    assert not fake.hits("&branch=")
+
+
+def test_busy_day_requests_are_deterministic(tmp_path):
+    first = BusyGitHub(quiet=0, runs=_busy_day(2500))
+    second = BusyGitHub(quiet=0, runs=_busy_day(2500))
+    _budgeted(tmp_path / "a", first, groups=("pipelines",))
+    _budgeted(tmp_path / "b", second, groups=("pipelines",))
+    assert first.calls == second.calls
+
+
+def test_an_hour_over_the_result_limit_is_split_into_minutes(tmp_path):
+    fake = BusyGitHub(quiet=0, runs=_busy_hour())
+    pipelines = _group(_budgeted(tmp_path, fake, groups=("pipelines",)), "pipelines")
+    window = pipelines["window"]
+    assert pipelines["runs"] == window["runs_read"] == window["runs_total"] == 1500
+    assert window["complete"] is True and window["truncated_days"] == []
+    ranges = _sub_day(fake)
+    assert ranges[-4:] == [
+        "2026-12-15T12:00:00Z..2026-12-15T12:59:59Z",
+        "2026-12-15T12:30:00Z..2026-12-15T12:59:59Z",
+        "2026-12-15T12:00:00Z..2026-12-15T12:29:59Z",
+        "2026-12-15T00:00:00Z..2026-12-15T11:59:59Z",
+    ]
+    # Slices of an hour or more are whole hours; only the busy hour is cut into minutes.
+    for part in [*ranges[:-3], ranges[-1]]:
+        low, high = part.split("..")
+        assert low.endswith(":00:00Z") and high.endswith(":59:59Z")
+
+
+def test_a_minute_over_the_result_limit_stops_splitting_at_the_floor(tmp_path):
+    fake = BusyGitHub(quiet=0, runs=_busy_minute(1300))
+    pipelines = _group(_budgeted(tmp_path, fake, groups=("pipelines",)), "pipelines")
+    window = pipelines["window"]
+    assert window["truncated_days"] == [
+        {"day": "2026-12-15", "from": "2026-12-15T11:59:00Z", "to": "2026-12-15T11:59:59Z",
+         "runs_read": 1000, "runs_total": 1300}
+    ]  # fmt: skip
+    assert (window["runs_read"], window["runs_total"], window["complete"]) == (1000, 1300, False)
+    _consistent(window)
+    ranges = _sub_day(fake)
+    assert "2026-12-15T11:59:00Z..2026-12-15T11:59:59Z" in ranges
+    # Never below a minute: every range starts on a whole minute and ends on its last second.
+    assert all(low.endswith(":00Z") and high.endswith(":59Z")
+               for low, high in (part.split("..") for part in ranges))  # fmt: skip
+    assert pipelines["status"] == "partial"
+
+
+def test_runs_on_slice_boundaries_are_read_exactly_once(tmp_path):
+    from codespyglass.insights.github_signals import RESULT_CAP
+
+    edges = [_at(40000 + i, stamp) for i, stamp in enumerate((
+        "2026-12-14T23:59:59", "2026-12-15T00:00:00", "2026-12-15T05:59:59",
+        "2026-12-15T06:00:00", "2026-12-15T11:59:59", "2026-12-15T12:00:00",
+        "2026-12-15T17:59:59", "2026-12-15T18:00:00", "2026-12-15T23:59:59",
+        "2026-12-16T00:00:00",
+    ))]  # fmt: skip
+    fake = BusyGitHub(quiet=0, runs=[*_busy_day(2500), *edges])
+    pipelines = _group(_budgeted(tmp_path, fake, groups=("pipelines",)), "pipelines")
+    assert pipelines["runs"] == pipelines["window"]["runs_total"] == 2510
+    assert sum(pipelines["events"].values()) == 2510
+    leaves = [url for url in dict.fromkeys(fake.hits("/actions/runs?per_page"))
+              if "&page=" not in url
+              and _runs_page(url, fake.all_runs)["total_count"] <= RESULT_CAP]  # fmt: skip
+    for run in edges:  # each boundary second falls in exactly one slice read
+        assert sum(_runs_page(url, [run])["total_count"] for url in leaves) == 1
+    # The slices read cover every run once: no overlap and no gap.
+    assert sum(_runs_page(url, fake.all_runs)["total_count"] for url in leaves) == 2510
+
+
+def test_an_undercounted_total_is_not_trusted_and_never_below_the_runs_read(tmp_path):
+    # GitHub's total_count below the runs it returns (#35): the count is not trusted, a
+    # slice that returned 1,000 runs is split, and nothing is lost.
+    class Undercounting(BusyGitHub):
+        def __call__(self, method, url, body, token):
+            payload = super().__call__(method, url, body, token)
+            if "/actions/runs?per_page" in url:
+                payload["total_count"] = min(payload["total_count"], 900)
+            return payload
+
+    fake = Undercounting(quiet=0, runs=_spread(2500, 1, 10))
+    pipelines = _group(_budgeted(tmp_path, fake, groups=("pipelines",)), "pipelines")
+    window = pipelines["window"]
+    assert pipelines["runs"] == window["runs_read"] == 2500
+    assert window["runs_total"] is None
+    assert window["runs_total_reason"] == (
+        "GitHub's total_count for a slice was below the runs it returned, so the window's "
+        "total is not known."
+    )
+    assert pipelines["coverage"][0]["matched"] is None
+
+
+def test_a_budget_stop_mid_hour_keeps_rows_and_lists_the_unread_slices(tmp_path):
+    from codespyglass.insights.github_signals import RUN_SLICE_FLOOR
+
+    # Ten whole-day requests and nine sub-day probes reach the 12:30-12:59 slice; the budget
+    # stops it after its second page (200 runs).
+    read = _read_window(BusyGitHub(quiet=0, runs=_busy_hour()), max_requests=21)
+    assert read.cut == "the request budget (21 requests, --hosted-max-requests)"
+    assert len(read.seen) >= 200  # every run read is kept for last-run dates
+    first = read.unread[0]
+    assert first.start.isoformat() == "2026-12-15T12:30:00+00:00"
+    assert timedelta(0) < first.length < timedelta(minutes=30)
+    assert first.length % RUN_SLICE_FLOOR == timedelta(0)  # the minutes after it stay read
+    assert [part.start.isoformat() for part in read.unread[1:3]] == [
+        "2026-12-15T12:00:00+00:00", "2026-12-15T00:00:00+00:00",
+    ]  # fmt: skip
+    # Statistics use whole days only: 2026-12-15 was not read in full.
+    assert read.covered_from.isoformat() == "2026-12-16" and read.runs == []
+    assert read.total == 1500  # the hour's own count stands for its unread part
+    fake = BusyGitHub(quiet=0, runs=_busy_hour())
+    pipelines = _group(_budgeted(tmp_path, fake, groups=("pipelines",), max_requests=25),
+                       "pipelines")  # fmt: skip
+    window = pipelines["window"]
+    assert (window["from"], window["to"], window["covered_days"]) == (
+        "2026-12-16", "2026-12-17", 2,
+    )  # fmt: skip
+    assert (window["runs_read"], window["runs_total"], window["complete"]) == (0, 1500, False)
+    _consistent(window)
+    record = pipelines["coverage"][0]
+    assert (record["covered_from"], record["covered_days"], record["matched"]) == (
+        "2026-12-16", 2, 1500,
+    )  # fmt: skip
+
+
+def test_a_quiet_window_is_one_date_range_request_as_before(tmp_path):
+    fake = BusyGitHub(quiet=0, runs=_spread(300, 1, 10))
+    pipelines = _group(_budgeted(tmp_path, fake, groups=("pipelines",)), "pipelines")
+    assert _created_ranges(fake) == ["2025-12-17..2026-12-17"] * 3
+    assert pipelines["window"] == {
+        "from": "2026-11-16", "to": "2026-12-17", "requested_days": 365, "covered_days": 365,
+        "long_window": True, "complete": True, "runs_total": 300, "runs_read": 300,
+        "truncated_days": [], "run_cap": 5000, "run_cap_reached": False,
+        "incomplete_reason": None,
+    }  # fmt: skip

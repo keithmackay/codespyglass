@@ -9,18 +9,23 @@ import urllib.parse
 import urllib.request
 from datetime import UTC, datetime
 
+from codespyglass.hosted_budget import Budget
+from codespyglass.hosted_paging import StopReason
 from codespyglass.integrations.azure_token import azure_devops_token
 from codespyglass.integrations.base import (
     HostedEvidence,
     IntegrationCapabilities,
     IntegrationConfig,
     IntegrationResult,
+    error_stop,
+    finish,
 )
 from codespyglass.network_tls import tls_failure_message, urlopen_verified
 
 MAX_PAGES = 20
 PAGE_SIZE = 100
 TIMEOUT_SECONDS = 15
+RATE_LIMITED_MESSAGE = "Azure DevOps API rate limit was reached."
 MAX_RESPONSE_BYTES = 5 * 1024 * 1024
 API_VERSION = "7.1"
 
@@ -88,7 +93,17 @@ class AzureDevOpsGitAdapter:
         since = config.since.astimezone(UTC) if config.since else None
         until = config.until.astimezone(UTC) if config.until else None
         evidence: list[HostedEvidence] = []
-        partial = False
+
+        def done(
+            stop: str | None, message: str | None = None, *, ordered: bool = True
+        ) -> IntegrationResult:
+            # Azure DevOps lists pull requests newest first.
+            rows = sorted(evidence, key=lambda item: item.identifier) if ordered else evidence
+            return finish(
+                "azure_devops_git", target, self.capabilities, config, rows, stop,
+                message=message, limit=MAX_PAGES if stop == StopReason.PAGE_CAP else None,
+            )  # fmt: skip
+
         for page in range(MAX_PAGES):
             query = urllib.parse.urlencode(
                 {
@@ -98,25 +113,21 @@ class AzureDevOpsGitAdapter:
                     "api-version": API_VERSION,
                 }
             )
+            if config.budget is not None and (
+                refused := config.budget.take("Azure DevOps Git pull requests")
+            ):
+                return done(refused, ordered=False)
             payload, status, message = self._get_json(f"{base_url}?{query}", token)
             if status != "completed":
-                return IntegrationResult(
-                    "azure_devops_git",
-                    target,
-                    "partial",
-                    self.capabilities,
-                    evidence=evidence,
-                    message=message,
-                )
+                stop = error_stop(message, RATE_LIMITED_MESSAGE)
+                kept = None if stop == StopReason.RATE_LIMITED else message
+                return done(stop, kept, ordered=False)
             rows = payload.get("value")
             if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
-                return IntegrationResult(
-                    "azure_devops_git",
-                    target,
-                    "partial",
-                    self.capabilities,
-                    evidence=evidence,
-                    message="Azure DevOps returned an unexpected response shape.",
+                return done(
+                    StopReason.ERROR,
+                    "Azure DevOps returned an unexpected response shape.",
+                    ordered=False,
                 )
             for item in rows:
                 created = item.get("creationDate")
@@ -151,17 +162,8 @@ class AzureDevOpsGitAdapter:
                     )
                 )
             if len(rows) < PAGE_SIZE:
-                break
-        else:
-            partial = True
-        return IntegrationResult(
-            "azure_devops_git",
-            target,
-            "partial" if partial else "completed",
-            self.capabilities,
-            sorted(evidence, key=lambda item: item.identifier),
-            "Azure DevOps pagination reached the configured 20-page limit." if partial else None,
-        )
+                return done(None)
+        return done(StopReason.PAGE_CAP)
 
     @staticmethod
     def _in_window(created: str, since: datetime | None, until: datetime | None) -> bool:
@@ -214,7 +216,7 @@ class AzureDevOpsGitAdapter:
             return payload, "completed", None
         except urllib.error.HTTPError as exc:
             if exc.code == 429:
-                return {}, "partial", "Azure DevOps API rate limit was reached."
+                return {}, "partial", RATE_LIMITED_MESSAGE
             if exc.code in {401, 403}:
                 return {}, "partial", "Azure DevOps denied access; check Code (read) permission."
             if exc.code == 404:
@@ -244,12 +246,16 @@ def collect_azure_devops_git(
     since: datetime | None = None,
     until: datetime | None = None,
     token: str | None = None,
+    budget: Budget | None = None,
 ) -> IntegrationResult:
-    """Run explicit Azure DevOps Git collection using `ADO_TOKEN` by default."""
+    """Run explicit Azure DevOps Git collection using `ADO_TOKEN` by default.
+
+    `budget` (optional) bounds the requests and seconds; see IntegrationConfig.
+    """
     return AzureDevOpsGitAdapter().collect(
         organization,
         project,
         repository,
-        IntegrationConfig(target=repository, since=since, until=until),
+        IntegrationConfig(target=repository, since=since, until=until, budget=budget),
         token or azure_devops_token(),
     )

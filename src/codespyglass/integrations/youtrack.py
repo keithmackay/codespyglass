@@ -10,11 +10,15 @@ import urllib.parse
 import urllib.request
 from datetime import UTC, datetime
 
+from codespyglass.hosted_budget import Budget
+from codespyglass.hosted_paging import StopReason
 from codespyglass.integrations.base import (
     HostedEvidence,
     IntegrationCapabilities,
     IntegrationConfig,
     IntegrationResult,
+    error_stop,
+    finish,
 )
 from codespyglass.network_tls import tls_failure_message, urlopen_verified
 
@@ -22,6 +26,7 @@ MAX_PAGES = 20
 PAGE_SIZE = 100
 TIMEOUT_SECONDS = 15
 MAX_RESPONSE_BYTES = 5 * 1024 * 1024
+RATE_LIMITED_MESSAGE = "YouTrack API rate limit was reached."
 PROJECT_PATTERN = re.compile(r"^[A-Za-z0-9_-]+$")
 ISSUE_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]+-[0-9]+$")
 
@@ -90,27 +95,37 @@ class YouTrackAdapter:
             ("$top", str(PAGE_SIZE)),
         ]
         evidence: list[HostedEvidence] = []
+
+        def done(
+            stop: str | None, message: str | None = None, *, ordered: bool = True
+        ) -> IntegrationResult:
+            # YouTrack returns the project's issues in no documented order, so a stopped
+            # read covers no known span.
+            rows = (
+                sorted(evidence, key=lambda record: (record.created_at or "", record.identifier))
+                if ordered
+                else evidence
+            )
+            return finish(
+                "youtrack", project, self.capabilities, config, rows, stop, message=message,
+                newest_first=None, limit=MAX_PAGES if stop == StopReason.PAGE_CAP else None,
+            )  # fmt: skip
+
         for page in range(MAX_PAGES):
             page_params = [*params, ("$skip", str(page * PAGE_SIZE))]
             url = f"{self.base_url}/issues?{urllib.parse.urlencode(page_params)}"
+            if config.budget is not None and (refused := config.budget.take("YouTrack issues")):
+                return done(refused)
             rows, status, message = self._get_issues(url, token)
             if status != "completed":
-                return IntegrationResult(
-                    "youtrack",
-                    project,
-                    "partial",
-                    self.capabilities,
-                    evidence=evidence,
-                    message=message,
-                )
+                stop = error_stop(message, RATE_LIMITED_MESSAGE)
+                kept = None if stop == StopReason.RATE_LIMITED else message
+                return done(stop, kept, ordered=False)
             if any(not isinstance(row, dict) for row in rows):
-                return IntegrationResult(
-                    "youtrack",
-                    project,
-                    "partial",
-                    self.capabilities,
-                    evidence=evidence,
-                    message="YouTrack returned an unexpected issue response shape.",
+                return done(
+                    StopReason.ERROR,
+                    "YouTrack returned an unexpected issue response shape.",
+                    ordered=False,
                 )
             for item in rows:
                 identifier = item.get("idReadable")
@@ -143,23 +158,8 @@ class YouTrackAdapter:
                     )
                 )
             if len(rows) < PAGE_SIZE:
-                return IntegrationResult(
-                    "youtrack",
-                    project,
-                    "completed",
-                    self.capabilities,
-                    sorted(
-                        evidence, key=lambda record: (record.created_at or "", record.identifier)
-                    ),
-                )
-        return IntegrationResult(
-            "youtrack",
-            project,
-            "partial",
-            self.capabilities,
-            sorted(evidence, key=lambda record: (record.created_at or "", record.identifier)),
-            "YouTrack pagination reached the configured 20-page limit.",
-        )
+                return done(None)
+        return done(StopReason.PAGE_CAP)
 
     @staticmethod
     def _timestamp(milliseconds: int) -> str:
@@ -206,7 +206,7 @@ class YouTrackAdapter:
             return payload, "completed", None
         except urllib.error.HTTPError as exc:
             if exc.code == 429:
-                return [], "partial", "YouTrack API rate limit was reached."
+                return [], "partial", RATE_LIMITED_MESSAGE
             if exc.code in {401, 403}:
                 return (
                     [],
@@ -235,8 +235,12 @@ def collect_youtrack(
     since: datetime | None = None,
     until: datetime | None = None,
     token: str | None = None,
+    budget: Budget | None = None,
 ) -> IntegrationResult:
-    """Collect explicitly scoped YouTrack issues using a permanent token by default."""
+    """Collect explicitly scoped YouTrack issues using a permanent token by default.
+
+    `budget` (optional) bounds the requests and seconds; see IntegrationConfig.
+    """
     try:
         adapter = YouTrackAdapter(host)
     except ValueError as exc:
@@ -246,5 +250,5 @@ def collect_youtrack(
     return adapter.collect(
         project,
         token or os.environ.get("YOUTRACK_TOKEN"),
-        IntegrationConfig(target=project, since=since, until=until),
+        IntegrationConfig(target=project, since=since, until=until, budget=budget),
     )

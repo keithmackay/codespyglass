@@ -9,12 +9,16 @@ import urllib.parse
 import urllib.request
 from datetime import UTC, datetime
 
+from codespyglass.hosted_budget import Budget
+from codespyglass.hosted_paging import StopReason
 from codespyglass.integrations.azure_token import azure_devops_token
 from codespyglass.integrations.base import (
     HostedEvidence,
     IntegrationCapabilities,
     IntegrationConfig,
     IntegrationResult,
+    error_stop,
+    finish,
 )
 from codespyglass.network_tls import tls_failure_message, urlopen_verified
 
@@ -23,6 +27,7 @@ PAGE_SIZE = 100
 TIMEOUT_SECONDS = 15
 MAX_RESPONSE_BYTES = 5 * 1024 * 1024
 API_VERSION = "7.1"
+RATE_LIMITED_MESSAGE = "Azure DevOps API rate limit was reached."
 
 
 class AzureDevOpsTfvcAdapter:
@@ -84,6 +89,21 @@ class AzureDevOpsTfvcAdapter:
         since = config.since.astimezone(UTC) if config.since else None
         until = config.until.astimezone(UTC) if config.until else None
         evidence: list[HostedEvidence] = []
+
+        def done(
+            stop: str | None, message: str | None = None, *, ordered: bool = True
+        ) -> IntegrationResult:
+            # Changesets are listed newest first.
+            rows = (
+                sorted(evidence, key=lambda item: (item.created_at or "", item.identifier))
+                if ordered
+                else evidence
+            )
+            return finish(
+                "azure_devops_tfvc", target, self.capabilities, config, rows, stop,
+                message=message, limit=MAX_PAGES if stop == StopReason.PAGE_CAP else None,
+            )  # fmt: skip
+
         for page in range(MAX_PAGES):
             params: dict[str, str | int] = {
                 "$top": PAGE_SIZE,
@@ -95,25 +115,19 @@ class AzureDevOpsTfvcAdapter:
             if until:
                 params["searchCriteria.toDate"] = until.isoformat().replace("+00:00", "Z")
             query = urllib.parse.urlencode(params)
+            if config.budget is not None and (refused := config.budget.take("TFVC changesets")):
+                return done(refused, ordered=False)
             payload, status, message = self._get_json(f"{endpoint}?{query}", token)
             if status != "completed":
-                return IntegrationResult(
-                    "azure_devops_tfvc",
-                    target,
-                    "partial",
-                    self.capabilities,
-                    evidence=evidence,
-                    message=message,
-                )
+                stop = error_stop(message, RATE_LIMITED_MESSAGE)
+                kept = None if stop == StopReason.RATE_LIMITED else message
+                return done(stop, kept, ordered=False)
             rows = payload.get("value")
             if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
-                return IntegrationResult(
-                    "azure_devops_tfvc",
-                    target,
-                    "partial",
-                    self.capabilities,
-                    evidence=evidence,
-                    message="Azure DevOps returned an unexpected TFVC response shape.",
+                return done(
+                    StopReason.ERROR,
+                    "Azure DevOps returned an unexpected TFVC response shape.",
+                    ordered=False,
                 )
             for item in rows:
                 identifier = item.get("changesetId")
@@ -127,21 +141,8 @@ class AzureDevOpsTfvcAdapter:
                         )
                     )
             if len(rows) < PAGE_SIZE:
-                return IntegrationResult(
-                    "azure_devops_tfvc",
-                    target,
-                    "completed",
-                    self.capabilities,
-                    sorted(evidence, key=lambda item: (item.created_at or "", item.identifier)),
-                )
-        return IntegrationResult(
-            "azure_devops_tfvc",
-            target,
-            "partial",
-            self.capabilities,
-            sorted(evidence, key=lambda item: (item.created_at or "", item.identifier)),
-            "TFVC pagination reached the configured 20-page limit.",
-        )
+                return done(None)
+        return done(StopReason.PAGE_CAP)
 
     @staticmethod
     def _base_url(organization: str, host: str | None) -> str:
@@ -192,7 +193,7 @@ class AzureDevOpsTfvcAdapter:
             return payload, "completed", None
         except urllib.error.HTTPError as exc:
             if exc.code == 429:
-                return {}, "partial", "Azure DevOps API rate limit was reached."
+                return {}, "partial", RATE_LIMITED_MESSAGE
             if exc.code in {401, 403}:
                 return {}, "partial", "Azure DevOps denied access; check Code (read) permission."
             if exc.code == 404:
@@ -222,12 +223,18 @@ def collect_azure_devops_tfvc(
     until: datetime | None = None,
     token: str | None = None,
     host: str | None = None,
+    budget: Budget | None = None,
 ) -> IntegrationResult:
-    """Collect TFVC changeset metadata for one explicitly selected project."""
+    """Collect TFVC changeset metadata for one explicitly selected project.
+
+    `budget` (optional) bounds the requests and seconds; see IntegrationConfig.
+    """
     return AzureDevOpsTfvcAdapter().collect(
         organization,
         project,
-        IntegrationConfig(target=f"{organization}/{project}", since=since, until=until),
+        IntegrationConfig(
+            target=f"{organization}/{project}", since=since, until=until, budget=budget
+        ),
         token or azure_devops_token(),
         host,
     )

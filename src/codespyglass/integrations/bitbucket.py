@@ -10,11 +10,15 @@ import urllib.parse
 import urllib.request
 from datetime import UTC, datetime
 
+from codespyglass.hosted_budget import Budget
+from codespyglass.hosted_paging import StopReason
 from codespyglass.integrations.base import (
     HostedEvidence,
     IntegrationCapabilities,
     IntegrationConfig,
     IntegrationResult,
+    error_stop,
+    finish,
 )
 from codespyglass.network_tls import tls_failure_message, urlopen_verified
 
@@ -22,6 +26,7 @@ MAX_PAGES = 20
 PAGE_SIZE = 100
 TIMEOUT_SECONDS = 15
 MAX_RESPONSE_BYTES = 5 * 1024 * 1024
+RATE_LIMITED_MESSAGE = "Bitbucket API rate limit was reached."
 SLUG_PATTERN = re.compile(r"^[A-Za-z0-9_.-]+$")
 API_ORIGIN = "https://api.bitbucket.org"
 
@@ -88,37 +93,43 @@ class BitbucketCloudAdapter:
         )
         next_url: str | None = f"{base_url}?{params}"
         evidence: list[HostedEvidence] = []
+
+        def done(
+            stop: str | None, message: str | None = None, *, ordered: bool = True
+        ) -> IntegrationResult:
+            # The pull-request list has no requested order, so a stopped read covers no
+            # known span.
+            rows = sorted(evidence, key=lambda record: record.identifier) if ordered else evidence
+            return finish(
+                "bitbucket_cloud", target, self.capabilities, config, rows, stop,
+                message=message, newest_first=None,
+                limit=MAX_PAGES if stop == StopReason.PAGE_CAP else None,
+            )  # fmt: skip
+
         for _page in range(MAX_PAGES):
             if next_url is None:
                 break
             if not self._is_api_url(next_url):
-                return IntegrationResult(
-                    "bitbucket_cloud",
-                    target,
-                    "partial",
-                    self.capabilities,
-                    evidence=evidence,
-                    message="Bitbucket pagination returned an unexpected host.",
+                return done(
+                    StopReason.ERROR,
+                    "Bitbucket pagination returned an unexpected host.",
+                    ordered=False,
                 )
+            if config.budget is not None and (
+                refused := config.budget.take("Bitbucket pull requests")
+            ):
+                return done(refused)
             payload, status, message = self._get_json(next_url, token)
             if status != "completed":
-                return IntegrationResult(
-                    "bitbucket_cloud",
-                    target,
-                    "partial",
-                    self.capabilities,
-                    evidence=evidence,
-                    message=message,
-                )
+                stop = error_stop(message, RATE_LIMITED_MESSAGE)
+                kept = None if stop == StopReason.RATE_LIMITED else message
+                return done(stop, kept, ordered=False)
             values = payload.get("values")
             if not isinstance(values, list) or any(not isinstance(value, dict) for value in values):
-                return IntegrationResult(
-                    "bitbucket_cloud",
-                    target,
-                    "partial",
-                    self.capabilities,
-                    evidence=evidence,
-                    message="Bitbucket returned an unexpected response shape.",
+                return done(
+                    StopReason.ERROR,
+                    "Bitbucket returned an unexpected response shape.",
+                    ordered=False,
                 )
             for item in values:
                 identifier = item.get("id")
@@ -164,21 +175,8 @@ class BitbucketCloudAdapter:
             next_value = payload.get("next")
             next_url = next_value if isinstance(next_value, str) and next_value else None
         else:
-            return IntegrationResult(
-                "bitbucket_cloud",
-                target,
-                "partial",
-                self.capabilities,
-                evidence=sorted(evidence, key=lambda record: record.identifier),
-                message="Bitbucket pagination reached the configured 20-page limit.",
-            )
-        return IntegrationResult(
-            "bitbucket_cloud",
-            target,
-            "completed",
-            self.capabilities,
-            sorted(evidence, key=lambda record: record.identifier),
-        )
+            return done(StopReason.PAGE_CAP)
+        return done(None)
 
     @staticmethod
     def _is_api_url(url: str) -> bool:
@@ -220,7 +218,7 @@ class BitbucketCloudAdapter:
             return payload, "completed", None
         except urllib.error.HTTPError as exc:
             if exc.code == 429:
-                return {}, "partial", "Bitbucket API rate limit was reached."
+                return {}, "partial", RATE_LIMITED_MESSAGE
             if exc.code in {401, 403}:
                 return {}, "partial", "Bitbucket denied access; check read pull request permission."
             if exc.code == 404:
@@ -249,11 +247,17 @@ def collect_bitbucket_cloud(
     since: datetime | None = None,
     until: datetime | None = None,
     token: str | None = None,
+    budget: Budget | None = None,
 ) -> IntegrationResult:
-    """Collect Bitbucket Cloud PR evidence using `BITBUCKET_TOKEN` by default."""
+    """Collect Bitbucket Cloud PR evidence using `BITBUCKET_TOKEN` by default.
+
+    `budget` (optional) bounds the requests and seconds; see IntegrationConfig.
+    """
     return BitbucketCloudAdapter().collect(
         workspace,
         repository,
-        IntegrationConfig(target=f"{workspace}/{repository}", since=since, until=until),
+        IntegrationConfig(
+            target=f"{workspace}/{repository}", since=since, until=until, budget=budget
+        ),
         token or os.environ.get("BITBUCKET_TOKEN"),
     )

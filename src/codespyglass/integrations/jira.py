@@ -11,11 +11,15 @@ import urllib.parse
 import urllib.request
 from datetime import UTC, datetime
 
+from codespyglass.hosted_budget import Budget
+from codespyglass.hosted_paging import StopReason
 from codespyglass.integrations.base import (
     HostedEvidence,
     IntegrationCapabilities,
     IntegrationConfig,
     IntegrationResult,
+    error_stop,
+    finish,
 )
 from codespyglass.network_tls import tls_failure_message, urlopen_verified
 
@@ -23,6 +27,7 @@ MAX_PAGES = 20
 PAGE_SIZE = 100
 TIMEOUT_SECONDS = 15
 MAX_RESPONSE_BYTES = 5 * 1024 * 1024
+RATE_LIMITED_MESSAGE = "Jira API rate limit was reached."
 PROJECT_PATTERN = re.compile(r"^[A-Za-z][A-Za-z0-9_]*$")
 ISSUE_KEY_PATTERN = re.compile(r"^[A-Za-z][A-Za-z0-9_]*-[0-9]+$")
 JIRA_CAPABILITIES = IntegrationCapabilities(
@@ -97,6 +102,20 @@ class JiraCloudAdapter:
         jql = " AND ".join(jql_parts) + " ORDER BY created DESC"
         next_page_token: str | None = None
         evidence: list[HostedEvidence] = []
+
+        def done(
+            stop: str | None, message: str | None = None, *, ordered: bool = True
+        ) -> IntegrationResult:
+            rows = (
+                sorted(evidence, key=lambda record: (record.created_at or "", record.identifier))
+                if ordered
+                else evidence
+            )
+            return finish(
+                "jira_cloud", project, self.capabilities, config, rows, stop,
+                message=message, limit=MAX_PAGES if stop == StopReason.PAGE_CAP else None,
+            )  # fmt: skip
+
         for _page in range(MAX_PAGES):
             params: dict[str, str | int] = {
                 "jql": jql,
@@ -106,25 +125,19 @@ class JiraCloudAdapter:
             if next_page_token:
                 params["nextPageToken"] = next_page_token
             url = f"{self.origin}/rest/api/3/search/jql?{urllib.parse.urlencode(params)}"
+            if config.budget is not None and (refused := config.budget.take("Jira issues")):
+                return done(refused)
             payload, status, message = self._get_json(url, email, api_token)
             if status != "completed":
-                return IntegrationResult(
-                    "jira_cloud",
-                    project,
-                    "partial",
-                    self.capabilities,
-                    evidence=evidence,
-                    message=message,
-                )
+                stop = error_stop(message, RATE_LIMITED_MESSAGE)
+                kept = None if stop == StopReason.RATE_LIMITED else message
+                return done(stop, kept, ordered=False)
             rows = payload.get("issues")
             if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
-                return IntegrationResult(
-                    "jira_cloud",
-                    project,
-                    "partial",
-                    self.capabilities,
-                    evidence=evidence,
-                    message="Jira returned an unexpected issue search response shape.",
+                return done(
+                    StopReason.ERROR,
+                    "Jira returned an unexpected issue search response shape.",
+                    ordered=False,
                 )
             for item in rows:
                 key = item.get("key")
@@ -158,24 +171,9 @@ class JiraCloudAdapter:
                 )
             candidate = payload.get("nextPageToken")
             if not isinstance(candidate, str) or not candidate:
-                return IntegrationResult(
-                    "jira_cloud",
-                    project,
-                    "completed",
-                    self.capabilities,
-                    sorted(
-                        evidence, key=lambda record: (record.created_at or "", record.identifier)
-                    ),
-                )
+                return done(None)
             next_page_token = candidate
-        return IntegrationResult(
-            "jira_cloud",
-            project,
-            "partial",
-            self.capabilities,
-            sorted(evidence, key=lambda record: (record.created_at or "", record.identifier)),
-            "Jira pagination reached the configured 20-page limit.",
-        )
+        return done(StopReason.PAGE_CAP)
 
     def _get_json(
         self, url: str, email: str, api_token: str
@@ -200,7 +198,7 @@ class JiraCloudAdapter:
             return payload, "completed", None
         except urllib.error.HTTPError as exc:
             if exc.code == 429:
-                return {}, "partial", "Jira API rate limit was reached."
+                return {}, "partial", RATE_LIMITED_MESSAGE
             if exc.code in {401, 403}:
                 return (
                     {},
@@ -237,8 +235,12 @@ def collect_jira_cloud(
     until: datetime | None = None,
     email: str | None = None,
     api_token: str | None = None,
+    budget: Budget | None = None,
 ) -> IntegrationResult:
-    """Collect explicitly scoped Jira Cloud issues using environment credentials by default."""
+    """Collect explicitly scoped Jira Cloud issues using environment credentials by default.
+
+    `budget` (optional) bounds the requests and seconds; see IntegrationConfig.
+    """
     try:
         adapter = JiraCloudAdapter(site)
     except ValueError as exc:
@@ -253,5 +255,5 @@ def collect_jira_cloud(
         project,
         email or os.environ.get("JIRA_EMAIL"),
         api_token or os.environ.get("JIRA_API_TOKEN"),
-        IntegrationConfig(target=project, since=since, until=until),
+        IntegrationConfig(target=project, since=since, until=until, budget=budget),
     )

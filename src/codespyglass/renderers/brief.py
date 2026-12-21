@@ -9,6 +9,9 @@ from collections.abc import Mapping, Sequence
 from html import escape
 from typing import Any
 
+from codespyglass.hosted_coverage import INCOMPLETE_STATES, STATE_LABELS
+from codespyglass.hosted_coverage import records as coverage_records
+from codespyglass.hosted_coverage import sentence_of as coverage_sentence
 from codespyglass.insights.brief import GRADE_ORDER, GRADE_SCALE_NOTE, canonical_grade
 from codespyglass.renderers.work_estimate import (
     ESTIMATE_SCRIPT,
@@ -247,6 +250,43 @@ def action_labels(action: Mapping[str, Any]) -> tuple[str, str, str]:
     )
 
 
+_HOSTED_NAMES = {"github": "GitHub", "azure-devops": "Azure DevOps"}
+_COVERAGE_SCOPES = (
+    ("azure-devops", "azure_devops", "projects"),
+    ("github", "github", "repositories"),
+)
+
+
+def hosted_coverage_notes(hosted: Mapping[str, Any]) -> list[str]:
+    """One line per hosted list that was not read in full: what it is, where, its state and
+    its coverage sentence (plain text). Results written before `coverage` give none."""
+    notes: dict[str, None] = {}
+
+    def add(entries: object, provider: object, where: object) -> None:
+        for entry in coverage_records(entries):
+            state = entry.get("state")
+            sentence = coverage_sentence(entry)
+            if state not in INCOMPLETE_STATES or sentence is None:
+                continue
+            noun = str(entry.get("noun") or "records")
+            name = _HOSTED_NAMES.get(str(provider), str(provider))
+            label = f"{noun[:1].upper()}{noun[1:]} ({name}, {where})"
+            notes[f"{label} {STATE_LABELS[str(state)]}: {sentence}"] = None
+
+    for row in hosted.get("repositories") or []:
+        if isinstance(row, Mapping):
+            add(row.get("coverage"), row.get("provider"), row.get("path"))
+    for provider, key, rows in _COVERAGE_SCOPES:
+        section = hosted.get(key)
+        scopes = section.get(rows) if isinstance(section, Mapping) else None
+        for scope in scopes if isinstance(scopes, list) else []:
+            groups = scope.get("groups") if isinstance(scope, Mapping) else None
+            for result in (groups or {}).values() if isinstance(groups, Mapping) else []:
+                if isinstance(result, Mapping):
+                    add(result.get("coverage"), provider, scope.get("label"))
+    return list(notes)
+
+
 def brief_limitations(insights: Mapping[str, Any]) -> list[str]:
     """Hosted and AI evidence the brief could not use, with reasons (plain text)."""
     model: Mapping[str, Any] = insights.get("llm") or {}
@@ -272,6 +312,7 @@ def brief_limitations(insights: Mapping[str, Any]) -> list[str]:
             if metric in metric_names:
                 gaps[f"{metric_names[metric]} ({row.get('provider')}): {reason}"] = None
     notes.extend(gaps)
+    notes.extend(hosted_coverage_notes(hosted))
     if hosted.get("status") == "not_requested":
         notes.append(
             "Pull requests and issues were not requested "
