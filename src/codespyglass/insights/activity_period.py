@@ -36,58 +36,55 @@ def _day(stamp: int) -> str:
 
 
 def measure_period(
-    spans: Sequence[HistorySpan], days: int, *, since: int | None = None, shared_end: bool = True
+    spans: Sequence[HistorySpan], days: int, *, since: int | None = None
 ) -> dict[str, Any] | None:
-    """Dates covered by a period of `days` ending at the latest commit.
+    """Dates covered by a period of `days` ending at the latest commit of all repositories.
 
-    With `shared_end` every repository is counted back from the latest commit of all of them;
-    otherwise each one from its own. `since` is the requested start of the history read.
+    `since` is the requested start of the history read.
     """
     read = [(s.first, s.last, s.cut) for s in spans if s.first is not None and s.last is not None]
     if not read:
         return None
     end = max(last for _, last, _ in read)
-    starts, covered = [], []
-    unread = sum(span.cut for span in spans if span.first is None)
-    late = 0
-    for first, last, cut in read:
-        start = (end if shared_end else last) - days * DAY
-        starts.append(start)
-        covered.append(max(first, start))
-        if first > start and (cut or (since is not None and since > start)):
-            unread += 1
-        elif first - start >= DAY:
-            late += 1
-    # With one shared period, a newer repository beside one that spans it hides nothing.
-    begins_late = min(covered) - min(starts) >= DAY if shared_end else late > 0
-    reason = "not_read" if unread else "history_starts" if begins_late else None
+    start = end - days * DAY
+    covered = max(min(first for first, _, _ in read), start)
+    missing = sum(span.cut for span in spans if span.first is None)
+    unread = missing + sum(
+        first > start and (cut or (since is not None and since > start)) for first, _, cut in read
+    )
+    # A newer repository beside one that spans the period leaves nothing out.
+    reason = "not_read" if unread else "history_starts" if covered - start >= DAY else None
     return {
         "stated_days": days,
-        "from": _day(min(covered)),
+        "from": _day(covered),
         "to": _day(end),
         "status": "partial" if reason else "completed",
         "reason": reason,
-        "repositories": len(read) + sum(span.cut for span in spans if span.first is None),
-        "repositories_short": unread or (late if reason else 0),
+        "repositories": len(read) + missing,
+        "repositories_unread": unread,
     }
 
 
 def activity_periods(
     spans: Sequence[HistorySpan], thresholds: Thresholds, since: int | None = None
 ) -> dict[str, Any]:
-    """Dates behind the contributor and change-frequency figures of all repositories."""
-    recent_days = thresholds.integer("history.recent_days")
+    """Dates behind the contributor figures of all repositories together.
+
+    Change counts look back from each repository's own latest commit, so their dates are
+    kept per file and module instead.
+    """
     firsts = [span.first for span in spans if span.first is not None]
     lasts = [span.last for span in spans if span.last is not None]
     return {
-        "contributors": measure_period(spans, recent_days, since=since),
+        "contributors": measure_period(
+            spans, thresholds.integer("history.recent_days"), since=since
+        ),
         "active_accounts": measure_period(
             spans, thresholds.integer("team.active_days"), since=since
         ),
         "inactive_accounts": measure_period(
             spans, thresholds.integer("team.inactive_days"), since=since
         ),
-        "change_frequency": measure_period(spans, recent_days, since=since, shared_end=False),
         "history": {"from": _day(min(firsts)), "to": _day(max(lasts))}
         if firsts and lasts
         else None,
@@ -101,12 +98,12 @@ def period_dates(period: object) -> str:
     dates = f"{period['from']} to {period['to']}"
     if period.get("status") != "partial":
         return dates
-    total, short = period.get("repositories") or 1, period.get("repositories_short") or 0
-    scope = f" in {short} of {total} repositories" if total > 1 else ""
+    total, unread = period.get("repositories") or 1, period.get("repositories_unread") or 0
+    scope = f" in {unread} of {total} repositories" if total > 1 else ""
     why = (
         f"older history was not read{scope}"
         if period.get("reason") == "not_read"
-        else f"the history starts later than the period{scope}"
+        else "the history starts later than the period"
     )
     return f"partial: {dates}; {why}"
 

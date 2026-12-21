@@ -742,9 +742,12 @@ status outcomes, past approval waits, flaky tests and coverage values are not co
 read, not from today, so the report gives the dates next to each period, for example "in the last year
 (2025-12-21 to 2026-12-21)". When the history is shorter than the period, the dates are marked
 **partial** with the reason: older history was not read (commit limit, stopped read, shallow clone or
-`--since`), or the history starts later. With several repositories, change counts look back from each
-repository's own latest commit, and hotspots list the dates per file when they differ. `results.json`
-holds the dates in `insights.delivery.activity_periods` and in each hotspot's `period`.
+`--since`), or the history starts at least a day later. With several repositories, contributor figures
+look back from the latest commit of all of them, and a newer repository beside one that spans the period
+is not partial. Change counts look back from each repository's own latest commit: the module map gives
+each module's dates, and hotspots list the dates per file when they differ. `results.json` holds the
+dates in `insights.delivery.activity_periods`, each hotspot's `period` and each module's
+`change_periods`.
 
 With `--hosted github`: pull-request cycle time, time to first review, share with an independent
 review, share self-merged without review, size, linked issues, open age; issue resolution time,

@@ -368,7 +368,14 @@ def _collect_repo(root: Path, path: str, since: str | None, until: str | None, n
     if stop and not commits:
         if outcome.timed_out:
             return _Repo(path, "unavailable", stop, history_cut=True)
-        return _Repo(path, "unavailable", outcome.reason or unreadable_reason(outcome.category))
+        # HEAD names a commit unless the repository is empty, so its history went unread.
+        has_commits = run("rev-parse", "--verify", "--quiet", "HEAD").returncode == 0
+        return _Repo(
+            path,
+            "unavailable",
+            outcome.reason or unreadable_reason(outcome.category),
+            history_cut=has_commits,
+        )
     repo = _Repo(path, "completed", commits=commits)
     reasons = [stop] if stop else []
     if partial_clone:

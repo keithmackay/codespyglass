@@ -208,10 +208,9 @@ def test_activity_figures_record_the_dates_they_cover(tmp_path, monkeypatch):
         "contributors",
         "active_accounts",
         "inactive_accounts",
-        "change_frequency",
         "history",
     }
-    assert full["contributors"]["status"] == full["change_frequency"]["status"] == "completed"
+    assert full["contributors"]["status"] == "completed"
     assert (full["contributors"]["from"], full["contributors"]["to"]) == (
         "2025-05-20",
         "2026-05-20",
@@ -244,3 +243,23 @@ def test_work_mix_window_says_when_the_history_starts_inside_it(tmp_path):
 
     assert _window(tmp_path, "young")["history_starts_in_window"] is True
     assert _window(tmp_path, "old")["history_starts_in_window"] is False
+
+
+def test_unreadable_repository_marks_the_period_partial_but_an_empty_one_does_not(tmp_path):
+    dates = ["2024-01-01T10:00:00+00:00"]
+    dates += [f"2026-05-{day:02d}T10:00:00+00:00" for day in range(1, 21)]
+    _history(tmp_path, "good", dates)
+    _history(tmp_path, "empty", [])
+    broken = _history(tmp_path, "broken", dates)
+    head = subprocess.run(
+        ["git", "-C", str(broken), "rev-parse", "HEAD"], check=True, capture_output=True, text=True
+    ).stdout.strip()
+    (broken / ".git/objects" / head[:2] / head[2:]).unlink()
+
+    def result(*paths):
+        collection = collect_delivery_insights(tmp_path, list(paths), now=NOW)
+        period = collection.report["activity_periods"]["contributors"]
+        return period["status"], collection.subject_window["history_covers_window"]
+
+    assert result("good", "empty") == ("completed", True)
+    assert result("good", "broken") == ("partial", False)

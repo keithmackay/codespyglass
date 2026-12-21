@@ -189,7 +189,7 @@ BRIEF_SCRIPT = (
     var dl=el('dl');
     [['Size',m.files+' files · '+m.loc.toLocaleString()+' lines'],['Languages',m.languages.join(', ')],
      ['Used by',m.fan_in+' module(s)'],['Depends on',m.fan_out+' module(s)'],
-     [data.changes_label||'Changes',m.recent_commits===null?'not collected':String(m.recent_commits)],
+     [data.changes_label||'Changes',m.recent_commits===null?'not collected':String(m.recent_commits)+(m.changes_dates?' ('+m.changes_dates+')':'')],
      ['Top author share',m.top_author_share===null?'not collected':Math.round(m.top_author_share*100)+'%'],
      ['Worst decision score',m.max_decision_score===null?'not measured':String(m.max_decision_score)]
     ].forEach(function(row){dl.appendChild(el('dt',row[0])); dl.appendChild(el('dd',row[1]));});
@@ -693,6 +693,9 @@ def _module_map(graph: Mapping[str, Any], changes: str = "last year") -> str:
                     )
                 },
                 "in_cycle": module["id"] in cyclic,
+                "changes_dates": " and ".join(
+                    period_dates(period) for period in module.get("change_periods") or []
+                ),
                 "purpose": (module.get("model_summary") or {}).get("purpose"),
             }
             for module in shown
@@ -752,12 +755,10 @@ def _module_map(graph: Mapping[str, Any], changes: str = "last year") -> str:
 
 
 def _change_window(insights: Mapping[str, Any]) -> str:
-    """The period change counts cover, with its dates: ``last year (2025-… to 2026-…)``."""
-    period = ((insights.get("delivery") or {}).get("activity_periods") or {}).get(
-        "change_frequency"
-    ) or {}
-    days = period.get("stated_days") or 365
-    return ("last year" if days == 365 else f"last {days:,} days") + bracketed(period)
+    """The period change counts look back over: ``last year`` or ``last 180 days``."""
+    periods = (insights.get("delivery") or {}).get("activity_periods") or {}
+    days = (periods.get("contributors") or {}).get("stated_days") or 365
+    return "last year" if days == 365 else f"last {days:,} days"
 
 
 def _hotspots(insights: Mapping[str, Any]) -> str:
@@ -780,7 +781,8 @@ def _hotspots(insights: Mapping[str, Any]) -> str:
         out.append(
             f"<details class=brief-more open><summary>Change hotspots ({len(hotspots)})</summary>"
             '<p class="brief-note">Files that are both complex and frequently changed in the '
-            f"{_e(_change_window(insights))} — the most likely place for the next "
+            f"{_e(_change_window(insights))}"
+            f"{'' if own_dates else _e(bracketed(hotspots[0].get('period')))} — the most likely place for the next "
             "defect.</p><table><thead><tr><th>File</th><th class=num>Changes</th>"
             + ("<th>Dates covered</th>" if own_dates else "")
             + "<th class=num>Worst decision score</th><th class=num>Authors</th></tr></thead>"

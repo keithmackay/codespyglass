@@ -51,15 +51,6 @@ def test_repositories_with_a_shared_end():
         assert period_dates(period).endswith("older history was not read in 1 of 2 repositories")
 
 
-def test_repositories_with_their_own_end():
-    old = _span(1000, 500)
-    period = measure_period([old, _span(400)], 365, shared_end=False)
-    assert period["status"] == "completed" and period["to"] == "2026-06-01"
-    period = measure_period([old, _span(30)], 365, shared_end=False)
-    assert period["status"] == "partial"
-    assert "starts later than the period in 1 of 2 repositories" in period_dates(period)
-
-
 def test_nothing_read_or_recorded_gives_no_dates():
     assert measure_period([HistorySpan(None, None, False)], 90) is None
     assert period_dates(None) == "" and bracketed({}) == "" and period_dates("x") == ""
@@ -79,7 +70,6 @@ def _delivery():
             "contributors": period,
             "active_accounts": active,
             "inactive_accounts": active,
-            "change_frequency": period,
             "history": {"from": "2026-05-02", "to": "2026-06-01"},
         },
     }
@@ -115,7 +105,7 @@ def test_change_frequency_states_its_dates_and_per_file_dates_when_they_differ()
         "recent_commits": 9,
         "max_decision_score": 30,
         "author_accounts": 1,
-        "period": delivery["activity_periods"]["change_frequency"],
+        "period": delivery["activity_periods"]["contributors"],
     }
     signal = brief_module.structure_signals(None, [row], None, [], default_thresholds())[0]
     assert f"a.py changed 9 times in the last year {SHORT} with" in signal.detail
@@ -126,3 +116,18 @@ def test_change_frequency_states_its_dates_and_per_file_dates_when_they_differ()
     other = {**row, "path": "b.py", "period": measure_period([_span(400)], 365)}
     html = brief_renderer._hotspots({"delivery": delivery, "hotspots": [row, other]})
     assert "Dates covered" in html and "<td>2025-06-01 to 2026-06-01</td>" in html
+    assert f"last year {SHORT}" not in html and "in the last year — the most" in html
+
+
+def test_module_map_gives_each_module_its_own_dates():
+    modules = [
+        {"id": name, "files": 1, "loc": 9, "languages": ["Python"], "recent_commits": 3, **extra}
+        for name, extra in (
+            ("old", {"change_periods": [measure_period([_span(1000, 500)], 365)]}),
+            ("new", {"change_periods": [measure_period([_span(30, cut=True)], 365)]}),
+        )
+    ]
+    html = brief_renderer._module_map({"modules": modules, "edges": []}, "last year")
+    assert '"changes_label": "Changes, last year"' in html
+    assert '"changes_dates": "2024-01-18 to 2025-01-17"' in html
+    assert f'"changes_dates": "{SHORT[1:-1]}"' in html
