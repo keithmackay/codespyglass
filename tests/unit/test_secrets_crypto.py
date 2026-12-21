@@ -36,8 +36,7 @@ from codespyglass.analyzers.secret_scan import (
     scan_working_tree,
     secret_rules,
 )
-from codespyglass.analyzers.secrets_crypto import review_secrets_and_crypto, secret_coverage_gaps
-from codespyglass.insights.enrich import InsightOptions, build_insights
+from codespyglass.analyzers.secrets_crypto import review_secrets_and_crypto
 from codespyglass.models import Evidence, Finding
 from codespyglass.priorities import build_priority_assessments
 
@@ -253,6 +252,9 @@ def test_headline_and_action_separate_confirmed_patterns_from_heuristics(tmp_pat
 
 
 def test_partial_secret_scans_are_named_in_the_brief_and_called_a_lower_bound(tmp_path):
+    from codespyglass.analyzers.secrets_crypto import secret_coverage_gaps
+    from codespyglass.insights.enrich import InsightOptions, build_insights
+
     section = _review(
         tmp_path, {"src/a.py": f"token = '{synthetic_secrets().github_token}'"}
     ).section
@@ -281,6 +283,8 @@ def test_partial_secret_scans_are_named_in_the_brief_and_called_a_lower_bound(tm
 
 @pytest.mark.parametrize("state", ["disabled", "not_repository", "no_commits", "completed"])
 def test_history_that_was_not_wanted_or_is_complete_is_not_a_gap(state):
+    from codespyglass.analyzers.secrets_crypto import secret_coverage_gaps
+
     review = {"secrets": {"working_tree": {"status": "completed"}, "history": {"state": state}}}
     assert secret_coverage_gaps(review) == []
 
