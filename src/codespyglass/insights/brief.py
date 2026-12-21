@@ -207,8 +207,6 @@ def delivery_signals(
     thresholds: Thresholds | None = None,
     ai_delivery: Mapping[str, Any] | None = None,
 ) -> list[Signal]:
-    from codespyglass.insights.ai_delivery import gate_clause
-
     t = thresholds or default_thresholds()
     automated = _automated(ai_delivery)
     review_low = t.number("review.independent_share_low")
@@ -239,6 +237,8 @@ def delivery_signals(
             f"than the author; {_self_merged_clause(pulls, automated)}."
         )
         if automated:
+            from codespyglass.insights.ai_delivery import gate_clause
+
             detail += f" {gate_clause(hosted)}."
         if reviewed < review_low:
             signals.append(

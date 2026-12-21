@@ -69,6 +69,11 @@ def is_agent_rule_path(path: str) -> bool:
     )
 
 
+def _team_repository(path: str) -> bool:
+    """Vendored and third-party checkouts are not expected to carry the team's agent rules."""
+    return path == "." or counts_as_team_code(f"{path.rstrip('/')}/AGENTS.md")
+
+
 def _rules_in(folder: Path) -> list[str]:
     found = []
     for name in (*AGENT_RULE_PATHS, *AGENT_RULE_FOLDERS):
@@ -96,12 +101,17 @@ def find_agent_rules(
 ) -> dict[str, tuple[str, ...]]:
     """Agent instruction files that apply to each repository, honouring ``--exclude``."""
     found = {}
-    for repository in repository_paths:
+    for repository in filter(_team_repository, repository_paths):
         prefix = "" if repository == "." else repository.rstrip("/") + "/"
         folder = root / repository
         own = [prefix + name for name in _rules_in(folder)]
         kept = [path for path in own if not matches_glob_subtree(path, excludes)]
-        found[repository] = tuple(kept or _enclosing_rules(folder))
+        enclosing = [
+            path
+            for path in _enclosing_rules(folder)
+            if not matches_glob_subtree(path.replace("../", ""), excludes)
+        ]
+        found[repository] = tuple(kept or enclosing)
     return found
 
 
@@ -270,16 +280,10 @@ def is_automated(assessment: Mapping[str, Any] | None) -> bool:
 
 def reading_note(assessment: Mapping[str, Any], operators_measured: bool) -> str | None:
     """A line for the Team & knowledge scorecard when the reading is not the default one."""
-    by = (
-        "set by the user"
-        if assessment.get("set_by") == "user"
-        else "inferred; override with --ai-delivery no"
-    )
+    by = "set by the user" if assessment.get("set_by") == "user" else "inferred"
     if is_automated(assessment):
-        return (
-            f"Read as AI-assisted delivery ({by}): graded on written knowledge and operators, "
-            "not on commit concentration."
-            + ("" if operators_measured else " How many people can operate it was not measured.")
+        return f"Read as AI-assisted delivery ({by})." + (
+            "" if operators_measured else " How many people can operate it was not measured."
         )
     return f"Read as people's work ({by})." if assessment.get("set_by") == "user" else None
 
@@ -375,19 +379,22 @@ def _upkeep_signal(facts: Mapping[str, Any], t: Thresholds) -> list[Signal]:
 
 
 def _rules_age(delivery: Mapping[str, Any] | None) -> tuple[float | None, bool]:
-    """(days since the stalest repository's rules changed, whether that is a lower bound).
+    """(days since the stalest known rules changed, whether every repository's age is known).
 
-    A repository whose rules never change in the history read is at least that old.
+    Rules that never change in the history read are at least as old as that history.
     """
-    ages: list[tuple[float, bool]] = []
+    ages: list[float] = []
+    exact = True
     for row in (delivery or {}).get("repositories") or []:
+        if not _team_repository(str(row.get("path") or ".")):
+            continue
         facts = (row.get("summary") or {}).get("automation") or {}
-        age, span = facts.get("agent_rules_age_days"), facts.get("history_days")
-        if age is not None:
-            ages.append((age, False))
-        elif span is not None:
-            ages.append((span, True))
-    return max(ages, default=(None, False), key=lambda item: item[0] or 0.0)
+        age = facts.get("agent_rules_age_days")
+        exact = exact and age is not None
+        known = facts.get("history_days") if age is None else age
+        if known is not None:
+            ages.append(known)
+    return max(ages, default=None), exact
 
 
 def _rules_signal(
@@ -396,29 +403,30 @@ def _rules_signal(
     files = assessment.get("agent_rule_files") or []
     without = assessment.get("repositories_without_agent_rules") or []
     stale_days = t.integer("ai_delivery.rules_stale_days")
-    age, at_least = _rules_age(delivery)
+    age, exact = _rules_age(delivery)
+    stale = age is not None and age > stale_days
     named = ", ".join(files[:4]) + ("…" if len(files) > 4 else "")
     if not files:
         level, title = 2, "The agents' operating rules are not written down"
         detail = "No agent instruction file (such as AGENTS.md or CLAUDE.md) was found."
     elif without:
         level, title = 3, "Some repositories have no written agent rules"
-        detail = f"Found {named}, but {len(without)} scanned repositories have none: "
-        detail += ", ".join(without[:4]) + ("…" if len(without) > 4 else "") + "."
-    elif age is None or (at_least and age <= stale_days):
+        names = ["the root repository" if path == "." else path for path in without[:4]]
+        detail = f"Found {named}, but none in {', '.join(names)}"
+        detail += f" and {len(without) - 4} more." if len(without) > 4 else "."
+    elif age is None or not (stale or exact):
         level, title = 4, "The agents' operating rules are written down"
-        detail = f"Found {named}. The history read is too short to show how old they are."
+        detail = f"Found {named}. The history read does not show how old all of them are."
     else:
-        level = 5 if age <= stale_days else 3
+        level = 3 if stale else 5
         title = (
             "The agents' operating rules are written down and current"
             if level == 5
             else "The agents' operating rules may be out of date"
         )
-        detail = f"Found {named}; the least recently updated were " + (
-            f"not changed in the {_num(round(age))} days of history read."
-            if at_least
-            else f"last changed {_num(round(age))} days before the latest commit."
+        detail = (
+            f"Found {named}; the least recently updated had no change in the "
+            f"{_num(round(age))} days before the latest commit."
         )
     return Signal(
         "team",

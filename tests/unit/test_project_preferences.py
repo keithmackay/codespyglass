@@ -363,7 +363,7 @@ def test_exclusions_and_hidden_scope_are_forwarded_to_boundary_discovery(tmp_pat
 def test_ai_delivery_answer_roundtrips_and_the_default_is_not_written(tmp_path):
     root = tmp_path / "target"
     root.mkdir()
-    chosen = ProjectPreferences("overall", "separate", "yes")
+    chosen = ProjectPreferences("overall", "separate", ai_delivery="yes")
     path = save_project_preferences(root, chosen)
     assert load_project_preferences(root) == chosen
     save_project_preferences(root, ProjectPreferences("overall", "separate"))

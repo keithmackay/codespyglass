@@ -245,7 +245,7 @@ def _reporting(
             else "separate"
         )
     return ProjectPreferences(
-        cast(ReportLayout, answer), activity, saved.ai_delivery if saved else "auto"
+        cast(ReportLayout, answer), activity, ai_delivery=saved.ai_delivery if saved else "auto"
     )
 
 

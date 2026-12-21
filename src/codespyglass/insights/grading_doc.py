@@ -889,7 +889,7 @@ def _flow_rules() -> list[SignalRule]:
             "The agents' operating rules are written down",
             4,
             lambda t: (
-                "Agent instruction files exist, but the history read is too short to show their age."
+                "Agent instruction files exist, but the history read does not show the age of all of them."
             ),
             _AI_READING,
         ),

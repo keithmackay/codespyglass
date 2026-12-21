@@ -21,6 +21,7 @@ from codespyglass.insights.enrich import InsightOptions, build_insights
 from codespyglass.insights.github_signals import summarize_rules
 from codespyglass.insights.hosted import summarize_pull_requests
 from codespyglass.insights.thresholds import default_thresholds
+from codespyglass.languages.source_origin import declared_vendored_paths
 
 T = default_thresholds()
 NOW = datetime(2026, 6, 10, tzinfo=UTC)
@@ -274,6 +275,14 @@ def _knowledge(rules, repositories=(), hosted=None):
     return {s.title: s for s in knowledge_signals(assessment, delivery, hosted, T)}
 
 
+def test_vendored_repositories_need_no_agent_rules(tmp_path):
+    (tmp_path / "AGENTS.md").write_text("x")
+    (tmp_path / "libs" / "up").mkdir(parents=True)
+    with declared_vendored_paths(("libs/up",)):
+        assert find_agent_rules(tmp_path, [".", "libs/up"]) == {".": ("AGENTS.md",)}
+    assert find_agent_rules(tmp_path, [".", "libs/up"])["libs/up"] == ()
+
+
 def test_one_repository_with_rules_does_not_speak_for_the_others():
     signal = _knowledge({"r1": ("r1/AGENTS.md",), "r2": ()})[
         "Some repositories have no written agent rules"
@@ -284,10 +293,14 @@ def test_one_repository_with_rules_does_not_speak_for_the_others():
 @pytest.mark.parametrize(
     ("rows", "level", "words"),
     [
-        ([(3, 400)], 5, "last changed 3 days"),
-        ([(3, 400), (200, 400)], 3, "last changed 200 days"),
-        ([(None, 400)], 3, "not changed in the 400 days"),
-        ([(None, 10)], 4, "too short"),
+        ([(3, 400)], 5, "no change in the 3 days"),
+        ([(3, 400), (200, 400)], 3, "no change in the 200 days"),
+        ([(None, 400)], 3, "no change in the 400 days"),
+        ([(None, 10)], 4, "does not show"),
+        # One repository of unknown age keeps the others from being called current.
+        ([(20, 400), (None, 10)], 4, "does not show"),
+        ([(20, 400), (None, None)], 4, "does not show"),
+        ([(200, 400), (None, 10)], 3, "no change in the 200 days"),
     ],
 )
 def test_rule_age_uses_the_stalest_repository(rows, level, words):

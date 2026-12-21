@@ -785,7 +785,7 @@ facts without grading them, and grades these instead (exact limits are in
 
 - which kinds of knowledge document exist: entry points, architecture, decision records, runbooks;
 - how often documentation changes in the same commit as source code;
-- whether every scanned repository has written agent rules, and how old the least recently updated are;
+- whether every scanned repository (vendored ones aside) has written agent rules, and how old the least recently updated are;
 - the share of commits that trace to an issue or pull request, directly or through their merge;
 - how many accounts not marked as bots approved or merged the pull requests read (at most the last
   year's; the signal says how far back it reached). One operator is named as its own risk. Without

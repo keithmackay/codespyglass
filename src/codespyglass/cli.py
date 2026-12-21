@@ -1123,7 +1123,9 @@ def _resolve_project_reporting(
             prompted = True
     remembered = saved.ai_delivery if saved else "auto"
     preferences = ProjectPreferences(
-        selected_layout or "overall", selected_activity or "separate", ai_delivery or remembered
+        selected_layout or "overall",
+        selected_activity or "separate",
+        ai_delivery=ai_delivery or remembered,
     )
     if ai_delivery is None and remembered != "auto":
         print(f"codespyglass: using the saved --ai-delivery {remembered}", file=sys.stderr)

@@ -294,6 +294,7 @@ def build_insights(
     )
     brief = build_brief(
         payload.get("priority_assessments") or [],
+        ai_delivery=ai_delivery,
         delivery=collection.report,
         hosted=hosted,
         module_graph=graph,
@@ -303,7 +304,6 @@ def build_insights(
         thresholds=thresholds,
         external_tool_runs=payload.get("external_tool_runs") or (),
         coverage_gaps=brief_coverage_gaps(payload.get("scope") or {}),
-        ai_delivery=ai_delivery,
     )
     _annotate_advisory_action(brief, usage)
     model = llm.not_requested()

@@ -1066,7 +1066,7 @@ These signals come from Git history, hosted pull-request and issue data, Azure D
 | Documentation changes alongside code | B | The share is at least 10%. | Heuristic. Only under the AI-assisted delivery reading. |
 | Documentation rarely changes with the code | C | The share is below 10%. | Heuristic. Only under the AI-assisted delivery reading. |
 | The agents' operating rules are written down and current | A | Agent instruction files exist and changed within 90 days of the latest commit. | Heuristic. Only under the AI-assisted delivery reading. |
-| The agents' operating rules are written down | B | Agent instruction files exist, but the history read is too short to show their age. | Heuristic. Only under the AI-assisted delivery reading. |
+| The agents' operating rules are written down | B | Agent instruction files exist, but the history read does not show the age of all of them. | Heuristic. Only under the AI-assisted delivery reading. |
 | The agents' operating rules may be out of date | C | The least recently updated ones changed more than 90 days before the latest commit. | Heuristic. Only under the AI-assisted delivery reading. |
 | Some repositories have no written agent rules | C | At least one scanned repository has agent instruction files and one has none. | Heuristic. Only under the AI-assisted delivery reading. |
 | The agents' operating rules are not written down | D | No agent instruction file is found at a repository root. | Heuristic. Only under the AI-assisted delivery reading. |

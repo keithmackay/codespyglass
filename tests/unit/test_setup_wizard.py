@@ -770,7 +770,7 @@ def test_guided_choices_reach_write_scan_identically_with_and_without_website(
 
 def test_guided_run_keeps_and_applies_the_saved_ai_delivery_answer(session):
     root, calls = session
-    saved = ProjectPreferences("overall", "aggregate", "yes")
+    saved = ProjectPreferences("overall", "aggregate", ai_delivery="yes")
     save_project_preferences(root, saved)
     assert _run([*CONTACT, "n"], initial=root)[0] == 0
 

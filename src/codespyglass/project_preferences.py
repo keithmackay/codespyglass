@@ -125,7 +125,9 @@ def load_project_preferences(root: Path) -> ProjectPreferences | None:
     ):
         raise ProjectPreferencesError("saved project preferences have an unsupported format")
     return ProjectPreferences(
-        value["report_layout"], value["activity_view"], value.get("ai_delivery", "auto")
+        value["report_layout"],
+        value["activity_view"],
+        ai_delivery=value.get("ai_delivery", "auto"),
     )
 
 
