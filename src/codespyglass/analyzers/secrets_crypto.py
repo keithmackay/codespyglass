@@ -46,7 +46,7 @@ from codespyglass.file_classification import (
 from codespyglass.git_stream import git_command, git_environment
 from codespyglass.models import AnalyzerState, AnalyzerStatus, Evidence, Finding
 
-CONTRACT_VERSION = "1.4"
+CONTRACT_VERSION = "1.5"
 MAX_SECRET_ROWS = 500
 MAX_LOCATIONS_PER_ROW = 20
 MAX_CRYPTO_ROWS = 1_000
@@ -72,8 +72,17 @@ ANALYZER_NAMES = ("secret_scan", "secret_history", "crypto_review")
 _SEVERITY_RANK = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4}
 REMEDIATION = {
     "live": (
-        "Treat it as exposed: revoke or rotate the credential, remove it from the code, purge it "
-        "from Git history (for example with git filter-repo) and load it from a secrets manager."
+        "Treat it as exposed: revoke or rotate the credential, load the new one from a secret "
+        "store, then purge the old value from Git history (for example with git filter-repo), "
+        "because it stays readable there after it is removed from the working tree."
+    ),
+    "connection_password": (
+        "Confirm whether the password grants access. If it does, move it to a secret store and "
+        "change it. A public host comes first; an internal host is a lower priority."
+    ),
+    "random_value": (
+        "Check the value: some random-looking values are ordinary identifiers. If it is a real "
+        "credential, rotate it and load it from a secret store."
     ),
     "history": (
         "The value is no longer in the working tree but stays exposed in history: rotate it, "
@@ -437,6 +446,7 @@ def _secret_sort_key(match: SecretMatch) -> tuple[Any, ...]:
     return (
         _ASSESSMENT_ORDER.index(match.assessment),
         match.confidence != "confirmed_pattern",
+        match.basis == "connection_password",
         _SEVERITY_RANK.get(match.severity, 9),
         _ORIGIN_ORDER.get(code_origin(match.path)[0], 9),
         match.source != "working_tree",
@@ -533,6 +543,15 @@ def group_credentials(matches: Sequence[SecretMatch]) -> list[Credential]:
     return [Credential(tuple(places)) for places in groups.values()]
 
 
+def _listed_places(places: Sequence[SecretMatch]) -> list[SecretMatch]:
+    """The places a row names: past the cap, one per file before any repeat in a file."""
+    if len(places) <= MAX_LOCATIONS_PER_ROW:
+        return list(places)
+    first = {place.path: index for index, place in reversed(list(enumerate(places)))}
+    chosen = sorted(range(len(places)), key=lambda index: first[places[index].path] != index)
+    return [places[index] for index in chosen[:MAX_LOCATIONS_PER_ROW]]
+
+
 def _secret_row(credential: Credential) -> dict[str, Any]:
     match = credential.lead
     return {
@@ -566,7 +585,7 @@ def _secret_row(credential: Credential) -> dict[str, Any]:
                 "assessment": place.assessment,
                 "origin": code_origin(place.path)[0],
             }
-            for place in credential.places[:MAX_LOCATIONS_PER_ROW]
+            for place in _listed_places(credential.places)
         ],
         **origin_fields(match.path),
     }
@@ -804,6 +823,18 @@ def _secrets_section(
             "live_looking_confirmed": sum(m.confidence == "confirmed_pattern" for m in live),
             "live_looking_confirmed_critical": sum(
                 m.confidence == "confirmed_pattern" and m.severity == "critical" for m in live
+            ),
+            # Provider formats and private keys, apart from passwords in connection addresses.
+            "credential_by_origin": origin_counts(
+                m.path
+                for m in live
+                if m.confidence == "confirmed_pattern" and m.basis != "connection_password"
+            ),
+            "connection_public": sum(
+                m.basis == "connection_password" and m.exposure != "internal" for m in live
+            ),
+            "connection_internal": sum(
+                m.basis == "connection_password" and m.exposure == "internal" for m in live
             ),
             "live_looking_random": sum(m.basis == "random_value" for m in live),
             "named_like_secret": kinds["named_like_secret"],
