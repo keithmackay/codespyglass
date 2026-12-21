@@ -223,6 +223,8 @@ def test_tool_with_nothing_to_check_is_not_partial():
     run = {"tool_id": "ruff", "label": "Ruff", "status": "skipped", "matched_files": 0}
     row = _only({"external_tool_runs": [run]})
     assert (row["examined"], row["total"], row["status"]) == (0, 0, "complete")
+    binary = run | {"matched_files": 1, "excluded_binary_files": 1}
+    assert _only({"external_tool_runs": [binary]})["status"] == "complete"
     missing = _only({"external_tool_runs": [run | {"matched_files": None}]})
     assert (missing["total"], missing["status"]) == (None, "partial")
 
@@ -254,7 +256,12 @@ def test_failed_secret_review_keeps_a_partial_security_row():
 
 def test_completed_lookup_does_not_claim_unpinned_packages():
     status = {"name": "vulnerability_lookup", "status": "completed"}
-    pinned, ranged = {"version_kind": "resolved"}, {"version_kind": "declared"}
+    pinned = {"version_kind": "resolved"}
+    ranged = {"version_kind": "declared", "ecosystem": "PyPI", "version": ">=1"}
+    exact = ranged | {"version": "==2.31.0"}
+    nuget = exact | {"ecosystem": "NuGet", "version": "13.0.3"}
+    whole = _only({"dependencies": [pinned, exact, nuget], "analyzers": [status]})
+    assert (whole["examined"], whole["total"], whole["skipped"]) == (3, 3, None)
     assert _only({"dependencies": [pinned], "analyzers": [status]})["examined"] == 1
     row = _only({"dependencies": [pinned, ranged], "analyzers": [status]})
     assert row["examined"] is None and "1 without one exact version" in row["skipped"]

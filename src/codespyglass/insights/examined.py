@@ -11,6 +11,7 @@ import re
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
+from codespyglass.analyzers.osv_scanner import _EXACT_VERSION, _PEP440_VERSION
 from codespyglass.clone_state import PARTIAL_FIX, SHALLOW_FIX, CloneState, clone_notices
 
 CONTRACT_VERSION = "1.0"
@@ -212,10 +213,23 @@ def _secrets(payload: Mapping[str, Any], clones: Sequence[CloneState]) -> list[d
     return rows
 
 
+def _exact(row: Mapping[str, Any]) -> bool:
+    """One known version: resolved by a lockfile or pinned, by the advisory scanner's own rule."""
+    if row.get("version_kind", "resolved") == "resolved":
+        return True
+    if row.get("version_kind") == "non_registry":
+        return False
+    version = str(row.get("version") or "")
+    if str(row.get("ecosystem")).casefold() == "pypi":
+        version = version.removeprefix("==")
+        return _PEP440_VERSION.fullmatch(version) is not None and "+" not in version
+    return _EXACT_VERSION.fullmatch(version) is not None
+
+
 def _advisories(payload: Mapping[str, Any]) -> list[dict[str, Any]]:
     listed = payload.get("dependencies") or []
     packages = len(listed)
-    ranged = sum(row.get("version_kind", "resolved") != "resolved" for row in listed)
+    ranged = sum(not _exact(row) for row in listed)
     status = next(
         (row for row in payload.get("analyzers") or [] if row.get("name") == "vulnerability_lookup"),
         None,
@@ -252,7 +266,7 @@ def _tools(payload: Mapping[str, Any]) -> list[dict[str, Any]]:
         total = (
             matched - _int(run.get("excluded_binary_files")) if isinstance(matched, int) else None
         )
-        nothing = matched == 0  # no file of the kinds this tool checks, so nothing was missed
+        nothing = total == 0  # no text file of the kinds this tool checks: nothing was missed
         done = nothing or run.get("status") == "completed"
         ran = run.get("status") in {"completed", "partial"}
         rows.append(
@@ -260,7 +274,7 @@ def _tools(payload: Mapping[str, Any]) -> list[dict[str, Any]]:
                 f"tool-{tool}", str(run.get("label") or tool), "files",
                 [_TOOL_AREAS.get(tool, "security")],
                 _int(run.get("scanned_files")) if ran else 0, total, complete=done,
-                skipped="No files of the kinds this tool checks." if nothing
+                skipped="No text files of the kinds this tool checks." if nothing
                 else "" if done else str(run.get("reason") or "The tool did not complete."),
                 widen=_raise(options),
             )
