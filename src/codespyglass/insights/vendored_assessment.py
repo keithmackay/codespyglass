@@ -9,7 +9,7 @@ rows no first-party grade uses and cannot change one.
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from typing import Any
 
 from codespyglass.path_globs import matches_glob_subtree
@@ -120,20 +120,46 @@ def _complexity(sources: Sequence[Row]) -> dict[str, Any]:
     }
 
 
+def _hotspots(
+    scores: Mapping[str, int],
+    changed: Collection[str],
+    rank: Callable[[Mapping[str, int]], list[dict[str, Any]]],
+) -> dict[str, Any]:
+    """Hotspots need both a score and history; without either, an empty list proves nothing."""
+    covered = sum(path in changed for path in scores)
+    reason = None
+    if not scores:
+        reason = "No function in this tree was measured."
+    elif not covered:
+        reason = "The Git history read by this scan has no change to this tree's measured files."
+    return {
+        "status": "not_checked" if reason else "completed",
+        "reason": reason,
+        "files_measured": len(scores),
+        "files_with_history": covered,
+        "rows": [] if reason else rank(scores),
+    }
+
+
 def build_vendored_assessment(
     payload: Mapping[str, Any],
     trees: AssessedTrees,
     *,
-    hotspots: Callable[[Mapping[str, int]], list[dict[str, Any]]] | None,
+    changed: Collection[str],
+    rank_hotspots: Callable[[Mapping[str, int]], list[dict[str, Any]]],
 ) -> dict[str, Any]:
     """One entry per selected tree, keyed by the breakdown's tree ``id``.
 
-    ``hotspots`` ranks a file-to-decision-score map with the first-party rule, using change
-    counts collected apart from the team's; ``None`` means Git history was not read.
+    ``rank_hotspots`` applies the first-party rule to a file-to-decision-score map, using
+    change counts collected apart from the team's; ``changed`` holds the files with such counts.
     """
-    inventory_ran = any(
-        row.get("name") == "dependency_inventory" and row.get("status") in {"completed", "partial"}
-        for row in _rows(payload.get("analyzers"))
+    inventory = next(
+        (
+            row.get("status")
+            for row in _rows(payload.get("analyzers"))
+            if row.get("name") == "dependency_inventory"
+        ),
+        None,
     )
     dependencies: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for row in _rows(payload.get("dependencies")):
@@ -162,7 +188,7 @@ def build_vendored_assessment(
                 "path": path,
                 "source_files": len(sources),
                 "complexity": _complexity(sources),
-                "hotspots": hotspots(scores) if hotspots is not None else None,
+                "hotspots": _hotspots(scores, changed, rank_hotspots),
                 "code_patterns": {
                     "files_checked": len(checked),
                     "total": len(patterns),
@@ -170,9 +196,11 @@ def build_vendored_assessment(
                 },
                 "dependencies": {
                     "total": len(dependencies[path]),
+                    # Some manifest in the scan could not be read; it may be one of this tree's.
+                    "incomplete": inventory == "partial",
                     "rows": dependencies[path][:MAX_ROWS],
                 }
-                if inventory_ran
+                if inventory in {"completed", "partial"}
                 else None,
                 "duplication": {"status": "not_measured", "reason": DUPLICATION_REASON},
             }

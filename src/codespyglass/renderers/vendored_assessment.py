@@ -48,19 +48,24 @@ def _recorded(row: Mapping[str, Any], incomplete: set[str]) -> list[str]:
 
 
 def _facts(tree: Mapping[str, Any]) -> list[str]:
-    complexity, patterns = tree["complexity"], tree["code_patterns"]
-    facts = [
-        f"Complexity: {complexity['functions']:,} functions measured; "
-        f"{complexity['files_measured']:,} of {complexity['files_with_functions']:,} files with "
-        "functions were fully measured."
-        if complexity["functions"]
-        else "Complexity: no function could be measured in this tree."
-    ]
-    if tree["hotspots"] is None:
-        facts.append("Change hotspots: not checked, because Git history was not read.")
-    elif not tree["hotspots"]:
+    complexity, patterns, hotspots = tree["complexity"], tree["code_patterns"], tree["hotspots"]
+    if not tree["source_files"]:
+        facts = ["Complexity: not checked. This scan analyzed no source file in this tree."]
+    elif not complexity["functions"]:
+        facts = ["Complexity: no function could be measured in this tree."]
+    else:
+        measured = complexity["files_measured"], complexity["files_with_functions"]
+        facts = [
+            f"Functions measured: {complexity['functions']:,}. Files with functions that were "
+            f"fully measured: {measured[0]:,} of {measured[1]:,}."
+        ]
+    if hotspots["reason"]:
+        facts.append(f"Change hotspots: not checked. {hotspots['reason']}")
+    else:
+        found = "listed below" if hotspots["rows"] else "none"
         facts.append(
-            "Change hotspots: no file is both complex and often changed in this repository. "
+            f"Change hotspots: {found}. {hotspots['files_with_history']:,} of "
+            f"{hotspots['files_measured']:,} measured files have changes in the Git history read. "
             "Changes made in the upstream project are not visible here."
         )
     facts.append(
@@ -74,6 +79,11 @@ def _facts(tree: Mapping[str, Any]) -> list[str]:
         "Declared dependencies: not checked."
         if dependencies is None
         else f"Declared dependencies: {dependencies['total']:,}."
+        + (
+            " Some manifests in this scan could not be read, so there may be more."
+            if dependencies["incomplete"]
+            else ""
+        )
     )
     facts.append(f"Duplicate code: not measured. {tree['duplication']['reason']}")
     return facts
@@ -111,14 +121,14 @@ def _tables(tree: Mapping[str, Any]) -> list[Table]:
             ],
         ),
         (
-            "Change hotspots",
+            "Change hotspots (12 at most)",
             ["File", "Changes", "Worst decision score", "Authors"],
             [
                 [
                     str(row[key])
                     for key in ("path", "recent_commits", "max_decision_score", "author_accounts")
                 ]
-                for row in tree["hotspots"] or ()
+                for row in tree["hotspots"]["rows"]
             ],
         ),
         (
@@ -140,8 +150,8 @@ def _tables(tree: Mapping[str, Any]) -> list[Table]:
 
 def _unmatched(data: Mapping[str, Any]) -> list[str]:
     return [
-        f"No inventoried vendored file matched --assess-vendored {pattern}. Folders such as "
-        "vendor/ and node_modules/ are not inventoried."
+        f"No inventoried vendored file in this report matched --assess-vendored {pattern}. "
+        "Folders such as vendor/ and node_modules/ are not inventoried."
         for pattern in data["unmatched_patterns"]
     ]
 
@@ -193,8 +203,8 @@ def render_vendored_assessment_html(
             )
         for title, header, body in _tables(tree):
             out.append(
-                f'<div class="table-wrap" role="group" aria-label="{e(title)}" tabindex="0">'
-                f"<table><caption>{e(title)}</caption><thead><tr>"
+                f'<h4>{e(title)}</h4><div class="table-wrap" role="group" aria-label="{e(title)}" tabindex="0">'
+                f"<table><thead><tr>"
                 + "".join(f'<th scope="col">{e(name)}</th>' for name in header)
                 + "</tr></thead><tbody>"
                 + "".join(

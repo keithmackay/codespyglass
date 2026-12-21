@@ -356,11 +356,10 @@ def build_insights(
                 "vendored_assessment": build_vendored_assessment(
                     payload,
                     assessed,
-                    hotspots=(
-                        lambda scores: _hotspots(scores, collection.separate_stats, thresholds)
-                    )
-                    if collection.report.get("aggregate")
-                    else None,
+                    changed=collection.separate_stats,
+                    rank_hotspots=lambda scores: _hotspots(
+                        scores, collection.separate_stats, thresholds
+                    ),
                 )
             }
             if options.assess_vendored

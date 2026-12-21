@@ -92,7 +92,7 @@ def test_the_vendored_tree_has_complexity_and_hotspots_of_its_own(scans) -> None
     # Thirty ifs and the function itself.
     assert (branching["worst"], branching["level"], branching["over_limit"]) == (31, 2, 1)
     assert branching["examples"] == [{"path": "upstream/lib/big.py", "line": 1, "value": 31}]
-    (hotspot,) = tree["hotspots"]
+    (hotspot,) = tree["hotspots"]["rows"]
     assert (hotspot["path"], hotspot["recent_commits"]) == ("upstream/lib/big.py", 12)
     assert [item["name"] for item in tree["dependencies"]["rows"]] == ["flask"]
     assert tree["code_patterns"]["total"] == 1
@@ -119,10 +119,10 @@ def test_cli_passes_the_option(repo: Path, tmp_path: Path) -> None:
     assert data["scope"]["vendored_patterns"] == ["upstream", "nope"]
     assert section["unmatched_patterns"] == ["nope"]
     # Git history is not read in a minimal scan: unknown, not an empty result.
-    assert section["trees"][0]["hotspots"] is None
+    assert section["trees"][0]["hotspots"]["status"] == "not_checked"
     text = (tmp_path / "out" / "report.md").read_text()
     assert "Change hotspots: not checked" in text
-    assert "matched --assess-vendored nope" in text
+    assert "in this report matched --assess-vendored nope" in text
 
 
 def test_nested_reports_assess_the_part_they_cover(repo: Path, tmp_path: Path) -> None:
@@ -165,11 +165,20 @@ def _source(path: str, *, status: str = "completed", score: int = 2) -> dict:
     }
 
 
-def _assess(payload: dict, *patterns: str) -> dict:
+def _assess(payload: dict, *patterns: str, changed: tuple[str, ...] = ()) -> dict:
     with declared_vendored_paths(patterns):
         return build_vendored_assessment(
-            payload, AssessedTrees(payload, patterns), hotspots=lambda scores: []
+            payload,
+            AssessedTrees(payload, patterns),
+            changed=changed,
+            rank_hotspots=lambda scores: [],
         )
+
+
+def _markdown(data: dict, breakdown: dict | None = None) -> str:
+    return "\n".join(
+        render_vendored_assessment_markdown({"vendored_assessment": data}, breakdown, cell=str)
+    )
 
 
 def test_only_selected_vendored_code_is_assessed() -> None:
@@ -243,3 +252,27 @@ def test_counts_that_may_be_too_low_say_so() -> None:
     assert "- Advisory matches: 1. There may be more" in text
     assert "- Secret candidates: 5. There may be more" in text
     assert "- Cryptography matches: 0.\n" in text
+
+
+def test_hotspots_are_only_ruled_out_with_scores_and_history() -> None:
+    measured = _payload([_source("a/x.py"), _source("a/y.py")])
+    unknown = _markdown(_assess(measured, "a", changed=("b/z.py",)))
+    assert "Change hotspots: not checked. The Git history" in unknown
+    ruled_out = _markdown(_assess(measured, "a", changed=("a/x.py",)))
+    assert "Change hotspots: none. 1 of 2 measured files have changes" in ruled_out
+    unmeasured = {"files": [{"path": "a/x.pl"}]}
+    text = _markdown(_assess(unmeasured, "a", changed=("a/x.pl",)))
+    assert "Complexity: not checked. This scan analyzed no source file" in text
+    assert "Change hotspots: not checked. No function in this tree was measured." in text
+
+
+def test_an_unread_manifest_is_not_a_clean_dependency_count() -> None:
+    def text(status: str) -> str:
+        analyzers = [{"name": "dependency_inventory", "status": status}]
+        return _markdown(_assess(_payload([_source("a/x.py")], analyzers=analyzers), "a"))
+
+    assert "Declared dependencies: 0. Some manifests in this scan could not be read" in text(
+        "partial"
+    )
+    assert "- Declared dependencies: 0.\n" in text("completed")
+    assert "Declared dependencies: not checked." in text("skipped")
