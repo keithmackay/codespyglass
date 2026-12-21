@@ -583,6 +583,13 @@ def test_the_date_an_exception_was_accepted_is_not_a_recheck_date(tmp_path):
                 ("status,decision", "Accepted,Rejected"),
                 ("re-check date,fix by", ",2020-01-01"),
                 ("fix by", "Q1 2020"),
+                ("期限", "2020-01-01"),
+                ("", "Rejected"),
+                ("reviewed", "No"),
+                ("approved by", "rejected"),
+                ("approved", "2026-01-05 revoked 2026-03-01"),
+                ("expires", "2999-01-01 revoked"),
+                ("version", "1.2.3"),
                 ("expires", "31.01.2999"),
                 ("owner", "Team A,and an extra cell"),
             )
@@ -597,6 +604,15 @@ def test_a_doubtful_record_keeps_the_advisory_open(tmp_path, name, text):
     (tmp_path / name).write_text(text)
     outcome = _apply(tmp_path, [_vulnerability()])
     assert len(outcome.open) == 1 and outcome.section["not_applied"]
+
+
+@pytest.mark.parametrize(("version", "accepted"), [("1.2.3", 1), ("9.9.9", 0), ("", 1)])
+def test_a_version_column_limits_the_exception(tmp_path, version, accepted):
+    (tmp_path / "advisory-exceptions.csv").write_text(
+        f"#,advisory,ecosystem,package,version,reason\n1,{CRITICAL},npm,demo-package,{version},ok,\n"
+    )
+    outcome = _apply(tmp_path, [_vulnerability()])
+    assert outcome.section["accepted_count"] == accepted
 
 
 def test_familiar_extra_columns_do_not_block_an_exception(tmp_path):
@@ -673,6 +689,7 @@ def test_a_malformed_record_never_stops_a_scan(tmp_path, monkeypatch, name, text
             ".nsprc",
             "{" + ",".join(f'"GHSA-aaaa-aaaa-{i:04d}":"{"a" * 6000}"' for i in range(150)) + "}",
         ),
+        ("advisory-exceptions.csv", "id,reason" + ",x" * 300_000 + "\nCVE-2024-1111,a" * 20_000),
         (".trivyignore", "# " + "a" * 6000 + "\n" + "CVE-2024-1111\n" * 4000),
         (
             "advisory-exceptions.md",

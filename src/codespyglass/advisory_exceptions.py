@@ -33,6 +33,7 @@ CONTRACT_VERSION = "1.0"
 MAX_FILE_BYTES = 1024 * 1024
 MAX_ENTRIES = 5000
 MAX_REASON = 300
+MAX_COLUMNS = 64
 
 Format = Literal["osv-scanner", "trivyignore", "nsprc", "audit-ci", "table"]
 
@@ -67,16 +68,18 @@ _HEADINGS: dict[str, set[str]] = {
         "reason for exception", "acceptance reason",
     },
     "status": {"status", "state", "decision", "disposition", "outcome"},
-    "flag": {"accepted", "approved", "approval", "risk accepted"},
+    "flag": {"accepted", "approved", "approval", "reviewed", "risk accepted"},
+    "version": {"version", "installed version", "package version"},
+    "ecosystem": {"ecosystem"},
     "other": {
         "accepted by", "accepted on", "added", "added by", "added on", "approved by",
         "approved on", "approver", "comment", "comments", "created", "created on", "cvss",
         "cvss score", "cwe", "date accepted", "date added", "date approved", "date reviewed",
-        "description", "ecosystem", "fixed in", "fixed version", "impact", "installed version",
+        "description", "fixed in", "fixed version", "impact",
         "issue", "last review", "last review date", "last reviewed", "link", "links", "note",
         "notes", "number", "owner", "recorded", "recorded by", "recorded on", "reference",
-        "references", "reviewed", "reviewed by", "reviewed on", "reviewer", "risk", "severity",
-        "source", "summary", "team", "ticket", "title", "url", "version",
+        "references", "reviewed by", "reviewed on", "reviewer", "risk", "severity",
+        "source", "summary", "team", "ticket", "title", "url",
     },
 }  # fmt: skip
 _RECHECK = re.compile(
@@ -87,6 +90,7 @@ _ACCEPTED_STATUS = {
     "accept", "accepted", "accepted risk", "risk accepted", "approved", "ignored", "suppressed",
     "waived", "not affected", "false positive", "wont fix",
 }  # fmt: skip
+_REFUSED = {"no", "rejected", "declined", "denied", "refused", "revoked", "withdrawn", "expired"}
 _TABLE_NAME = re.compile(
     r"(?:dependency[-_])?(?:advisory|vulnerability|security)[-_]exceptions?\.(?:md|csv)",
     re.IGNORECASE,
@@ -198,7 +202,8 @@ def parse_recheck_date(
     if not isinstance(value, str):
         return None
     text = value.strip()[:100]
-    tail = r"(?:[T ,].*)?"
+    # Only a time of day may follow; other words could change what the date means.
+    tail = r"(?:(?:T|,? +)[\d:.]+ ?(?:[AaPp][Mm]|Z|GMT|UTC)?(?:[+-]\d\d:?\d\d)?)?"
     if match := re.fullmatch(rf"(\d{{4}})([-/])(\d{{1,2}})\2(\d{{1,2}}){tail}", text):
         return _calendar(match[1], match[3], match[4])
     if month_first and (match := re.fullmatch(rf"(\d{{1,2}})/(\d{{1,2}})/(\d{{4}}){tail}", text)):
@@ -433,18 +438,21 @@ def _column(header: str) -> str | None:
     kind = next((key for key, names in _HEADINGS.items() if name in names), None)
     if kind is None and _RECHECK.search(name):
         return "recheck"
-    return kind if kind or name else "other"
+    return "other" if header.strip() in {"#", "no."} else kind
 
 
 def _says_accepted(kinds: Sequence[str | None], row: Sequence[str]) -> bool:
     """Every status column agrees; an Accepted or Approved column may also say yes or when."""
     for index, kind in enumerate(kinds):
-        if kind not in {"status", "flag"}:
-            continue
-        value = row[index].strip() if index < len(row) else ""
+        value = row[index].strip()[:200] if index < len(row) else ""
         word = re.sub(r"[^a-z ]", "", value.casefold()).strip()
+        if kind not in {"status", "flag"}:
+            if kind == "other" and word in _REFUSED:
+                return False
+            continue
         if word in _ACCEPTED_STATUS or (
-            kind == "flag" and (word in {"y", "yes", "true"} or parse_recheck_date(value))
+            kind == "flag"
+            and (word in {"y", "yes", "true"} or re.fullmatch(r"\d{4}-\d\d-\d\d", value))
         ):
             continue
         return False
@@ -453,6 +461,8 @@ def _says_accepted(kinds: Sequence[str | None], row: Sequence[str]) -> bool:
 
 def _table_rows(rows: Sequence[Sequence[str]]) -> list[AdvisoryException] | None:
     """Exceptions from one table (header first), or ``None`` when it is another table."""
+    if len(rows[0]) > MAX_COLUMNS:
+        return None
     kinds = [_column(header) for header in rows[0]]
     columns = {kind: kinds.index(kind) for kind in kinds if kind is not None}
     if "advisory" not in columns or not columns.keys() & {"reason", "recheck"}:
@@ -480,9 +490,19 @@ def _table_rows(rows: Sequence[Sequence[str]]) -> list[AdvisoryException] | None
             problem = "its advisory ID was not recognised"
         elif not _says_accepted(kinds, row):
             problem = "its status does not say accepted"
-        elif unknown is not None or len(row) > len(kinds):
+        elif unknown is not None or any(value.strip() for value in row[len(kinds) :]):
             named = _mask(_one_line(unknown, 40)[:40]) if unknown else "without a heading"
             problem = f"its column {named} is not recognised"
+        # A version or ecosystem column narrows the package, as name@version would.
+        version, ecosystem = cell(row, "version")[:100], cell(row, "ecosystem")[:100]
+        if package.casefold() in _BLANK:
+            if {version.casefold(), ecosystem.casefold()} - _BLANK:
+                problem = problem or "it gives a version or ecosystem but no package"
+        else:
+            if version.casefold() not in _BLANK and "@" not in package[1:]:
+                package = f"{package}@{version}"
+            if ecosystem.casefold() not in _BLANK and not package.startswith(f"{ecosystem}:"):
+                package = f"{ecosystem}:{package}"
         # Several date columns: the earliest one decides, so none is overlooked.
         dates = [value for kind, _heading, value in filled if kind == "recheck"]
         entries.append(
