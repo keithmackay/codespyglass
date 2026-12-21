@@ -17,6 +17,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from codespyglass.cli import build_parser
+from codespyglass.insights.ado_pipelines import summarize_liveness
 from codespyglass.insights.brief import build_brief
 from codespyglass.insights.brief_pipelines import (
     annotate_ci_evidence,
@@ -1254,6 +1255,28 @@ def test_quiet_workflow_lookups_draw_from_the_budget(tmp_path):
         "budget (24 requests, --hosted-max-requests)."
     )
     assert pipelines["log_retention_days"] is None  # optional, not requested once stopped
+    # The 23 workflows never looked up are unknown: not silent, not "never ran".
+    live = pipelines["liveness"]
+    assert live["unchecked"] == 23 and live["never_ran"] == 3
+    assert _facts(report)["pipelines"]["never_ran"] == 3
+    signal = next(s for s in pipeline_signals(report) if "no longer run" in s.title)
+    assert (
+        "The last run of 23 more workflow(s) could not be looked up before collection stopped, "
+        "so they are not counted either way." in signal.detail
+    )
+
+
+def test_unchecked_workflows_never_read_as_every_pipeline_ran_recently():
+    today = NOW.date()
+    files = {1: True, 2: True, 3: True, 4: False}
+    live = summarize_liveness(files, {1: today}, today, 90, unchecked=2)
+    assert (live["silent"], live["never_ran"], live["unchecked"]) == (0, 0, 2)
+    whole = summarize_liveness(files, {1: today}, today, 90)
+    assert whole["never_ran"] == 2 and "unchecked" not in whole
+    hosted = _github()
+    repository = hosted["github"]["repositories"][0]
+    repository.setdefault("groups", {})["pipelines"] = {"status": "partial", "liveness": live}
+    assert not any("pipeline" in s.title for s in pipeline_signals(hosted))
 
 
 def test_flow_requests_share_the_budget(tmp_path):
