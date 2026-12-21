@@ -55,10 +55,8 @@ def _facts(tree: Mapping[str, Any]) -> list[str]:
         facts = ["Complexity: no function could be measured in this tree."]
     else:
         measured = complexity["files_measured"], complexity["files_with_functions"]
-        facts = [
-            f"Functions measured: {complexity['functions']:,}. Files with functions that were "
-            f"fully measured: {measured[0]:,} of {measured[1]:,}."
-        ]
+        functions = f"Functions measured: {complexity['functions']:,}."
+        facts = [f"{functions} Fully measured files: {measured[0]:,} of {measured[1]:,}."]
     if hotspots["reason"]:
         facts.append(f"Change hotspots: not checked. {hotspots['reason']}")
     else:
