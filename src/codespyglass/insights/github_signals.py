@@ -390,6 +390,7 @@ class _Session:
     max_seconds: int = DEFAULT_MAX_SECONDS
     clock: Callable[[], float] = time.monotonic
     started: float | None = None  # clock reading when the hosted stage began
+    group_limit: float | None = None  # seconds since `started` at which this group stops
     progress: Callable[[str], None] | None = None
     label: str = ""  # the repository being read, for progress lines
     last_progress: float = 0.0
@@ -404,9 +405,34 @@ class _Session:
 
     def time_up(self) -> bool:
         """True once the time budget stopped collection (and record that stop)."""
-        if self.stop is None and self.elapsed() >= self.max_seconds:
+        if self.stop is None and self.elapsed() >= self.limit_seconds:
             self.stop = StopReason.TIME
         return self.stop == "time"
+
+    @property
+    def limit_seconds(self) -> float:
+        """Seconds since `started` at which collection stops: the group's share, or the budget."""
+        whole = float(self.max_seconds)
+        return whole if self.group_limit is None else min(self.group_limit, whole)
+
+    def share_spent(self) -> bool:
+        """True when this group used up its share while the whole budget still has time left."""
+        return (
+            self.group_limit is not None
+            and self.stop == "time"
+            and self.elapsed() < self.max_seconds
+        )
+
+    def begin_group(self, groups_left: int) -> None:
+        """Give this group an even share of the time left; unused time passes to later groups."""
+        elapsed = self.elapsed()
+        self.group_limit = elapsed + max(self.max_seconds - elapsed, 0.0) / max(groups_left, 1)
+
+    def end_group(self) -> None:
+        """Let the next group start when only this group's share, not the budget, ran out."""
+        if self.share_spent():
+            self.stop = None
+        self.group_limit = None
 
     def _report_progress(self, group: str, now: float) -> None:
         """A console line naming the group and the requests used, at most every 30 s."""
@@ -435,6 +461,11 @@ class _Session:
         """What stopped collection, for a reason: "stopped by <this>"."""
         if self.stop == "budget":
             return request_phrase(self.max_requests)
+        if self.share_spent():
+            return (
+                "this group's share of the time budget "
+                f"({self.max_seconds:,} seconds, --hosted-max-seconds)"
+            )
         if self.stop == "time":
             return time_phrase(self.max_seconds)
         if self.stop == "reserve":
@@ -452,7 +483,7 @@ class _Session:
     def _call(self, group: str, method: str, url: str, body: Mapping[str, Any] | None) -> Any:
         now = self.clock()
         self._report_progress(group, now)
-        if self.stop is None and self.elapsed(now) >= self.max_seconds:
+        if self.stop is None and self.elapsed(now) >= self.limit_seconds:
             self.stop = StopReason.TIME
         if self.stop is None and self.used >= self.max_requests:
             self.stop = StopReason.BUDGET
@@ -470,6 +501,7 @@ class _Session:
         self._observe(payload.get(GITHUB_REMAINING), payload.get(GITHUB_LIMIT))
         if self.stop is None and self.used >= self.max_requests:
             self.stop = StopReason.BUDGET  # use this response, then stop
+        self.time_up()  # likewise: lists keep the pages read when the time runs out
         return payload
 
     def _observe(self, remaining: object, limit: object) -> None:
@@ -704,6 +736,8 @@ class _Repository:
         self.session.touch(PULLS_LISTING)
         if self._pulls is None:
             self._pulls, self.pulls_cut, self.pulls_oldest = _fetch_merged_pulls(self, group)
+            if self.pulls_cut and self.session.share_spent():  # later groups reuse this list
+                self.pulls_cut = self.pulls_cut.replace("this group's", f"the {group} group's")
             self.pulls_group = group
         return self._pulls
 
@@ -2578,16 +2612,22 @@ def _group_stub(group: str, status: str, reason: str) -> dict[str, Any]:
 
 
 def _run_groups(state: _Repository, selected: Sequence[str]) -> dict[str, dict[str, Any]]:
-    """Each selected group in turn; once the time budget is spent the rest are skipped.
+    """Each selected group in turn, each with an even share of the time left.
 
-    The group in progress when the time ran out keeps what it read and says so (partial).
+    A group that reaches its share keeps what it read and says so (partial), and the groups
+    after it still run. Once the whole time budget is spent the rest are skipped.
     """
+    session = state.session
     results: dict[str, dict[str, Any]] = {}
-    for group in selected:
-        if state.session.time_up():
-            results[group] = _group_stub(group, "skipped", _skipped_reason(state.session))
-        else:
+    for position, group in enumerate(selected):
+        if session.time_up():
+            results[group] = _group_stub(group, "skipped", _skipped_reason(session))
+            continue
+        session.begin_group(len(selected) - position)
+        try:
             results[group] = _run_group(state, group)
+        finally:
+            session.end_group()
     return results
 
 

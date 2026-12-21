@@ -28,6 +28,7 @@ from codespyglass.insights.brief_pipelines import (
 from codespyglass.insights.github_signals import (
     ALL_GROUPS,
     GROUPS,
+    _Session,
     classify_pull_checks,
     collect_github_signals,
     summarize_protection,
@@ -2514,12 +2515,67 @@ def test_run_cap_below_the_total_is_not_reached_when_the_window_fits(tmp_path):
     assert window["runs_read"] == 2500
 
 
+def test_a_slow_group_stops_at_its_share_and_later_groups_still_run(tmp_path):
+    # Every GitHub request takes 10 seconds and the workflow runs alone need over 160 seconds.
+    report = _limited(
+        tmp_path, BusyGitHub(quiet=0), groups=("pipelines", "deploys", "governance"),
+        clock=_Clock(step=10.0), max_seconds=300,
+    )  # fmt: skip
+    groups = report["github"]["repositories"][0]["groups"]
+    assert groups["pipelines"]["status"] == "partial"
+    assert (
+        "stopped by this group's share of the time budget (300 seconds, --hosted-max-seconds)"
+        in groups["pipelines"]["reason"]
+    )
+    assert groups["deploys"]["status"] == groups["governance"]["status"] == "completed"
+    # Collection as a whole was not stopped: the budget had time left.
+    assert report["github"]["request_budget"]["stopped_by"] is None
+
+
+def test_unused_time_passes_to_the_groups_after_it():
+    clock = _Clock()
+    session = _Session(TOKEN, lambda *_: {}, max_seconds=300, clock=clock)
+    session.begin_group(3)
+    assert session.limit_seconds == 100
+    clock.now += 20
+    session.end_group()
+    session.begin_group(2)
+    assert session.limit_seconds == 160  # 20 used, then half of the 280 left
+    clock.now += 140
+    assert session.time_up() and session.share_spent()
+    session.end_group()
+    assert not session.stopped
+    session.begin_group(1)
+    assert session.limit_seconds == 300
+    clock.now += 140
+    assert session.time_up() and not session.share_spent()
+    session.end_group()
+    assert session.stop == "time"  # a spent budget stays stopped
+
+
+def test_shared_pull_request_list_names_the_group_whose_share_ran_out(tmp_path):
+    report = _limited(
+        tmp_path, BusyGitHub(quiet=0, pull_pages=6), groups=("pr-checks", "reviews"),
+        clock=_Clock(step=10.0), max_seconds=60,
+    )  # fmt: skip
+    groups = report["github"]["repositories"][0]["groups"]
+    for name in ("pr-checks", "reviews"):
+        assert "the pr-checks group's share of the time budget" in groups[name]["reason"]
+
+
 def test_time_budget_keeps_read_groups_and_skips_the_rest_with_reasons(tmp_path):
-    # Every GitHub request takes 10 seconds; the budget of 200 seconds runs out while the
-    # workflow runs are read.
-    clock = _Clock(step=10.0)
+    # Every GitHub request takes 10 seconds, until one slow answer while the workflow runs are
+    # read uses up the whole budget.
+    clock = _Clock(step=2.0)
     lines = []
-    fake = BusyGitHub(quiet=0)
+
+    class SlowRuns(BusyGitHub):
+        def _meta(self):
+            if len(self.calls) == 20:
+                clock.now += 300
+            return super()._meta()
+
+    fake = SlowRuns(quiet=0)
     report = _limited(
         tmp_path, fake, groups=("branch-policies", "pipelines", "pr-checks", "governance"),
         clock=clock, lines=lines, max_seconds=200,
