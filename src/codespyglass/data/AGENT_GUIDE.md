@@ -239,7 +239,7 @@ Ask: *"Where should the report go? It must be outside the code folder."* Suggest
 - Never read the saved credentials file or any `.env` file.
 - Give the person the exact command to run **in their own terminal**, with hidden input, and wait for them to say it is done. If your harness lets the person run a shell command inside this session (some use a prefix character), you may mention that as a convenience; do not assume any particular syntax.
 
-Saved credentials live in an owner-only `.env` in the tool's settings folder (`~/Library/Application Support/CodeSpyglass/.env` on macOS, `%APPDATA%\CodeSpyglass\.env` on Windows, `~/.config/codespyglass/.env` on Linux, or under `$CODESPYGLASS_CONFIG_DIR`). Lookup order: a value typed this run, the environment, that file, then a `.env` in the launch folder. A `.env` inside the scanned project is never read. Saved values stay in memory and are not passed to child processes. Accepted names: `ADO_TOKEN`, `ANTHROPIC_API_KEY`, `GITHUB_TOKEN`, `GH_TOKEN`. `codespyglass credentials set` needs an interactive terminal, so you cannot run it for them.
+Saved credentials live in an owner-only `.env` in the tool's settings folder (`~/Library/Application Support/CodeSpyglass/.env` on macOS, `%APPDATA%\CodeSpyglass\.env` on Windows, `~/.config/codespyglass/.env` on Linux, or under `$CODESPYGLASS_CONFIG_DIR`). Lookup order: a value typed this run, the environment, that file, then a `.env` in the launch folder. A `.env` inside the scanned project is never read. Saved values stay in memory and are not passed to child processes. Accepted names: `ADO_TOKEN`, `ANTHROPIC_API_KEY`, `GITHUB_TOKEN`, `GH_TOKEN`, `ZENDESK_API_TOKEN`. `codespyglass credentials set` needs an interactive terminal, so you cannot run it for them.
 
 ### Azure DevOps
 
@@ -271,6 +271,10 @@ Preferred: they run `gh auth login` themselves. Token lookup order: `GITHUB_TOKE
 ### Anthropic API key (only for `--llm anthropic-api`)
 
 They create a key in the Claude Console (`https://platform.claude.com/keys/api-keys`; shown once) and run `codespyglass credentials set ANTHROPIC_API_KEY` themselves. For `claude-cli` nothing is saved; they only need to be signed in to Claude Code.
+
+### Zendesk Support (only for `codespyglass integrate zendesk`)
+
+Only if the person asks for support-ticket flow. An admin creates an API token in Admin Center > Apps and integrations > APIs > API tokens (shown once); the person runs `codespyglass credentials set ZENDESK_API_TOKEN` themselves. You then run `codespyglass integrate zendesk SUBDOMAIN --email USER_EMAIL --since ... --until ... --output ...` with the subdomain only (`acme` for `acme.zendesk.com`) and the email of the Zendesk user the token acts as (an agent who can view the tickets; windows above 1,000 tickets are read fastest with an admin). It keeps counts, dates, durations and status groups only, never ticket text, ids or identities. See [Zendesk Support tickets](README.md#zendesk-support-tickets).
 
 ### Verify without revealing anything
 

@@ -40,6 +40,7 @@ The launchers install a verified, pinned runtime and locked dependencies into yo
 - [What the report contains](#what-the-report-contains)
 - [GitHub repositories](#github-repositories) and [Azure DevOps repositories](#azure-devops-ado-repositories)
 - [Running with LLM enhancements](#running-with-llm-enhancements)
+- [Zendesk Support tickets](#zendesk-support-tickets)
 - [Assess a public website](#assess-a-public-website)
 - [Advanced installation and language coverage](#advanced-installation-and-language-coverage)
 - [Command-line usage](#command-line-usage), [reading the report](#reading-the-report) and [more capabilities](#more-capabilities)
@@ -257,7 +258,7 @@ Not needed, do not tick: Pull Request Threads (vso.threads_full): Code (Read) al
 ### Saving the token or key in the `.env` file
 
 Instead of exporting it in every shell, you can keep `ADO_TOKEN` (and `ANTHROPIC_API_KEY`,
-`GITHUB_TOKEN` or `GH_TOKEN`) in CodeSpyglass's saved credentials file. The guided flow writes it there
+`GITHUB_TOKEN`, `GH_TOKEN` or `ZENDESK_API_TOKEN`) in CodeSpyglass's saved credentials file. The guided flow writes it there
 when you enter a token, or you can run `codespyglass credentials set ADO_TOKEN` (hidden entry, never on
 the command line). The file is a plain `KEY=value` list:
 
@@ -277,7 +278,7 @@ file yourself.
 
 CodeSpyglass also reads (but never writes) a `.env` in the folder you start it from, so a `.env` next to
 the launcher works. It never reads or writes a `.env` inside the project being scanned, even when
-you start CodeSpyglass from that folder. Only the four names above are read; other lines are ignored.
+you start CodeSpyglass from that folder. Only the five names above are read; other lines are ignored.
 Precedence: a variable set in your environment wins, then the saved credentials file, then the
 launch-folder `.env`. Saved values stay inside CodeSpyglass and are not passed to Git, OSV-Scanner,
 optional tools or the `claude` command. They never appear in reports, `results.json`, run journals
@@ -485,6 +486,50 @@ provider, and check that sending file paths and commit subjects is allowed befor
 `--llm` alone. See [executive brief, insights and AI review](docs/EXECUTIVE_BRIEF.md#where-an-llm-adds-to-the-deterministic-result)
 for the full table of what the model adds, step by step.
 
+## Zendesk Support tickets
+
+`codespyglass integrate zendesk` reads support-ticket flow from one Zendesk Support account:
+tickets created in the window, status groups, created, solved and reopened rates, first-reply and
+resolution times (median and 90th percentile) and the age of tickets still unsolved. It keeps
+counts, dates, durations and status groups only, never ticket subjects, descriptions, comments,
+tags, custom fields, ticket ids, or requester, agent or organisation names and emails. It is opt-in
+and separate from `codespyglass scan`; it sends read-only HTTPS GET requests to
+`<subdomain>.zendesk.com` only, carrying the account email and API token, the date window and fixed
+query parameters.
+
+1. **Pick the user.** The token acts as the Zendesk user whose email you give, with that user's
+   permissions. Use an agent who can view the tickets to measure; a custom role that cannot edit
+   tickets (Enterprise) or a light agent keeps it read-only in practice. CodeSpyglass only reads.
+   Windows of more than 1,000 tickets are read fastest through the incremental export, which
+   Zendesk allows only for admins; with an agent's token CodeSpyglass reads them through Search
+   instead (more requests, and Search omits archived tickets closed more than 120 days ago).
+2. **Create the token.** An admin opens Admin Center > Apps and integrations > APIs > API tokens,
+   turns on token access if it is off, chooses **Add API token**, names it (for example
+   "CodeSpyglass read") and copies it; Zendesk shows it once. See Zendesk's
+   [API token guide](https://support.zendesk.com/hc/en-us/articles/4408889192858). Zendesk has
+   announced that API tokens are being retired in favour of OAuth (unused tokens are deleted after
+   30 days from July 2026); CodeSpyglass supports API tokens today.
+3. **Save it** with hidden entry, never on a command line:
+
+   ```shell
+   codespyglass credentials set ZENDESK_API_TOKEN
+   ```
+
+4. **Run it** with the subdomain only (`acme` for `acme.zendesk.com`) and the user's email
+   (`--email`, or `ZENDESK_EMAIL` in the environment):
+
+   ```shell
+   codespyglass integrate zendesk acme --email analyst@example.com \
+     --since 2026-10-01 --until 2026-12-31 --output hosted/zendesk.json
+   ```
+
+   `--hosted-max-requests N` and `--hosted-max-seconds N` bound the read; once spent, the result
+   is partial, keeps what was read and its coverage record says how much of the window it covers.
+   Rate limits (HTTP 429 with `Retry-After`) are waited out for at most 60 seconds a wait.
+
+Revoke the token in the same Admin Center page when you are done. Details, endpoints and limits:
+[Zendesk Support adapter](docs/INTEGRATIONS.md#zendesk-support-adapter).
+
 ## Assess a public website
 
 For direct website-only CLI runs (outside the guided combined flow), no source
@@ -580,7 +625,7 @@ Metric priorities then use **1 red Must fix; 2 orange Strongly recommend fixing;
 
 **Developer activity.** The [developer dashboard](docs/DEVELOPER_ACTIVITY.md) adds contributor rosters, product and developer filters, monthly commits, commits per repository, changed-area summaries and a sortable language/year additions and removals table across nested repositories. Use `--developer-pseudonyms` for seed-free report-local labels and `--developer-decoder PRIVATE.csv` for an explicit separate identity decoder. Seeded mode uses a seed-scoped encrypted identity map; see [developer identity workflow](docs/DEVELOPER_IDENTITIES.md). GitHub handles require a verified commit association or an exact private Git identity mapping; no handles are guessed.
 
-**Hosted integrations.** GitHub, GitLab, Bitbucket Cloud, Azure DevOps Git and TFVC, Azure Boards, Jira Cloud and YouTrack are separately invoked, explicitly scoped, and write their own JSON artifacts; reviewer and author pseudonymization is available with `--encrypt-developer-identities`. See the [hosted integration capability matrix](docs/INTEGRATIONS.md).
+**Hosted integrations.** GitHub, GitLab, Bitbucket Cloud, Azure DevOps Git and TFVC, Azure Boards, Jira Cloud, YouTrack and [Zendesk Support](#zendesk-support-tickets) (aggregate ticket flow only) are separately invoked, explicitly scoped, and write their own JSON artifacts; reviewer and author pseudonymization is available with `--encrypt-developer-identities`. See the [hosted integration capability matrix](docs/INTEGRATIONS.md).
 
 **Delivery work mix.** The separate `codespyglass delivery` commands keep **Innovation**, **KTLO**, **Maintenance** and **Unknown** labels for a reviewed quarterly work-purpose mix in a private append-only overlay, without changing Git history. Unknown stays in the denominator and weak commit-message signals are not auto-classified. See [quarterly delivery-work classification](docs/DELIVERY_WORK_CLASSIFICATION.md) for commands, the static stacked chart, privacy handling and current scope. To validate a normalized tracker evidence contribution before submitting it, run `codespyglass delivery validate /path/to/evidence.json`; the validator is local only. The schema and [minimal valid example](examples/delivery-tracker/minimal-snapshot.json) are available for contributors.
 

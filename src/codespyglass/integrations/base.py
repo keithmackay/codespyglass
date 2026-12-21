@@ -66,6 +66,7 @@ NOUNS = {
     "jira_cloud": "Jira issues",
     "bitbucket_cloud": "Bitbucket pull requests",
     "youtrack": "YouTrack issues",
+    "zendesk": "Zendesk tickets",
 }
 
 
