@@ -7,15 +7,17 @@ or remote data, only repository paths relative to the scan root.
 
 from __future__ import annotations
 
-import os
 import subprocess
+import time
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
 from codespyglass.git_partial_clone import is_partial_clone
+from codespyglass.git_stream import git_environment
 
 GIT_TIMEOUT_SECONDS = 10
+TOTAL_SECONDS = 30  # for all repositories; the history readers still report each one's state
 MAX_NAMED = 3
 SHALLOW_FIX = "Run git fetch --unshallow, then scan again."
 PARTIAL_FIX = "Run git fetch --refetch or use a full clone, then scan again."
@@ -29,8 +31,6 @@ class CloneState:
 
 
 def _state(root: Path, path: str) -> CloneState:
-    environment = os.environ | {"GIT_NO_LAZY_FETCH": "1", "GIT_TERMINAL_PROMPT": "0"}
-
     def run(*args: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
             ["git", "-C", str(root / path), *args],
@@ -40,7 +40,7 @@ def _state(root: Path, path: str) -> CloneState:
             encoding="utf-8",
             errors="replace",
             timeout=GIT_TIMEOUT_SECONDS,
-            env=environment,
+            env=git_environment(),
         )
 
     try:
@@ -56,7 +56,15 @@ def _state(root: Path, path: str) -> CloneState:
 
 def detect_clone_states(root: Path, paths: Sequence[str]) -> list[CloneState]:
     """The repositories among `paths` that are shallow or partial clones."""
-    return [state for path in paths if (state := _state(root, path)).shallow or state.partial]
+    deadline = time.monotonic() + TOTAL_SECONDS
+    found = []
+    for path in paths:
+        if time.monotonic() >= deadline:
+            break
+        state = _state(root, path)
+        if state.shallow or state.partial:
+            found.append(state)
+    return found
 
 
 def _subject(states: Sequence[CloneState], kind: str) -> str:

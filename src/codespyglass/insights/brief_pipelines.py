@@ -262,7 +262,7 @@ def _coverage_signal(hosted: Mapping[str, Any] | None, t: Thresholds) -> list[Si
         + f", and {len(quiet)} have only {pipeline}s that are disabled or have not run. A CI "
         f"file in the repository proves nothing about runs; this is what {_who(provider)} ran."
         + (
-            f" {unknown} more repositories are not judged: their last-run lookup was incomplete."
+            f" Not judged because their last-run lookup was incomplete: {unknown} more."
             if unknown
             else ""
         )

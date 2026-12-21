@@ -112,6 +112,8 @@ def _code_map(payload: Mapping[str, Any]) -> list[dict[str, Any]]:
         (_int(coverage.get("unread_byte_cap_files")), "past the byte cap", "--graph-max-bytes"),
         (_int(coverage.get("unread_call_site_cap_files")), "past the call cap",
          "--graph-max-call-sites"),
+        (_int(coverage.get("limited_files")), "read, but some calls left out at a cap",
+         "--graph-max-call-sites" if coverage.get("call_site_cap_reached") else ""),
         (_int(coverage.get("unparsed_files")), "not parsed for calls", ""),
         (_int(coverage.get("unread_file_size_files")), "larger than the per-file limit", ""),
         (_int(coverage.get("unread_read_error_files")), "unreadable", ""),
@@ -135,7 +137,8 @@ def _history(
         return []
     delivery = (insights.get("delivery") or {}).get("repositories") or []
     partial = [row for row in [*activity, *delivery] if row.get("status") != "completed"]
-    commits = sum(_int(row.get("commits")) for row in activity)
+    counted = [row["commits"] for row in activity if isinstance(row.get("commits"), int)]
+    commits = sum(counted) if counted else None  # unread history is unknown, not zero
     fixes = [SHALLOW_FIX] * any(state.shallow for state in clones)
     fixes += [PARTIAL_FIX] * any(state.partial for state in clones)
     return [
@@ -151,6 +154,14 @@ def _history(
 def _secrets(payload: Mapping[str, Any], clones: Sequence[CloneState]) -> list[dict[str, Any]]:
     review = payload.get("secrets_crypto_review") or {}
     secrets = review.get("secrets") or {}
+    if not secrets and review.get("status") in {"partial", "failed"}:
+        reason = str(review.get("reason") or "The review did not complete.")
+        return [
+            _row(
+                "secrets", "Secret scan and cryptography review", "files", ["security"], None,
+                None, complete=False, skipped=reason,
+            )
+        ]  # fmt: skip
     rows = []
     for identifier, title, block in (
         ("secrets", "Secret scan (files)", secrets.get("working_tree") or {}),
@@ -169,7 +180,8 @@ def _secrets(payload: Mapping[str, Any], clones: Sequence[CloneState]) -> list[d
                 identifier, title, "text files", ["security"], read,
                 read + sum(count for count, _ in causes),
                 complete=block["status"] == "completed" and not any(n for n, _ in causes),
-                skipped=_counts(causes),
+                skipped=_counts(causes) or ("" if block["status"] == "completed"
+                                            else "The committed files could not all be listed."),
             )
         )  # fmt: skip
     history = secrets.get("history") or {}
@@ -184,12 +196,16 @@ def _secrets(payload: Mapping[str, Any], clones: Sequence[CloneState]) -> list[d
     if state in {"limit_reached", "disabled"}:
         fixes.append("Raise --secret-history-commits.")
     done = state == "completed"
+    read = _int(history.get("commits_scanned"))
+    idle = available - read if done and isinstance(available, int) else 0
     rows.append(
         _row(
             "secret-history", "Secret scan (history)", "commits", ["security"],
-            _int(history.get("commits_scanned")),
+            read,
             available if known and isinstance(available, int) else None,
-            complete=done, skipped="" if done else str(history.get("message") or ""),
+            complete=done,
+            skipped=_counts([(max(0, idle), "without added or changed files, so nothing to check")])
+            if done else str(history.get("message") or ""),
             widen=None if done else _join(fixes) or None,
         )
     )  # fmt: skip
@@ -197,7 +213,9 @@ def _secrets(payload: Mapping[str, Any], clones: Sequence[CloneState]) -> list[d
 
 
 def _advisories(payload: Mapping[str, Any]) -> list[dict[str, Any]]:
-    packages = len(payload.get("dependencies") or [])
+    listed = payload.get("dependencies") or []
+    packages = len(listed)
+    ranged = sum(row.get("version_kind", "resolved") != "resolved" for row in listed)
     status = next(
         (row for row in payload.get("analyzers") or [] if row.get("name") == "vulnerability_lookup"),
         None,
@@ -206,13 +224,14 @@ def _advisories(payload: Mapping[str, Any]) -> list[dict[str, Any]]:
         return []
     state = status.get("status")
     done = state == "completed"
-    # A lookup that ran only in part does not report how many packages it covered.
-    examined = packages if done else None if state == "partial" else 0
+    # The lookup reports neither what a part run covered nor which unpinned packages it matched.
+    examined = (None if ranged else packages) if done else None if state == "partial" else 0
     return [
         _row(
             "advisories", "Known-vulnerability lookup", "packages", ["dependencies"],
             examined, packages, complete=done,
-            skipped="" if done else str(status.get("message") or "The lookup did not complete."),
+            skipped=_counts([(ranged, "without one exact version, which may not have been matched")])
+            if done else str(status.get("message") or "The lookup did not complete."),
             widen="Scan with --vulnerability-scan online."
             if "not enabled" in str(status.get("message"))
             else None,
@@ -230,15 +249,19 @@ def _tools(payload: Mapping[str, Any]) -> list[dict[str, Any]]:
         options = ["--tool-max-files"] * bool(limits.get("files"))
         options += ["--tool-max-bytes"] * bool(limits.get("snapshot_bytes"))
         matched = run.get("matched_files")
-        total = matched - _int(run.get("excluded_binary_files")) if _int(matched) else None
-        done = run.get("status") == "completed"
+        total = (
+            matched - _int(run.get("excluded_binary_files")) if isinstance(matched, int) else None
+        )
+        nothing = matched == 0  # no file of the kinds this tool checks, so nothing was missed
+        done = nothing or run.get("status") == "completed"
         ran = run.get("status") in {"completed", "partial"}
         rows.append(
             _row(
                 f"tool-{tool}", str(run.get("label") or tool), "files",
                 [_TOOL_AREAS.get(tool, "security")],
                 _int(run.get("scanned_files")) if ran else 0, total, complete=done,
-                skipped="" if done else str(run.get("reason") or "The tool did not complete."),
+                skipped="No files of the kinds this tool checks." if nothing
+                else "" if done else str(run.get("reason") or "The tool did not complete."),
                 widen=_raise(options),
             )
         )  # fmt: skip
@@ -259,7 +282,8 @@ def _group_row(host: str, group: str, results: Sequence[Mapping[str, Any]]) -> d
         known = len(windows) == len(results) and all(isinstance(n, int) for n in totals)
         reported = sum(_int(n) for n in totals)
         return _row(
-            f"{host}-{group}", _title(host, group, results), unit, [_area(group)], examined,
+            f"{host}-{group}", _title(host, group, results), unit, [_area(group)],
+            examined or (0 if len(whole) == len(results) else None),
             reported if known else None, complete=len(whole) == len(results), skipped=skipped,
             widen=_raise(_OPTION.findall(skipped)),
         )  # fmt: skip

@@ -7,6 +7,7 @@ from datetime import date
 
 import pytest
 
+from codespyglass.analyzers.secrets_crypto import unavailable_review
 from codespyglass.clone_state import CloneState, clone_notices, detect_clone_states
 from codespyglass.coverage_wording import reported_total, share_phrase, unchecked_text
 from codespyglass.insights.brief import build_brief
@@ -199,3 +200,68 @@ def test_full_clone_has_no_notice_and_partial_clone_is_named(repository, tmp_pat
     assert "Lines changed, commit size" in clone_notices(states)[0]
     many = clone_notices([CloneState(f"r{n}", shallow=True) for n in range(5)])
     assert many[0].startswith("5 repositories are shallow clones (r0, r1, r2 and 2 more)")
+
+
+# --- rows never claim more, or less, than was read ---------------------------------------------
+
+
+def _only(payload, insights=None):
+    (row,) = build_examined(payload, insights or {})["rows"]
+    return row
+
+
+def test_call_cap_inside_the_last_file_is_partial(tmp_path):
+    root = tmp_path / "one"
+    root.mkdir()
+    (root / "a.py").write_text("def f():\n" + "    print(1)\n" * 50)
+    row = _by_id(_scan(root, tmp_path / "out", graph_max_call_sites=5))["code-map"]
+    assert row["status"] == "partial" and "1 read, but some calls left out" in row["skipped"]
+    assert row["widen"] == "Raise --graph-max-call-sites."
+
+
+def test_tool_with_nothing_to_check_is_not_partial():
+    run = {"tool_id": "ruff", "label": "Ruff", "status": "skipped", "matched_files": 0}
+    row = _only({"external_tool_runs": [run]})
+    assert (row["examined"], row["total"], row["status"]) == (0, 0, "complete")
+    missing = _only({"external_tool_runs": [run | {"matched_files": None}]})
+    assert (missing["total"], missing["status"]) == (None, "partial")
+
+
+def test_commits_without_changed_files_are_explained():
+    history = {"state": "completed", "commits_scanned": 2, "commits_available": 3}
+    row = _only({"secrets_crypto_review": {"secrets": {"history": history}}})
+    assert (row["examined"], row["total"], row["status"]) == (2, 3, "complete")
+    assert row["skipped"] == "1 without added or changed files, so nothing to check"
+
+
+def test_unread_history_and_run_windows_are_unknown_not_zero():
+    unread = {"status": "partial", "commits": None, "reason": "Git timed out."}
+    row = _only({"repository_activity": {"repositories": [unread]}})
+    assert row["examined"] is None and row["skipped"] == "Git timed out."
+    group = {"status": "partial", "reason": "Stopped.", "window": {"runs_read": 0}}
+    hosted = {"github": {"repositories": [{"groups": {"pipelines": group}}]}}
+    assert _only({}, {"hosted": hosted})["examined"] is None
+
+
+def test_failed_secret_review_keeps_a_partial_security_row():
+    section = unavailable_review("partial", "Analyzer failed.").section
+    row = _only({"secrets_crypto_review": section})
+    assert row["status"] == "partial" and row["areas"] == ["security"]
+    assert row["skipped"] == "Analyzer failed."
+    skipped = unavailable_review("skipped", "Not requested for this scan.").section
+    assert build_examined({"secrets_crypto_review": skipped}, {})["rows"] == []
+
+
+def test_completed_lookup_does_not_claim_unpinned_packages():
+    status = {"name": "vulnerability_lookup", "status": "completed"}
+    pinned, ranged = {"version_kind": "resolved"}, {"version_kind": "declared"}
+    assert _only({"dependencies": [pinned], "analyzers": [status]})["examined"] == 1
+    row = _only({"dependencies": [pinned, ranged], "analyzers": [status]})
+    assert row["examined"] is None and "1 without one exact version" in row["skipped"]
+
+
+def test_clone_detection_ignores_an_inherited_git_directory(repository, tmp_path, monkeypatch):
+    clone = tmp_path / "shallow"
+    _git(tmp_path, "clone", "-q", "--depth", "1", repository.as_uri(), str(clone))
+    monkeypatch.setenv("GIT_DIR", str(repository / ".git"))
+    assert detect_clone_states(clone, ["."]) == [CloneState(".", shallow=True)]
