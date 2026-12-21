@@ -2069,8 +2069,7 @@ def _advanced_security(state: _Repository) -> tuple[dict[str, Any], str | None]:
         "(Dependabot; code scanning per tool, such as CodeQL; secret scanning), never as one "
         "merged count: open_by_severity is the combined Dependabot and code-scanning total, and "
         "open_by_source has each source's own counts. Secret-scanning alerts have no severity "
-        "and are counted on their own; the path and line of an open alert are kept, where the "
-        "list gives them, to compare with the local secret scan. Each Dependabot and code-scanning alert is classified "
+        "and are counted on their own. Each Dependabot and code-scanning alert is classified "
         "by where its file (or manifest) lives, with the scan's own path rules: application, "
         "test, script or tooling, generated, or vendored and third-party; only application "
         "code (and, for Dependabot, runtime or unknown scope) is graded, and the rest is "
@@ -2080,6 +2079,8 @@ def _advanced_security(state: _Repository) -> tuple[dict[str, Any], str | None]:
         "file path, line, package, scope and age of up to "
         f"{EXAMPLE_CAP} application-code critical and high alerts are kept as examples. Push protection and Dependabot security "
         "updates come from the repository's security settings, which only admins can see. "
+        "The path and line of open secret-scanning alerts are kept, where the list gives them, "
+        "to compare with the local secret scan. "
         "Advisory text, alert messages, code, secret values and alert URLs are not stored. "
         + ALERT_CONTEXT_BASIS,
     }
