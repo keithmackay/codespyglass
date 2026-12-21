@@ -112,7 +112,9 @@ def test_jira_marks_api_failures_and_page_limit_partial(monkeypatch):
     )
     result = adapter.collect("PROJ", "email", "secret", IntegrationConfig("PROJ"))
     assert result.status == "partial"
-    assert "20-page limit" in result.message
+    # The message names the cap in force (patched to one page here), not a fixed "20".
+    assert result.message == "No Jira issues were read; stopped by the configured 1-page limit."
+    assert result.coverage[0]["stop"] == "page_cap" and result.coverage[0]["limit"] == 1
 
     def urlopen(*_args, **_kwargs):
         raise urllib.error.HTTPError(

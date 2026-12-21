@@ -313,11 +313,11 @@ policy groups), a retried call included. `--hosted-max-seconds N` (default 900, 
 stops Azure DevOps requests once that many seconds have passed since the hosted stage began (the
 same clock GitHub uses). The response that uses up the request budget is still used. When either
 runs out: pull requests and work items already read are kept and the repository is `partial` with
-the reason ("Stopped by the request budget (2,000 requests, --hosted-max-requests); only the newest
-1,000 pull requests were collected.", "...; only some work items were read."); a repository whose
-first request was refused is `unavailable` with "Not read: the request budget (...) was used up
-before this repository's pull requests and work items were read." (or "the time budget (...) ran
-out"); in the pipeline and policy groups, a list cut short keeps its pages and its group is
+a window-coverage sentence as the reason ("Read 1,000 pull requests over 120 days (2026-08-22 to
+2026-12-19); the provider did not report a total; stopped by the request budget (2,000 requests,
+--hosted-max-requests).", "Read 200 of 300 work items ...; stopped by ..."); a repository whose
+first request was refused is `unavailable` with "No pull requests or work items were read; stopped
+by the request budget (...)." (or the time budget); in the pipeline and policy groups, a list cut short keeps its pages and its group is
 `partial` with "Stopped by the request budget (...)." appended, a group refused after it had
 started is `unavailable` with "Not collected: stopped by ... before this group was read.", and
 groups (and whole projects) not started are `skipped` with "Not collected: stopped by ... before
@@ -411,8 +411,8 @@ Accepted remotes: `https://[user@]dev.azure.com/ORG/PROJECT/_git/REPO`,
 | `Azure DevOps denied access; check the credential's Code (Read) and Work Items (Read) scopes.` | HTTP 401 or 403: wrong or expired token, a scope missing, the PAT is for a different organization, or the account cannot see the project. |
 | `Azure DevOps project or repository was not found or is not accessible.` | HTTP 404: the remote names a project or repository the credential cannot see; check the `origin` URL spelling. |
 | `Azure DevOps returned a non-JSON response; the credential may be invalid or expired.` | Azure DevOps answered with its sign-in page. Create a new PAT or run `az login` again. |
-| `Azure DevOps rate limit was reached` / `asked CodeSpyglass to slow down` | The result is `partial`; only the newest records were collected. Re-run later or lower `--hosted-review-threads`. |
-| `Stopped by the request budget` / `Not read: the request budget ...` / `stopped by the time budget` | Azure DevOps's own request or time budget ran out; what was read is kept. Re-run with a larger `--hosted-max-requests` or `--hosted-max-seconds`, or lower `--hosted-review-threads`. |
+| `stopped by the API rate limit` / `Azure DevOps rate limit was reached` | Azure DevOps answered HTTP 429 or asked CodeSpyglass to slow down (Retry-After). The result is `partial` and its sentence says how many records were read over which days. Re-run later or lower `--hosted-review-threads`. |
+| `stopped by the request budget` / `No pull requests or work items were read; stopped by ...` / `stopped by the time budget` | Azure DevOps's own request or time budget ran out; what was read is kept. Re-run with a larger `--hosted-max-requests` or `--hosted-max-seconds`, or lower `--hosted-review-threads`. |
 | `Not requested; add --hosted azure-devops to collect it.` | The remote is Azure DevOps but the flag was not given. |
 | `The azure-devops remote address is not in a supported form.` | Use one of the accepted remote forms above. Azure DevOps Server is not accepted. |
 | `Not collected: the credential does not grant Analytics (Read) ...` (or Build, Test Management, Advanced Security) | Code (Read) worked but that optional scope is missing. Add it to the token, or leave it out and accept the gap; `--hosted-signals` stops CodeSpyglass from asking. |

@@ -94,7 +94,11 @@ def test_azure_devops_git_handles_pagination_limit_and_api_failures(monkeypatch)
     )
     result = adapter.collect("org", "project", "repo", IntegrationConfig("repo"), "secret")
     assert result.status == "partial"
-    assert "20-page limit" in result.message
+    # The message names the cap in force (patched to one page here), not a fixed "20".
+    assert result.message == (
+        "Read 1 Azure DevOps pull request over 1 day (2026-01-01 to 2026-01-01); the provider "
+        "did not report a total; stopped by the configured 1-page limit."
+    )
 
     def urlopen(*_args, **_kwargs):
         raise urllib.error.HTTPError("https://dev.azure.com", 401, "secret error", {}, None)

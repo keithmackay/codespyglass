@@ -296,7 +296,7 @@ The tool's own messages (in the terminal or in the report's hosted or AI section
 | `GitHub refused the request or did not find the resource.` | A private repository the token cannot see, or a missing permission. |
 | `The Anthropic API rejected the API key` / `The Anthropic API denied access` | Key wrong, revoked or expired. Create a new one. |
 | `--llm anthropic-api needs an API key in the ANTHROPIC_API_KEY environment variable; it is not set.` | The scan stopped before starting (exit 2). Save a key, rerun. |
-| `... rate limit was reached` | Not a credential problem. Results are partial. Rerun later. |
+| `... rate limit was reached` / `stopped by the API rate limit` | Not a credential problem. Results are partial. Rerun later. |
 
 To **replace** a credential the person runs `codespyglass credentials set NAME` again. To **remove** one, `codespyglass credentials remove NAME`. If the same name is also set in their environment, that value wins; they must update or unset it there.
 
@@ -433,7 +433,8 @@ Offer next steps: rerun with an added option (advisory lookup, extra tools, host
 | Advisory lookup `skipped`: "no supported lockfiles or manifests" | Nothing to check, or the lockfiles are in a hidden folder. Consider `--include-hidden`; the dependency analyzer message counts skipped files. |
 | Hosted result "No remote is configured" or "not in a supported form" | The repository has no GitHub or Azure DevOps Services `origin`. |
 | Hosted result partial with a rate-limit message | Rerun later; for Azure DevOps lower `--hosted-review-threads`. |
-| GitHub or Azure DevOps result partial, skipped or "Not read": "stopped by the request budget" | Rerun with a larger `--hosted-max-requests` (the reason says what was read; each provider has its own budget). "Stopped by the rate-limit reserve" means GitHub's hourly limit is nearly used: rerun after it resets. |
+| Hosted result partial, not read or unavailable (any provider) | Read its `coverage` records in `results.json` (or the brief's "<Noun> (<provider>, <where>) <state>: ..." lines): each says how many records were read of how many matched, over which days of the window, and what stopped it. Report that span; never treat `not_read` or `unavailable` as zero. |
+| GitHub or Azure DevOps result partial, skipped or "Not read" / "No ... were read": "stopped by the request budget" | Rerun with a larger `--hosted-max-requests` (the reason says what was read; each provider has its own budget). "Stopped by the rate-limit reserve" means GitHub's hourly limit is nearly used: rerun after it resets. |
 | GitHub or Azure DevOps result partial or skipped: "stopped by the time budget" / GitHub pipelines "stopped by the run cap" | Rerun with a larger `--hosted-max-seconds` or `--hosted-max-runs`; the reason names the span and runs covered. |
 | AI review failed or partial | `claude` missing or signed out, key rejected, or timeout. The rest of the report is valid. See section 4. |
 | Extra tool unavailable | Not prepared. `codespyglass tools prepare ID`, rerun. |

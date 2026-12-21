@@ -28,6 +28,7 @@ from statistics import median
 from typing import Any
 
 from codespyglass.hosted_budget import Budget
+from codespyglass.hosted_coverage import Coverage, Window, coverage, describe, span_of
 from codespyglass.hosted_paging import StopReason
 from codespyglass.insights.hosted import (
     _AZURE_THROTTLED,
@@ -54,6 +55,7 @@ MAX_REPOSITORY_LOOKUPS = 50
 APPROVAL_SAMPLE = 10
 MAX_ITEM_FAILURES = 2
 WINDOW_DAYS = 365
+RUNS_NOUN = "pipeline runs"
 
 GROUPS = ("branch-policies", "pipelines", "tests", "approvals", "deploys", "advanced-security")
 CODE = "Code (Read)"
@@ -753,11 +755,43 @@ def _pipelines(state: _Project) -> tuple[dict[str, Any], str | None]:
         + " Default-branch runs are runs on the default branch of the pipeline's own "
         "repository. Run durations include approval waits and are not build speed.",
     }
+    record = _run_coverage(state, runs, complete, source == "analytics")
+    data["coverage"] = [record.record(RUNS_NOUN)]
     if window_note:
         notes.append(f"{window_note}; pipeline runs come from the Build API only (recent runs).")
     if not complete:
-        notes.append("Only the first pages of pipeline runs were read.")
+        notes.append(describe(record, RUNS_NOUN))
     return data, " ".join(notes) or None
+
+
+def _list_stop(session: _Session) -> tuple[str, int | None]:
+    """What ended a list that was not read to its end: a budget (and its number), the rate
+    limit, or the page cap."""
+    budget, reason = session.budget, session.budget_stop
+    if budget is not None and reason is not None:
+        return reason, budget.max_requests if reason == StopReason.BUDGET else budget.max_seconds
+    if session.throttled:
+        return StopReason.RATE_LIMITED, None
+    return StopReason.PAGE_CAP, MAX_PAGES
+
+
+def _run_coverage(
+    state: _Project, runs: Sequence[Mapping[str, Any]], complete: bool, analytics: bool
+) -> Coverage:
+    """The pipeline runs' coverage. Analytics runs are filtered to the WINDOW_DAYS window but
+    come in no requested order, so a cut-short read covers no known span; Build API runs (no
+    window, the retained runs) come newest first."""
+    today = state.now.date()
+    window = Window(today - timedelta(days=WINDOW_DAYS), today, WINDOW_DAYS) if analytics else None
+    stop, limit = (None, None) if complete else _list_stop(state.session)
+    covered_from, covered_to = span_of(
+        [run["day"] for run in runs], window, stopped=stop is not None,
+        newest_first=None if analytics else True,
+    )  # fmt: skip
+    return coverage(
+        len(runs), window=window, covered_from=covered_from, covered_to=covered_to,
+        stop=stop, limit=limit,
+    )  # fmt: skip
 
 
 def _pipelines_per_repository(

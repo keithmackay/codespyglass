@@ -2615,3 +2615,72 @@ def test_cli_run_cap_and_time_budget_defaults_reach_the_collector(tmp_path, monk
         enrich.build_insights(tmp_path, {}, [], options)
     assert (seen["max_runs"], seen["max_seconds"]) == (800, 60)
     assert callable(seen["progress"])
+
+
+# --- window coverage (#105): an additive record next to GitHub's own window fields -----------
+
+
+def _run_record(report):
+    pipelines = report["github"]["repositories"][0]["groups"]["pipelines"]
+    (record,) = pipelines["coverage"]
+    assert record["noun"] == "workflow runs"
+    assert record["window"] == {"from": "2025-12-17", "to": "2026-12-17", "days": 365}
+    return pipelines, record
+
+
+def test_run_coverage_of_a_whole_window_is_complete(tmp_path):
+    report = _budgeted(tmp_path, BusyGitHub(quiet=0, runs=_spread(2500, 1, 10)),
+                       groups=("pipelines",))  # fmt: skip
+    pipelines, record = _run_record(report)
+    assert (record["state"], record["matched"], record["read"], record["stop"]) == (
+        "complete", 2500, 2500, None,
+    )  # fmt: skip
+    assert (record["covered_from"], record["covered_to"], record["covered_days"]) == (
+        "2025-12-17", "2026-12-17", 365,
+    )  # fmt: skip
+    assert pipelines["window"]["complete"] is True  # GitHub's own field agrees
+
+
+def test_run_coverage_of_a_budget_stop_names_the_span_and_the_budget(tmp_path):
+    fake = BusyGitHub(quiet=0, runs=_spread(2500, 1, 10))
+    pipelines, record = _run_record(
+        _budgeted(tmp_path, fake, groups=("pipelines",), max_requests=9)
+    )
+    assert (record["state"], record["stop"], record["limit"]) == ("partial", "budget", 9)
+    assert record["sentence"] == (
+        "Read 296 of 2,500 workflow runs over 31 of 365 days (2026-11-17 to 2026-12-17); "
+        "stopped by the request budget (9 requests, --hosted-max-requests)."
+    )
+    # GitHub's reason keeps its own wording.
+    assert pipelines["reason"].startswith("Workflow runs created from 2026-11-17 to 2026-12-17")
+
+
+def test_run_coverage_of_the_run_cap_and_of_a_truncated_day(tmp_path):
+    fake = BusyGitHub(quiet=0, runs=_spread(12000, 1, 40))
+    _, record = _run_record(_limited(tmp_path, fake, groups=("pipelines",), max_runs=500))
+    assert (record["state"], record["stop"], record["limit"], record["read"]) == (
+        "partial", "row_limit", 500, 461,
+    )  # fmt: skip
+    assert record["sentence"].endswith(
+        "over 13 of 365 days (2026-12-05 to 2026-12-17); stopped by the result cap of 500 "
+        "workflow runs."
+    )
+    busy_day = [_run(9000 + i, 1, "pull_request", PLANTED[3], "success", 2 + i * 0.0003)
+                for i in range(1300)]  # fmt: skip
+    report = _budgeted(tmp_path / "busy", BusyGitHub(quiet=0, runs=busy_day),
+                       groups=("pipelines",))  # fmt: skip
+    _, truncated = _run_record(report)
+    # A day above GitHub's per-query limit: nothing stopped the read, but fewer were read.
+    assert (truncated["state"], truncated["stop"]) == ("partial", None)
+    assert truncated["read"] < truncated["matched"]
+    assert truncated["sentence"].endswith("; the provider returned fewer than it reported.")
+
+
+def test_run_coverage_of_a_time_stop(tmp_path):
+    report = _limited(tmp_path, BusyGitHub(quiet=0), groups=("branch-policies", "pipelines"),
+                      clock=_Clock(step=10.0), max_seconds=200)  # fmt: skip
+    _, record = _run_record(report)
+    assert (record["state"], record["stop"], record["limit"]) == ("partial", "time", 200)
+    assert record["sentence"].endswith(
+        "stopped by the time budget (200 seconds, --hosted-max-seconds)."
+    )
