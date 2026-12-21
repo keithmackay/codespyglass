@@ -333,8 +333,14 @@ def _check(result: IntegrationResult, *, state: str, stop: str, read: int, limit
 def test_jira_page_cap_and_rate_limit(monkeypatch):
     adapter = JiraCloudAdapter("https://example.atlassian.net")
     monkeypatch.setattr("codespyglass.integrations.jira.MAX_PAGES", 2)
-    page = {"issues": [{"key": "A-1", "fields": {"created": STAMP}}], "nextPageToken": "n"}
-    monkeypatch.setattr(adapter, "_get_json", lambda *_a: (page, "completed", None))
+    pages = iter(range(1, 10))
+
+    def page(*_a):  # a new issue and a new token on every page (repeats are de-duplicated)
+        n = next(pages)
+        return {"issues": [{"key": f"A-{n}", "fields": {"created": STAMP}}],
+                "nextPageToken": f"n{n}"}, "completed", None  # fmt: skip
+
+    monkeypatch.setattr(adapter, "_get_json", page)
     capped = adapter.collect("A", "me", "secret", WINDOW)
     record = _check(capped, state="partial", stop="page_cap", read=2, limit=2)
     assert (
@@ -347,7 +353,9 @@ def test_jira_page_cap_and_rate_limit(monkeypatch):
     )
     monkeypatch.undo()
     _rate_limited("jira", monkeypatch)
-    limited = JiraCloudAdapter("https://example.atlassian.net").collect("A", "me", "x", WINDOW)
+    limited = JiraCloudAdapter("https://example.atlassian.net", sleep=NO_SLEEP).collect(
+        "A", "me", "x", WINDOW
+    )
     _check(limited, state="not_read", stop="rate_limited", read=0)
     assert limited.message == (
         "No Jira issues were read for the 31-day window (2026-01-01 to 2026-01-31); stopped by "
