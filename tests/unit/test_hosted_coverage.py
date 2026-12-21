@@ -357,16 +357,17 @@ def test_jira_page_cap_and_rate_limit(monkeypatch):
 
 def test_youtrack_page_cap_and_rate_limit(monkeypatch):
     adapter = YouTrackAdapter("https://yt.example.com")
-    monkeypatch.setattr("codespyglass.integrations.youtrack.MAX_PAGES", 1)
+    monkeypatch.setattr("codespyglass.integrations.youtrack.SLICE_PAGES", 1)
     monkeypatch.setattr("codespyglass.integrations.youtrack.PAGE_SIZE", 2)
     rows = [{"idReadable": f"P-{n}", "created": 1_768_903_200_000} for n in range(2)]
     monkeypatch.setattr(adapter, "_get_issues", lambda *_a: (rows, "completed", None))
     record = _check(adapter.collect("P", "secret", WINDOW), state="partial", stop="page_cap",
                     read=2, limit=1)  # fmt: skip
-    assert record["covered_from"] is None  # no documented order, so no known span
+    # Read newest first (`sort by: created desc`): the oldest issue read to the window's end.
+    assert (record["covered_from"], record["covered_to"]) == ("2026-01-20", "2026-01-31")
     monkeypatch.undo()
     _rate_limited("youtrack", monkeypatch)
-    result = YouTrackAdapter("https://yt.example.com").collect("P", "x", WINDOW)
+    result = YouTrackAdapter("https://yt.example.com", sleep=NO_SLEEP).collect("P", "x", WINDOW)
     assert (
         "stopped by the API rate limit"
         in _check(result, state="not_read", stop="rate_limited", read=0)["sentence"]
