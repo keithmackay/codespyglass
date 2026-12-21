@@ -28,6 +28,7 @@ from codespyglass.languages.runner import LIMITATIONS, SourceAnalysis, summaries
 from codespyglass.models import AnalyzerStatus, Finding, MetricAssessment, MetricCoverage, ScanScope
 from codespyglass.priorities import PriorityAssessment, build_priority_assessments
 from codespyglass.renderers.advisory_details import advisory_anchor, render_advisory_preview
+from codespyglass.renderers.ai_readiness import render_ai_readiness_html
 from codespyglass.renderers.brief import (
     BRIEF_SCRIPT,
     BRIEF_STYLE,
@@ -757,6 +758,7 @@ def render_html_report(
                 resolve_priority_ref(f"finding:{rule_id}") or "#evidence-explorer"
             ),
         ),
+        render_ai_readiness_html(saved_header.get("ai_readiness"), escape=_e),
         render_language_scorecards(project_structure, escape=_e),
         render_external_tool_results(external_tool_runs or (), escape=_e),
         render_missing_evidence(

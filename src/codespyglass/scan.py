@@ -16,6 +16,7 @@ from time import perf_counter
 from typing import Any, ParamSpec, TypeVar, cast
 
 from codespyglass.analyzer_reasons import record_reasons
+from codespyglass.analyzers.ai_readiness import analyze_ai_readiness
 from codespyglass.analyzers.application_layers import (
     LayerClassification,
     classify_application_layers,
@@ -204,6 +205,15 @@ def _run_isolated(
             limitations=["Other analyzer results may still be available in this scan."],
         )
         return fallback, status, finding
+
+
+def _ai_readiness_message(section: dict[str, Any] | None) -> str:
+    if not section or section.get("score") is None:
+        return "No AI readiness signal had enough evidence to grade."
+    return (
+        f"AI readiness grade {section.get('grade')} ({section.get('score')}/100); "
+        "graded separately from code quality."
+    )
 
 
 def _build_insights(
@@ -477,6 +487,7 @@ def write_scan(
         "secrets_crypto": ("security",),
         "project_license_files": ("licenses",),
         "tests_docs_discovery": ("tests", "documentation"),
+        "ai_readiness": ("ai-readiness",),
         "git_history": ("repository",),
         "process_artifacts": ("repository",),
         "dependency_inventory": ("dependencies", "licenses", "architecture"),
@@ -730,6 +741,11 @@ def write_scan(
         ),
     )
     language_results, language_findings, sql_selection = language_bundle
+    ai_readiness, ai_readiness_error, ai_readiness_failure = run_selected(
+        "ai_readiness",
+        lambda: analyze_ai_readiness(root, items, language_results),
+        cast(dict[str, Any] | None, None),
+    )
     application_layers, layer_error, layer_failure = run_selected(
         "application_layer_context",
         lambda: classify_application_layers(items),
@@ -1100,6 +1116,7 @@ def write_scan(
             complexity_failure,
             license_failure,
             tests_docs_failure,
+            ai_readiness_failure,
             git_failure,
             process_failure,
             developer_failure,
@@ -1173,6 +1190,12 @@ def write_scan(
             name="tests_docs_discovery",
             status=tests_docs_status,
             message=tests_docs_message(tests_docs_findings),
+        ),
+        ai_readiness_error
+        or AnalyzerStatus(
+            name="ai_readiness",
+            status="completed",
+            message=_ai_readiness_message(ai_readiness),
         ),
         git_error
         or AnalyzerStatus(
@@ -1629,6 +1652,7 @@ def write_scan(
         scan_timing=scan_timing,
         run_contact=run_contact,
         secrets_crypto=secrets_crypto.section,
+        ai_readiness=ai_readiness,
     )
     insights = _build_insights(
         root,
@@ -1712,6 +1736,7 @@ def write_scan(
                 work_mix_estimate=((insights or {}).get("delivery") or {}).get("work_mix_estimate"),
                 insights=insights,
                 secrets_crypto=secrets_crypto.section,
+                ai_readiness=ai_readiness,
             ),
             False,
         ),
