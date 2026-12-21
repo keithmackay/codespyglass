@@ -288,10 +288,14 @@ def build_insights(
         ).items()
     }
     hotspots = _hotspots(metrics, collection.file_stats, thresholds)
+    payload = {
+        **payload,
+        "priority_assessments": _priorities_with_host_evidence(payload, hosted),
+    }
     knowledge = _knowledge(graph, thresholds)
     hidden = _hidden_coupling(collection.report.get("co_change") or [], assignments, graph)
     brief = build_brief(
-        _priorities_with_host_evidence(payload, hosted),
+        payload.get("priority_assessments") or [],
         delivery=collection.report,
         hosted=hosted,
         module_graph=graph,
