@@ -12,14 +12,6 @@ from pathlib import Path
 from typing import Any, Literal
 
 from codespyglass.advisories import AdvisoryOverview, advisory_url, cve_ids, cve_overviews
-from codespyglass.advisory_fixes import (
-    BumpKind,
-    FixStatus,
-    Interval,
-    affected_intervals,
-    bump_kind,
-    fixed_release,
-)
 from codespyglass.advisory_severity import advisory_severity
 from codespyglass.analyzers.dependencies import Dependency
 from codespyglass.file_classification import code_origin
@@ -44,18 +36,18 @@ class Vulnerability:
     source: str = "OSV.dev via OSV-Scanner"
     # "vendored" when the source lockfile is in a vendored folder (--vendored or conventional).
     origin: str = "first_party"
-    cvss_score: float | None = None
-    cvss_vector: str | None = None
-    severity_source: str | None = None
     # The release that ends the affected range holding ``version``; see advisory_fixes.
     fixed_version: str | None = None
-    fix_status: FixStatus = "unknown"
-    bump_kind: BumpKind | None = None
+    fix_status: str = "unknown"  # fixed, none or unknown
+    bump_kind: str | None = None
     # From lockfile edges and source imports after the scan; None when not determined.
     direct: bool | None = None
     first_party_import: str | None = None
     # Structured ranges for this package, kept out of results.json (see affected_ranges).
-    affected_intervals: tuple[Interval, ...] = ()
+    affected_intervals: tuple[tuple[str | None, str | None, bool], ...] = ()
+    cvss_score: float | None = None
+    cvss_vector: str | None = None
+    severity_source: str | None = None
     # The shared classifier's label for the source lockfile: team, vendored, generated
     # or unknown, with its reason. Metadata only; it never removes a match.
     code_origin: str = "unknown"
@@ -574,6 +566,8 @@ _ORIGIN_RANK = {"team": 0, "unknown": 1, "generated": 2, "vendored": 3}
 
 def normalize_osv_results(payload: dict[str, Any], root: Path) -> list[Vulnerability]:
     """Extract stable, report-ready vulnerability records from OSV-Scanner JSON."""
+    from codespyglass.advisory_fixes import affected_intervals, bump_kind, fixed_release
+
     normalized: dict[tuple[str, str, str, str], Vulnerability] = {}
     for result in payload.get("results", []):
         if not isinstance(result, dict):

@@ -56,7 +56,7 @@ def render_advisory_preview(
         f'<p><a href="#evidence-explorer" data-explorer-section="vulnerabilities">Browse all {len(ordered):,} advisory matches with search and filters</a></p>',
         '<div class="table-wrap" role="group" aria-label="Known vulnerability results table" tabindex="0">',
         '<table><thead><tr><th scope="col">Package / installed version</th><th scope="col">Severity</th>',
-        '<th scope="col">CVE overview</th><th scope="col">Fixed release</th>',
+        '<th scope="col">CVE overview</th><th scope="col">Published fixed versions</th>',
         '<th scope="col">Where found / advisory details</th></tr></thead><tbody>',
     ]
     for item in ordered[:limit]:
@@ -78,17 +78,19 @@ def render_advisory_preview(
                 f'<tr id="{advisory_anchor(item)}">',
                 f'<th scope="row">{e(item.package)}@{e(item.version)}<br><small>{e(item.ecosystem)}</small></th>',
                 f"<td>{e(item.severity or 'Not supplied')}</td><td>{cves}</td>",
-                (
-                    f"<td>{e(fix_text(item.fix_status, item.fixed_version, item.bump_kind, item.fixed_versions))}"
-                    f"<br><small>{e(relation_text(item.direct))}; imported: "
-                    f"{e(import_text(item.first_party_import).lower())} (inferred)</small></td>"
-                ),
+                f"<td>{e(', '.join(item.fixed_versions) or 'No fixed version supplied')}</td>",
                 f'<td><span class="path">{e(item.source_path or "Source manifest not supplied")}</span>'
                 + ("<br><strong>In vendored code</strong>" if item.vendored else "")
                 + (
                     "<br>" + origin_badge_html(item.code_origin, item.code_origin_reason, e)
                     if item.source_path and item.code_origin != "team"
                     else ""
+                ),
+                (
+                    "<br><strong>Fix for this version:</strong> "
+                    f"{e(fix_text(item.fix_status, item.fixed_version, item.bump_kind))}; "
+                    f"{e(relation_text(item.direct))}; imported: "
+                    f"{e(import_text(item.first_party_import).lower())} (inferred)"
                 ),
                 f"<br>{primary}<details><summary>Why flagged and affected versions</summary>",
                 f"<p>{e(item.summary or 'No advisory description was supplied. Open the advisory overview for details.')}</p>",
@@ -104,7 +106,6 @@ def render_advisory_preview(
         out.extend(
             [
                 "</ul>",
-                f"<p><strong>All published fixed versions:</strong> {e(', '.join(item.fixed_versions) or 'None supplied')}</p>",
                 f"<p><strong>Advisory updated:</strong> {e(item.modified or 'Not supplied')}</p>",
                 "</details></td></tr>",
             ]
