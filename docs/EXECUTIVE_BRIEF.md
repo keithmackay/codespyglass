@@ -502,25 +502,35 @@ most 1,000 runs when the query is filtered by `actor`, `branch`, `check_suite_id
 `event`, `head_sha` or `status`; paging ends there without an error, while `total_count` still
 gives the number that matched. A real scan of a busy repository once read exactly 1,000 runs, one
 day of a 365-day window, and reported it as the year. The pipelines group therefore reads the run
-window in `created=A..B` date slices: the whole window first (one request for most repositories),
-and any slice whose `total_count` is above 1,000 is halved after its first page, the newer half
-first, down to one day. Runs are deduplicated by id. A day that alone has more than 1,000 runs keeps
-its newest 1,000 and is listed in `window.truncated_days` (`day`, `runs_read`, `runs_total`); the
-group is `partial` with a reason naming those days, and the default branch's own runs
-(`branch=<default>`, sliced the same way) are read for the covered span so default-branch health
-counts the runs the busy day hid. A list without a `total_count` that ends at exactly 1,000 rows is
-treated as cut there. Every slice draws from the request budget. When the budget, the reserve, a
-timeout or the safety bound stops the reading, the days after the oldest run of the interrupted
-slice were read in full (the list is newest first); every statistic (default-branch health, events,
+window in `created=A..B` slices: the whole window first (one request for most repositories), and
+any slice whose `total_count` is above 1,000 is halved after its first page, the newer half first,
+by whole days (`created=2026-12-01..2026-12-15`), then a busy day by whole hours and an hour by
+minutes, down to one minute. Parts of a day use UTC timestamps,
+`created=2026-12-15T13:00:00Z..2026-12-15T13:59:59Z`: GitHub's
+[search date syntax](https://docs.github.com/en/search-github/getting-started-with-searching-on-github/understanding-the-search-syntax#query-for-dates)
+accepts `THH:MM:SS` times with `Z` and both ends of a range are inclusive, so each range ends on
+its slice's last second; run times have one-second resolution, so neighbouring slices share no run
+and leave none out. Runs are deduplicated by id. A minute that alone has more than 1,000 runs keeps
+its newest 1,000 and is listed in `window.truncated_days` (`day`, `from`, `to`, `runs_read`,
+`runs_total`); the group is `partial` with a reason naming those minutes, and the default branch's
+own runs (`branch=<default>`, sliced the same way) are read for the covered span so default-branch
+health counts the runs the busy minute hid. A list without a `total_count` that ends at exactly
+1,000 rows is treated as cut there, and so is a slice whose `total_count` is below the rows it
+returned (GitHub's count is then not trusted). Every slice draws from the request budget. When the
+budget, the reserve, a timeout or the safety bound stops the reading, the minutes after the oldest
+run of the interrupted slice were read in full (the list is newest first); statistics use whole
+days, so the span starts at the next midnight, and every statistic (default-branch health, events,
 queue and run seconds, reruns) is computed on that newest contiguous span only, and the reason says
 so, for example "Workflow runs created from 2026-11-17 to 2026-12-17 were read in full (31 of the
 365-day window; 296 runs of the 2,500 GitHub reported for the window); stopped by the request
 budget (9 requests, --hosted-max-requests). Run statistics and default-branch health cover
 2026-11-17 to 2026-12-17 only." The `window` block records `from` (the start of the span read in
 full; the oldest run when the whole window was read), `to`, `requested_days`, `covered_days`,
-`complete` (false when a stop, a truncated day or a `total_count` above the runs read left runs
-out), `runs_total` (GitHub's `total_count` for the window), `runs_read` (the runs the statistics
-use), `truncated_days` and `long_window`, which is true only when `covered_days` is at least 90.
+`complete` (false when a stop, a truncated minute or a `total_count` above the runs read left runs
+out), `runs_total` (the sum of GitHub's `total_count` over the slices read, never below
+`runs_read`; a slice a stop left unread counts through its parent's `total_count`; `null` when
+unknown, with `runs_total_reason`), `runs_read` (the runs the statistics use), `truncated_days`
+and `long_window`, which is true only when `covered_days` is at least 90.
 
 **Run cap.** `--hosted-max-runs N` (default 5,000, at most 1,000,000) caps the workflow runs read
 for pipeline statistics. Slices and pages are read newest first, so once N runs are kept no older
@@ -571,7 +581,7 @@ retried, since a smaller page cannot help. Other errors (any 4xx, and 500) are n
 | Group (`--hosted-signals`) | Permission (fine-grained) | Calls | Stored | In the brief |
 |---|---|---|---|---|
 | `branch-policies` | Metadata (Read); Administration (Read) adds classic details | `GET /branches/{default}`, `GET /rules/branches/{default}`, `GET /branches/{default}/protection` only when the branch is protected | required status checks, required approving reviews and count, code-owner review, conversation resolution, signed commits, linear history, force pushes, admin enforcement (classic only), active rule count | Merge-gate signal (shared); Merge gates tile |
-| `pipelines` | Actions (Read) | `GET /actions/workflows`, `GET /actions/runs?created=A..B` in date slices (the whole 365-day window, then halves of any slice over GitHub's 1,000-result limit, down to one day; Link pages within each slice), the default-branch runs by `branch=` (sliced the same way) only when a day was over the limit, `GET /actions/workflows/{id}/runs?per_page=1` for every quiet workflow, log retention (admin, optional) | workflows active, disabled, GitHub-managed; last-run buckets; runs by event; default-branch runs, failed and canceled shares, failure-to-next-success time; queue and run time median and p90 | CI coverage, silent pipelines, default-branch health and recovery (shared); CI workflows and Default branch health tiles |
+| `pipelines` | Actions (Read) | `GET /actions/workflows`, `GET /actions/runs?created=A..B` in slices (the whole 365-day window, then halves of any slice over GitHub's 1,000-result limit by days, then hours, then minutes with UTC timestamp ranges, down to one minute; Link pages within each slice), the default-branch runs by `branch=` (sliced the same way) only when a minute was over the limit, `GET /actions/workflows/{id}/runs?per_page=1` for every quiet workflow, log retention (admin, optional) | workflows active, disabled, GitHub-managed; last-run buckets; runs by event; default-branch runs, failed and canceled shares, failure-to-next-success time; queue and run time median and p90 | CI coverage, silent pipelines, default-branch health and recovery (shared); CI workflows and Default branch health tiles |
 | `pr-checks` | Pull requests, Checks and Commit statuses (Read) | one GraphQL query of merged pull requests (50 per page, newest first, paged back to the start of the `pr_checks.window_days` window) with `commits(last:1){statusCheckRollup}`, reviews and review threads | per merged pull request into the default branch: passed, failing, no checks or not finished at merge; fork count; check-app slugs that are product names | "Pull requests merge without passing checks"; Checks at merge tile |
 | `reviews` | Pull requests (Read) | the same query | changes requested at merge, unresolved threads, approval-to-merge time, first-time contributor share | "Pull requests merge with open review concerns" |
 | `tests` | Checks (Read), Actions (Read) | GraphQL default-branch history of the window (all commits, 100 per page) with check rollups; `GET /actions/artifacts` (newest 100) | test-like checks from non-pull-request runs and their failures; merged pull requests that passed a test-like check before merge; coverage apps; report-like artifact count | Test evidence tile only (heuristic) |

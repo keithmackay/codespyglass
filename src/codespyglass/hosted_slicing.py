@@ -5,7 +5,9 @@ filtered workflow-run list stops at 1,000) and end paging there without an error
 that can filter by creation date can still read a whole window: `read_slices` asks for the
 whole window first and halves any slice whose match count is above the ceiling, the newer
 half read first, down to a minimum slice (one day by default; a divisor of a day, such as one
-hour, where the provider accepts timestamps). A minimum slice still above the ceiling keeps
+hour or one minute, where the provider accepts timestamps). A slice longer than a day is halved
+by whole days, one longer than an hour by whole hours (when the minimum divides an hour), and
+anything shorter by the minimum, so a busy day is split into hours before minutes. A minimum slice still above the ceiling keeps
 the rows the provider returns and is reported as truncated, never hidden.
 
 The provider supplies only what is its own:
@@ -36,6 +38,7 @@ from codespyglass.hosted_paging import PageResult, Stopped, StopReason
 
 DAY = timedelta(days=1)
 HOUR = timedelta(hours=1)
+MINUTE = timedelta(minutes=1)
 ROW_LIMIT = "row_limit"  # the default stop value when `max_rows` ends the read
 MALFORMED_SLICE = "The service returned a slice CodeSpyglass could not read."
 
@@ -63,6 +66,15 @@ def floor_to(moment: datetime, unit: timedelta) -> datetime:
     moment = utc(moment)
     midnight = _midnight(moment.date())
     return moment - (moment - midnight) % unit
+
+
+def _split_unit(length: timedelta, minimum: timedelta) -> timedelta:
+    """The unit a slice of `length` is halved by: a day, then an hour, then `minimum`."""
+    if length > DAY:
+        return DAY
+    if length > HOUR and minimum < HOUR and not HOUR % minimum:
+        return HOUR
+    return minimum
 
 
 def _check_unit(unit: timedelta) -> None:
@@ -124,9 +136,10 @@ class Slice:
         return self.length > minimum
 
     def halves(self, minimum: timedelta = DAY) -> tuple[Slice, Slice]:
-        """The older and newer half: split by whole days while longer than a day, else by
-        `minimum`; the older half takes the middle unit of an odd count."""
-        unit = DAY if self.length > DAY else minimum
+        """The older and newer half: split by whole days while longer than a day, then by whole
+        hours while longer than an hour (when `minimum` divides an hour), else by `minimum`;
+        the older half takes the middle unit of an odd count."""
+        unit = _split_unit(self.length, minimum)
         count = -(-self.length // unit)  # units, a partial last one included
         middle = self.start + ((count - 1) // 2 + 1) * unit
         return Slice(self.start, middle), Slice(middle, self.stop)
