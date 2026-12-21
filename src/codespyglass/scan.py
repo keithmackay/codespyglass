@@ -17,6 +17,7 @@ from typing import Any, ParamSpec, TypeVar, cast
 
 from codespyglass.advisory_exceptions import (
     ExceptionFile,
+    ExceptionOutcome,
     annotate_assessments,
     apply_exceptions,
     detect_exception_files,
@@ -1106,44 +1107,40 @@ def write_scan(
         )
     )
     vulnerability_result, vulnerability_error, vulnerability_failure = vulnerability_run
-    exceptions_section: dict[str, Any] | None = None
+    exceptions = ExceptionOutcome(vulnerability_result.vulnerabilities)
+    exceptions_error: AnalyzerStatus | None = None
+    exceptions_failure: Finding | None = None
     if vulnerability_mode is not None and wanted("dependencies"):
         manifests = {path for item in dependencies for path in item.source_paths}
         manifests.update(item.source_path for item in dependencies)
         manifests.update(
             path for path in dependency_scope or () if path.rpartition("/")[2] == "osv-scanner.toml"
         )
-        outcome = apply_exceptions(
-            root,
-            vulnerability_result,
-            [
-                *named_exceptions,
-                *_inherited_exceptions,
-                *detect_exception_files(root, manifests, excludes),
-            ],
-            today=started_at.date(),
-            rescan=lambda config: run_osv_scanner(
+        exceptions, exceptions_error, exceptions_failure = _run_isolated(
+            "advisory_exceptions",
+            lambda: apply_exceptions(
                 root,
-                executable=osv_scanner,
-                timeout_seconds=lookup_timeout,
-                scope_paths=dependency_scope,
-                mode=vulnerability_mode,
-                dependencies=dependencies,
-                config=config,
-            ),
-        )
-        exceptions_section = outcome.section
-        if exceptions_section is not None:
-            notes = [
-                vulnerability_result.message,
-                exceptions_note(exceptions_section),
-                *exceptions_section["notes"],
-            ]
-            vulnerability_result = replace(
                 vulnerability_result,
-                vulnerabilities=outcome.open,
-                message=" ".join(note for note in notes if note) or None,
-            )
+                [
+                    *named_exceptions,
+                    *_inherited_exceptions,
+                    *detect_exception_files(root, manifests, excludes),
+                ],
+                today=started_at.date(),
+                rescan=lambda config: run_osv_scanner(
+                    root,
+                    executable=osv_scanner,
+                    timeout_seconds=lookup_timeout,
+                    scope_paths=dependency_scope,
+                    mode=vulnerability_mode,
+                    dependencies=dependencies,
+                    config=config,
+                ),
+            ),
+            exceptions,
+        )
+        vulnerability_result = replace(vulnerability_result, vulnerabilities=exceptions.open)
+    exceptions_section = exceptions.section
     lookup_seconds = perf_counter() - lookup_started if vulnerability_mode is not None else 0.0
     analyzer_failures = [
         failure
@@ -1160,6 +1157,7 @@ def write_scan(
             dependency_failure,
             declared_license_failure,
             vulnerability_failure,
+            exceptions_failure,
             security_failure,
             secrets_crypto_failure,
             layer_failure,
@@ -1207,6 +1205,11 @@ def write_scan(
                 else ""
             )
             + (f" {vulnerability_result.message}" if vulnerability_result.message else "")
+        )
+    if exceptions_section is not None:
+        exception_notes = [exceptions_note(exceptions_section), *exceptions_section["notes"]]
+        vulnerability_message = " ".join(
+            note for note in (vulnerability_message, *exception_notes) if note
         )
     analyzers = [
         inventory_error
@@ -1316,7 +1319,8 @@ def write_scan(
             name="vulnerability_lookup",
             status=(
                 "partial"
-                if vulnerability_mode == "offline" and vulnerability_result.status == "completed"
+                if vulnerability_result.status == "completed"
+                and (vulnerability_mode == "offline" or exceptions.incomplete)
                 else vulnerability_result.status
             ),
             message=vulnerability_message,
@@ -1407,6 +1411,8 @@ def write_scan(
         )
     if language_error is not None:
         analyzers.append(language_error)
+    if exceptions_error is not None:
+        analyzers.append(exceptions_error)
     present_statuses = {analyzer.name for analyzer in analyzers}
     analyzers = [
         AnalyzerStatus(analyzer.name, "skipped", "Not requested for this scan.")

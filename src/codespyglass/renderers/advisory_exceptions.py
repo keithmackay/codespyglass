@@ -10,8 +10,10 @@ from html import escape
 from typing import Any
 
 from codespyglass.advisories import advisory_url
-from codespyglass.advisory_exceptions import exception_name
+from codespyglass.advisory_exceptions import exception_name, exceptions_note
 from codespyglass.renderers.markdown_text import escape_markdown
+
+__all__ = ["accepted_count", "exceptions_markdown", "exceptions_note", "render_exceptions"]
 
 ACCEPTED_ID = "accepted-advisories"
 _LIMIT = 500

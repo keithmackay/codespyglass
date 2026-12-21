@@ -1429,6 +1429,12 @@ def main(argv: Sequence[str] | None = None) -> int:
                 file=sys.stderr,
             )
             return 2
+        if args.advisory_exceptions and args.section and "dependencies" not in args.section:
+            print(
+                "codespyglass: --advisory-exceptions needs --section dependencies",
+                file=sys.stderr,
+            )
+            return 2
         include_package_licenses = not args.minimal and args.license_scan
         if include_package_licenses and vulnerability_mode != "online":
             print(

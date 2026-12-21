@@ -13,7 +13,6 @@ from html import escape
 from typing import Any
 
 from codespyglass.advisories import vulnerability_sort_key
-from codespyglass.advisory_exceptions import exceptions_note
 from codespyglass.analyzers.application_layers import (
     LayerClassification,
     application_layer_summary,
@@ -29,7 +28,7 @@ from codespyglass.languages.runner import LIMITATIONS, SourceAnalysis, summaries
 from codespyglass.models import AnalyzerStatus, Finding, MetricAssessment, MetricCoverage, ScanScope
 from codespyglass.priorities import PriorityAssessment, build_priority_assessments
 from codespyglass.renderers.advisory_details import advisory_anchor, render_advisory_preview
-from codespyglass.renderers.advisory_exceptions import render_exceptions
+from codespyglass.renderers.advisory_exceptions import exceptions_note, render_exceptions
 from codespyglass.renderers.brief import (
     BRIEF_SCRIPT,
     BRIEF_STYLE,

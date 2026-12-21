@@ -231,6 +231,11 @@ def _vulnerabilities_section(
     kept, omitted = _limited(groups, group_limit)
     return {
         "advisory_matches": len(rows),
+        **(
+            {"accepted_advisories": exceptions.get("accepted_count")}
+            if isinstance(exceptions := result.get("advisory_exceptions"), dict)
+            else {}
+        ),
         "packages_affected": len(groups),
         "by_severity": dict(
             sorted(Counter(str(row.get("severity") or "unknown").upper() for row in rows).items())

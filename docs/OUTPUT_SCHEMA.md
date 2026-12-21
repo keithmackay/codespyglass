@@ -37,12 +37,17 @@ and every count and grade then hold open matches only. The object contains
 counted once), and these lists:
 
 - `accepted`: the match, its `exception` (`advisory_ids`, `package`, `reason`,
-  `recheck_on`, `source`) and the full `vulnerabilities` records it removed.
+  `recheck_on`, `source`), any `also_recorded` exceptions that accept it too, and the
+  full `vulnerabilities` records it removed.
 - `not_applied`: an exception with `status` (`lapsed`, `no_reason`, `unusable` or
   `outside_folder`), a `detail` sentence and the `matches` it named.
 - `stale` and `not_checked`: exceptions that matched nothing in a completed lookup,
   or that an incomplete lookup could not check.
 - `notes`: limits of this run, such as advisories hidden by other scanner settings.
+
+With `--report-layout subprojects`, `collection.json` has an `advisory_exceptions`
+object without counts or `accepted`; its lists hold the repository-wide exceptions
+that no project report could match.
 
 ## Run contact metadata
 

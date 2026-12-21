@@ -135,9 +135,9 @@ These records are found automatically, at the scan root and beside in-scope depe
 | `.trivyignore` | One advisory ID per line, with `exp:YYYY-MM-DD`; the comment block directly above, or on the same line, is the reason. Other Trivy rule IDs are skipped |
 | `.nsprc` | JSON only: `notes`, `expiry`, `active` |
 | `audit-ci.json`, `.jsonc`, `.json5` | `allowlist` entries with `notes`, `expiry`, `active`, by advisory ID or package. An entry without notes has no reason. An entry limited to one dependency path (`ID\|a>b`) is not applied, because the lookup does not record paths |
-| Markdown or CSV table | At the root or in `docs/`, `doc/`, `.github/` or `security/`, named such as `advisory-exceptions.md`, `security-exceptions.csv` or `dependency-advisory-ledger.md` |
+| Markdown or CSV table | At the root or in `docs/`, `doc/`, `.github/` or `security/`, named `advisory-exceptions`, `security-exceptions` or `vulnerability-exceptions` with `.md` or `.csv` |
 
-A table needs an advisory column (`Advisory`, `ID`, `CVE`) and a `Reason` or `Re-check date` column; a `Package` column (`name`, `name@version` or `ecosystem:name`) is optional and limits the row to that package. Other columns, such as an approver's name, are not copied into the report. Write dates as `YYYY-MM-DD`:
+A table needs an advisory column (`Advisory`, `ID`, `CVE`) and a `Reason` or `Re-check date` column; a `Package` column (`name`, `name@version` or `ecosystem:name`) is optional and limits the row to that package. A `Notes` column is not taken as the reason. With a `Status` or `Decision` column, only rows marked accepted (or approved, ignored, waived, suppressed and similar) are applied. Any heading that names an expiry, review or until date is read as the re-check date, and the earliest one counts; a date under a heading that is not recognised keeps the advisory open and is reported. Other columns, such as an approver's name, are not copied into the report. Write dates as `YYYY-MM-DD`:
 
 ```markdown
 | Advisory | Package | Reason | Re-check date |
@@ -148,7 +148,7 @@ A table needs an advisory column (`Advisory`, `ID`, `CVE`) and a `Reason` or `Re
 `--advisory-exceptions PATH` adds one more record in any of these formats, from anywhere on disk; a file that cannot be read stops the scan before analysis starts. An automatically found file that cannot be read is named in the report and none of its exceptions are applied.
 
 - An ID also covers its aliases, so a CVE accepts the matching GHSA record.
-- A record at the root or named with `--advisory-exceptions` covers the whole scan, including each project report of a nested layout. One in a subfolder covers that folder and below; if the same package version is also locked outside it, the advisory stays open. In a child project report, a repository-wide exception that matches nothing there is not listed as stale.
-- OSV-Scanner applies an `osv-scanner.toml` beside a lockfile itself and drops those advisories. When such a file has `IgnoredVulns`, CodeSpyglass runs a second lookup with an empty configuration to list them. Advisories hidden by other settings, such as `PackageOverrides`, stay out as before and are counted in the analyzer status.
+- A record at the root or named with `--advisory-exceptions` covers the whole scan, including each project report of a nested layout. One in a subfolder covers that folder and below; if the same package version is also locked outside it, the advisory stays open. In a child project report, a repository-wide exception that matches nothing there is not listed as stale; the overall report, or the index of a `subprojects` layout, lists the ones that matched no project.
+- OSV-Scanner applies an `osv-scanner.toml` beside a lockfile itself and drops those advisories. When such a file has `IgnoredVulns`, CodeSpyglass runs a second lookup with an empty configuration to list them. If that second lookup fails, the advisory lookup is marked partial and a result with no matches is not graded. Advisories hidden by other settings, such as `PackageOverrides`, stay out as before and are counted in the analyzer status.
 
 `results.json` holds the outcome under `advisory_exceptions` (see [Output schema](OUTPUT_SCHEMA.md)). Without a record, nothing in the reports changes.

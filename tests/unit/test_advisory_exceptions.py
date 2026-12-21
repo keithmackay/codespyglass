@@ -6,6 +6,7 @@ import json
 from dataclasses import replace
 from datetime import date
 from pathlib import Path
+from time import perf_counter
 
 import pytest
 
@@ -340,6 +341,7 @@ def test_advisories_hidden_by_osv_scanner_toml_are_listed(tmp_path):
     assert "1 further advisory match(es)" in outcome.section["notes"][0]
 
     failed = _apply(tmp_path, [], rescan=lambda _config: OsvScanResult("partial", "online"))
+    assert failed.incomplete and not outcome.incomplete
     assert "did not complete" in failed.section["notes"][0]
     assert len(failed.section["not_checked"]) == 2 and not failed.section["stale"]
 
@@ -464,6 +466,8 @@ def test_every_match_accepted_is_not_reported_as_no_matches(tmp_path, monkeypatc
     assert "found no open matches. 2 more advisory" in _grade(results)["summary"]
     assert "No advisories matched" not in _text(output, "evidence.html")
     assert "every match is accepted" in _text(output, "report.md")
+    for name in ("report.html", "report.md", "results.json"):
+        assert "returned no matches for the inventoried scope" not in _text(output, name)
     assert results["advisory_exceptions"]["files"][0]["path"] == "record.md"
     assert str(tmp_path) not in json.dumps(results["advisory_exceptions"])
 
@@ -512,5 +516,191 @@ def test_cli_rejects_an_unusable_record_before_scanning(tmp_path, monkeypatch, c
     common += ["--contact-name", "A", "--contact-email", "a@example.com"]
     assert main([*common, "--advisory-exceptions", str(tmp_path / "missing.csv")]) == 2
     assert "missing.csv: it is not a file" in capsys.readouterr().err
+    sections = ["--section", "quality", "--advisory-exceptions", "x.csv"]
+    assert main([*common, *sections]) == 2
+    assert "needs --section dependencies" in capsys.readouterr().err
     assert main([*common, "--minimal", "--advisory-exceptions", "x.csv"]) == 2
     assert "needs the advisory lookup" in capsys.readouterr().err
+
+
+# --- untrusted and ambiguous records ----------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "heading",
+    [
+        "Re-check date (YYYY-MM-DD)",
+        "Expires on",
+        "Review due",
+        "Recheck-by date",
+        "Accepted until",
+        "Next review date",
+        "Expiry (UTC)",
+        "Valid through",
+        "Date",  # not known to be a re-check date, so not trusted either way
+        "Planned",
+    ],
+)
+def test_a_past_date_under_any_heading_keeps_the_advisory_open(tmp_path, heading):
+    (tmp_path / "advisory-exceptions.csv").write_text(
+        f"advisory,reason,{heading}\n{CRITICAL},Reviewed,{PAST}\n"
+    )
+    assert len(_apply(tmp_path, [_vulnerability()]).open) == 1
+
+
+def test_the_date_an_exception_was_accepted_is_not_a_recheck_date(tmp_path):
+    (tmp_path / "advisory-exceptions.csv").write_text(
+        f"advisory,why accepted,date accepted,review by\n{CRITICAL},Reviewed,{PAST},{FUTURE}\n"
+    )
+    outcome = _apply(tmp_path, [_vulnerability()])
+    assert outcome.open == []
+    assert outcome.section["accepted"][0]["exception"]["recheck_on"] == FUTURE
+
+
+@pytest.mark.parametrize(
+    ("name", "text"),
+    [
+        (".trivyignore", f"# Reviewed\n{CRITICAL} exp: {PAST}\n"),
+        ("advisory-exceptions.csv", f"advisory,reason,expires\n{CRITICAL},Reviewed,TODO\n"),
+        (
+            "advisory-exceptions.md",
+            f"| CVE | Status | Reason |\n|---|---|---|\n| {CRITICAL} | OPEN - must fix | Bad |\n",
+        ),
+        (
+            "advisory-exceptions.csv",
+            f"advisory,expires,review by,reason\n{CRITICAL},{FUTURE},{PAST},Reviewed\n",
+        ),
+    ],
+)
+def test_a_doubtful_record_keeps_the_advisory_open(tmp_path, name, text):
+    (tmp_path / name).write_text(text)
+    outcome = _apply(tmp_path, [_vulnerability()])
+    assert len(outcome.open) == 1 and outcome.section["not_applied"]
+
+
+def test_osv_scanner_keys_are_read_without_regard_to_case(tmp_path):
+    entries = _entries(
+        tmp_path, "osv-scanner.toml", f'[[ignoredvulns]]\nID = "{LOW}"\nignoreuntil = {PAST}\n'
+    )
+    assert entries[0].recheck_on == date(2020, 1, 31)
+
+
+def test_a_list_of_open_vulnerabilities_is_not_a_record_of_accepted_ones(tmp_path):
+    (tmp_path / "docs").mkdir()
+    text = f"| CVE | Status | Notes |\n|---|---|---|\n| {CRITICAL} | OPEN | Exploitable |\n"
+    for name in ("security-ledger.md", "vulnerability-ledger.md", "security-exceptions.md"):
+        (tmp_path / "docs" / name).write_text(text)
+    outcome = _apply(tmp_path, [_vulnerability()])
+    assert len(outcome.open) == 1 and outcome.section is None
+
+
+@pytest.mark.parametrize(
+    ("name", "text"),
+    [
+        ("osv-scanner.toml", f'[[IgnoredVulns]]\nid = "{LOW}"\nignoreUntil = {"9" * 5000}\n'),
+        ("osv-scanner.toml", "a=" + "[" * 20_000),
+        (".nsprc", f'{{"{LOW}": {{"notes": "x", "expiry": {"9" * 5000}}}}}'),
+        (
+            "osv-scanner.toml",
+            (
+                f'[[IgnoredVulns]]\nid = "{LOW}"\nreason = "x"\n'
+                "ignoreUntil = 0001-01-01T00:00:00+14:00\n"
+            ),
+        ),
+        (".nsprc", f'{{"{LOW}|\\ud800": {{"notes": "bad \\ud800 text"}}}}'),
+    ],
+)
+def test_a_malformed_record_never_stops_a_scan(tmp_path, monkeypatch, name, text):
+    _fake_lookup(monkeypatch)
+    root = _project(tmp_path / "repo")
+    (root / name).write_text(text)
+    results = _scan(root, tmp_path / "out")
+    assert len(results["vulnerabilities"]) == 2
+    section = results["advisory_exceptions"]
+    assert (
+        section["not_applied"]
+        or section["files"][0]["error"] == "it is malformed"
+        or ("not valid" in section["files"][0]["error"])
+    )
+
+
+@pytest.mark.parametrize(
+    ("name", "text"),
+    [
+        (".nsprc", "a" * 900_000),
+        (".nsprc", "/* " * 300_000),
+        (".nsprc", '"' + '\\"' * 400_000),
+        (
+            ".nsprc",
+            "{" + ",".join(f'"GHSA-aaaa-aaaa-{i:04d}":"{"a" * 6000}"' for i in range(150)) + "}",
+        ),
+        (".trivyignore", "# " + "a" * 6000 + "\n" + "CVE-2024-1111\n" * 4000),
+        (
+            "advisory-exceptions.md",
+            "| ID | Package | Reason |\n|---|---|---|\n| x | " + "[" * 900_000,
+        ),
+    ],
+)
+def test_large_hostile_records_are_read_in_reasonable_time(tmp_path, name, text):
+    (tmp_path / name).write_text(text)
+    started = perf_counter()
+    detect_exception_files(tmp_path)
+    assert perf_counter() - started < 20  # each took minutes to hours before
+
+
+def test_identifying_text_outside_the_reason_is_masked_too(tmp_path, monkeypatch):
+    _fake_lookup(monkeypatch)
+    root = _project(tmp_path / "repo")
+    (root / "audit-ci.json").write_text(
+        json.dumps({"allowlist": [{f"{LOW}|a> bob@corp.example /home/alice/x": {"notes": "n"}}]})
+    )
+    (root / "advisory-exceptions.csv").write_text(
+        f"advisory,reason\n{CRITICAL},see /home/alice/work and https://example.com/t/1\n"
+        "owner carol@corp.example token=abcd1234efgh5678,x\n"
+    )
+    output = tmp_path / "out"
+    results = _scan(root, output)
+    reason = results["advisory_exceptions"]["accepted"][0]["exception"]["reason"]
+    assert reason == "see [path] and https://example.com/t/1"
+    for name in ("results.json", "report.html", "report.md", "evidence.html"):
+        text = _text(output, name)
+        for value in ("bob@", "carol@", "home/alice", "abcd1234efgh5678"):
+            assert value not in text
+
+
+def test_a_failed_second_lookup_is_not_a_clean_grade(tmp_path, monkeypatch):
+    root = _project(tmp_path / "repo")
+    (root / "osv-scanner.toml").write_text(
+        f'[[IgnoredVulns]]\nid = "{CRITICAL}"\nignoreUntil = {PAST}\n'
+    )
+
+    def lookup(_root, *, mode, config=None, **_kwargs):
+        if config is not None:
+            raise OSError("scanner disappeared")
+        return OsvScanResult("completed", mode, "2.7.1")
+
+    monkeypatch.setattr("codespyglass.scan.run_osv_scanner", lookup)
+    output = tmp_path / "out"
+    results = _scan(root, output)
+    assert _grade(results)["level"] is None
+    status = {row["name"]: row["status"] for row in results["analyzers"]}
+    assert status["vulnerability_lookup"] == "partial"
+    assert "No advisories matched" not in _text(output, "evidence.html")
+
+
+def test_a_subprojects_only_index_lists_exceptions_no_project_matched(tmp_path, monkeypatch):
+    _fake_lookup(monkeypatch)
+    root = tmp_path / "repo"
+    for name in ("one", "two"):
+        (root / name).mkdir(parents=True)
+        (root / name / "requirements.txt").write_text("demo-package==1.2.3\n")
+        (root / name / "pyproject.toml").write_text(f'[project]\nname = "{name}"\n')
+    (root / ".trivyignore").write_text(f"# Reviewed\n{CRITICAL}\nCVE-2020-0001\n")
+    (root / ".nsprc").write_text(json.dumps({"1337": "Old", LOW: "npm only"}))
+    (root / "advisory-exceptions.csv").write_text(f"advisory,reason\n{CRITICAL},Again\n")
+    output = tmp_path / "out"
+    write_scan(root, output, include_package_licenses=False, report_layout="subprojects")
+    section = json.loads(_text(output, "collection.json"))["advisory_exceptions"]
+    assert [row["advisory_ids"] for row in section["stale"]] == [[LOW], ["CVE-2020-0001"]]
+    assert [row["package"] for row in section["not_applied"]] == ["1337"]
+    assert "Stale exceptions" in _text(output, "report.html")

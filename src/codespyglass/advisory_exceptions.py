@@ -18,8 +18,9 @@ import re
 import tempfile
 import tomllib
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
+from functools import lru_cache
 from pathlib import Path, PurePosixPath
 from typing import Any, Literal
 
@@ -38,30 +39,40 @@ Format = Literal["osv-scanner", "trivyignore", "nsprc", "audit-ci", "table"]
 _ID = re.compile(
     r"(?<![A-Za-z0-9-])(?:CVE-\d{4}-\d{4,}|GHSA(?:-[a-z0-9]{4}){3}"
     r"|(?:GO|GSD|OSV|PYSEC|RUSTSEC|HSEC|RSEC|PSF|MAL|BIT|DSA|DLA|DTSA|USN|RHSA|RLSA|ALSA|ALPINE"
-    r"|CGA|DRUPAL|EEF|ELA|OSEC|SNYK)-[A-Za-z0-9][A-Za-z0-9._:-]*[A-Za-z0-9])(?![A-Za-z0-9])",
+    r"|CGA|DRUPAL|EEF|ELA|OSEC|SNYK)-[A-Za-z0-9][A-Za-z0-9._:-]{0,80}[A-Za-z0-9])(?![A-Za-z0-9])",
     re.IGNORECASE | re.ASCII,
 )
-_EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+_EMAIL = re.compile(r"(?<![\w.+-])[\w.+-]+@[\w-]+(?:\.[\w-]+)*\.[A-Za-z]{2,}")
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]")
-_BLANK = {"", "-", "–", "—", "n/a", "na", "none", "null", "tbd", "todo", "?"}
+_LOCAL_PATH = re.compile(
+    r"(?<![\w.])(?:file:/+|~/|/(?:home|users|root|mnt|media|var|tmp|opt|srv|private|etc)/|[a-z]:[\\/])\S*",
+    re.IGNORECASE,
+)
+_BLANK = {"", "-", "–", "—", "n/a", "na", "none", "null"}
+_NO_REASON = _BLANK | {"tbd", "todo", "?"}
 _MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
 
-_COLUMNS = {
-    "advisory": {
-        "advisory", "advisories", "advisory id", "advisory ids", "id", "cve", "cve id", "ghsa",
-        "ghsa id", "vulnerability", "vulnerability id",
-    },
-    "package": {"package", "package name", "dependency", "module"},
-    "reason": {"reason", "justification", "rationale", "why accepted", "note", "notes"},
-    "recheck": {
-        "re check date", "re check", "re check by", "re check on", "recheck date", "recheck",
-        "recheck by", "recheck on", "review date", "review by", "next review", "expires",
-        "expiry", "expiry date", "expiration", "expiration date", "until", "valid until",
-    },
+_ADVISORY_HEADINGS = {
+    "advisory", "advisories", "advisory id", "advisory ids", "id", "cve", "cve id", "ghsa",
+    "ghsa id", "vulnerability", "vulnerability id",
+}  # fmt: skip
+_HEADINGS = (
+    ("package", re.compile(r"package(?: name)?|dependency|module")),
+    ("status", re.compile(r"(?:.* )?(?:status|state|decision|disposition)")),
+    ("reason", re.compile(r".*\b(?:reasons?|justification|rationale|why)\b.*")),
+    ("past", re.compile(
+        r".*\b(?:accepted|approved|added|created|recorded|reviewed|decided|found|reported|"
+        r"published|opened|discovered|since)\b(?!.*\b(?:until|through|to|till)\b).*")),
+    ("recheck", re.compile(
+        r".*\b(?:re ?check\w*|re ?review|expir\w*|until|till|through|review|revisit|due|"
+        r"deadline|valid|sunset|lapses?|ends?)\b.*")),
+)  # fmt: skip
+_ACCEPTED_STATUS = {
+    "accept", "accepted", "accepted risk", "risk accepted", "approved", "ignored", "suppressed",
+    "waived", "exception", "active", "current", "not affected", "false positive", "wont fix",
 }  # fmt: skip
 _TABLE_NAME = re.compile(
-    r"(?:dependency[-_])?(?:advisory|advisories|vulnerability|security)[-_]"
-    r"(?:exceptions?|ledger)\.(?:md|csv)",
+    r"(?:dependency[-_])?(?:advisory|vulnerability|security)[-_]exceptions?\.(?:md|csv)",
     re.IGNORECASE,
 )
 _TABLE_FOLDERS = ("", "docs", "doc", ".github", "security")
@@ -102,23 +113,40 @@ class ExceptionFile:
 @dataclass(frozen=True)
 class ExceptionOutcome:
     open: list[Vulnerability]
-    section: dict[str, Any] | None = field(default=None)
+    section: dict[str, Any] | None = None
+    # Advisories are known to be missing, so an empty result is not a clean one.
+    incomplete: bool = False
 
 
 # --- values -----------------------------------------------------------------------------
 
 
-def _reason(value: object) -> str | None:
-    """One bounded line; e-mail addresses and likely credentials are masked."""
+def _mask(value: str) -> str:
+    """Hide e-mail addresses, local paths and likely credentials."""
     from codespyglass.insights.llm import redact
 
-    if not isinstance(value, str):
+    return redact(_LOCAL_PATH.sub("[path]", _EMAIL.sub("[email]", value)))
+
+
+def _one_line(value: str, limit: int) -> str:
+    text = value[: limit * 3].encode("utf-8", "replace").decode("utf-8")
+    return re.sub(r"\s+", " ", _CONTROL.sub(" ", text)).strip()
+
+
+@lru_cache(maxsize=1024)
+def _reason_text(value: str) -> str | None:
+    text = _one_line(value, MAX_REASON)
+    if text.casefold() in _NO_REASON:
         return None
-    text = re.sub(r"\s+", " ", _CONTROL.sub(" ", value[: MAX_REASON * 20])).strip()
-    if text.casefold() in _BLANK:
-        return None
-    text = redact(_EMAIL.sub("[email]", text))
+    if len(value) > MAX_REASON * 3:  # never show the start of a word cut in half
+        text = text.rpartition(" ")[0]
+    text = _mask(text)
     return text if len(text) <= MAX_REASON else text[: MAX_REASON - 1].rstrip() + "…"
+
+
+def _reason(value: object) -> str | None:
+    """One bounded line with addresses, local paths and likely credentials masked."""
+    return _reason_text(value[: MAX_REASON * 3 + 1]) if isinstance(value, str) else None
 
 
 def _calendar(year: str | int, month: str | int, day: str | int) -> date | None:
@@ -137,7 +165,10 @@ def parse_recheck_date(
     Unix milliseconds, or seconds when smaller than ``seconds_below``.
     """
     if isinstance(value, datetime):
-        return (value.astimezone(UTC) if value.tzinfo else value).date()
+        try:
+            return (value.astimezone(UTC) if value.tzinfo else value).date()
+        except OverflowError:
+            return None
     if isinstance(value, date):
         return value
     if isinstance(value, (int, float)) and not isinstance(value, bool):
@@ -148,7 +179,7 @@ def parse_recheck_date(
             return None
     if not isinstance(value, str):
         return None
-    text = value.strip()
+    text = value.strip()[:100]
     tail = r"(?:[T ,].*)?"
     if match := re.fullmatch(rf"(\d{{4}})([-/])(\d{{1,2}})\2(\d{{1,2}}){tail}", text):
         return _calendar(match[1], match[3], match[4])
@@ -197,23 +228,29 @@ def _entry(
 
 
 def _short(value: str) -> str:
-    return _CONTROL.sub("", value).strip()[:200]
+    return _one_line(value, 200)[:200]
 
 
 # --- formats ----------------------------------------------------------------------------
 
 
+def _fold(row: Mapping[str, Any]) -> dict[str, Any]:
+    """OSV-Scanner reads its keys without regard to case."""
+    return {key.casefold(): value for key, value in row.items()}
+
+
 def _parse_osv(text: str) -> list[AdvisoryException]:
     try:
-        rows = tomllib.loads(text).get("IgnoredVulns", [])
+        rows = _fold(tomllib.loads(text)).get("ignoredvulns", [])
     except tomllib.TOMLDecodeError as exc:
         raise ExceptionFileError("it is not valid TOML") from exc
     if not isinstance(rows, list):
         raise ExceptionFileError("IgnoredVulns is not a list")
+    folded = [_fold(row) for row in rows if isinstance(row, dict)]
     return [
-        _entry([row["id"]], row.get("reason"), row.get("effectiveUntil", row.get("ignoreUntil")))
-        for row in rows
-        if isinstance(row, dict) and isinstance(row.get("id"), str) and row["id"].strip()
+        _entry([row["id"]], row.get("reason"), row.get("effectiveuntil", row.get("ignoreuntil")))
+        for row in folded
+        if isinstance(row.get("id"), str) and row["id"].strip()
     ]
 
 
@@ -221,53 +258,80 @@ def _parse_trivyignore(text: str) -> list[AdvisoryException]:
     """IDs one per line; the comment block directly above, or on the line, is the reason."""
     entries = []
     comments: list[str] = []
+    reason = ""
     after_id = False
     for raw in text.splitlines():
         line = raw.strip()
         if not line:
-            comments, after_id = [], False
+            comments, reason, after_id = [], "", False
             continue
         if line.startswith("#"):
             if after_id:  # a comment after an ID starts the next block
                 comments, after_id = [], False
             comments.append(line.lstrip("# ").strip())
+            reason = ""
             continue
         after_id = True
         body, _, inline = line.partition("#")
         fields = body.split()
         if not fields or not _ID.fullmatch(fields[0]):
             continue  # Trivy also lists misconfiguration and secret rules here
-        expiry = next((item[4:] for item in fields[1:] if item.casefold().startswith("exp:")), None)
-        entries.append(_entry([fields[0]], inline.strip() or " ".join(comments), expiry))
+        # Trivy documents "exp:DATE"; anything else after the ID is not read as "no date".
+        rest = " ".join(fields[1:])
+        expiry = rest[4:] if re.match(r"exp:\d", rest, re.IGNORECASE) else rest
+        reason = reason or " ".join(comments)
+        entries.append(_entry([fields[0]], inline.strip() or reason, expiry or None))
     return entries
+
+
+def _json_tokens(text: str) -> list[str]:
+    """Strict-JSON tokens from JSONC/JSON5, in one pass without backtracking."""
+    out: list[str] = []
+    index, size = 0, len(text)
+    while index < size:
+        char = text[index]
+        if char in "\"'":
+            end = index + 1
+            while end < size and text[end] != char:
+                end += 2 if text[end] == "\\" else 1
+            if end >= size:
+                raise ValueError("unterminated string")
+            raw = text[index + 1 : end]
+            out.append(
+                f'"{raw}"'
+                if char == '"'
+                else json.dumps(re.sub(r"\\(.)", r"\1", raw, flags=re.DOTALL))
+            )
+            index = end + 1
+        elif text.startswith(("//", "/*"), index):
+            line = text[index + 1] == "/"
+            end = text.find("\n" if line else "*/", index + 2)
+            if end < 0 and not line:
+                raise ValueError("unterminated comment")
+            index = size if end < 0 else end + (0 if line else 2)
+        elif word := re.compile(r"[A-Za-z_$][\w$]*").match(text, index):
+            index = word.end()
+            out.append(word.group())
+        else:
+            if char == ":" and out and re.match(r"[A-Za-z_$]", out[-1]):
+                out[-1] = json.dumps(out[-1])
+            elif char in "]}" and out and out[-1] == ",":
+                out.pop()
+            if not char.isspace():
+                out.append(char)
+            index += 1
+    return out
 
 
 def _loose_json(text: str) -> Any:
     """Parse JSON, tolerating the JSONC/JSON5 parts these tools' configurations use."""
     try:
         return json.loads(text)
-    except (json.JSONDecodeError, RecursionError):
+    except (ValueError, RecursionError):
         pass
-    string = r'"(?:\\.|[^"\\\n])*"'
-
-    def token(match: re.Match[str]) -> str:
-        value = match.group()
-        if value.startswith(("//", "/*")):
-            return " "
-        if value.startswith("'"):
-            return json.dumps(re.sub(r"\\(.)", r"\1", value[1:-1]))
-        return value
-
-    text = re.sub(rf"{string}|'(?:\\.|[^'\\\n])*'|//[^\n]*|/\*.*?\*/", token, text, flags=re.DOTALL)
-    text = re.sub(
-        rf"({string})|([A-Za-z_$][\w$]*)(?=\s*:)",
-        lambda match: match[1] or json.dumps(match[2]),
-        text,
-    )
-    text = re.sub(rf"({string})|,(?=\s*[}}\]])", lambda match: match[1] or "", text)
     try:
-        return json.loads(text)
-    except (json.JSONDecodeError, RecursionError) as exc:
+        return json.loads("".join(_json_tokens(text)))
+    except (ValueError, RecursionError) as exc:
         raise ExceptionFileError("it is not valid JSON (YAML is not read)") from exc
 
 
@@ -331,16 +395,17 @@ def _parse_audit_ci(text: str) -> list[AdvisoryException]:
 
 
 def _column(header: str) -> str | None:
-    name = re.sub(r"[^a-z0-9]+", " ", header.casefold()).strip()
-    return next((key for key, names in _COLUMNS.items() if name in names), None)
+    name = re.sub(r"\([^)]*\)", "", header[:200].casefold())
+    name = re.sub(r"[^a-z0-9]+", " ", name).strip()
+    if name in _ADVISORY_HEADINGS:
+        return "advisory"
+    return next((key for key, pattern in _HEADINGS if pattern.fullmatch(name)), None)
 
 
 def _table_rows(rows: Sequence[Sequence[str]]) -> list[AdvisoryException] | None:
     """Exceptions from one table (header first), or ``None`` when it is another table."""
-    columns: dict[str, int] = {}
-    for index, header in enumerate(rows[0]):
-        if (name := _column(header)) is not None:
-            columns.setdefault(name, index)
+    kinds = [_column(header) for header in rows[0]]
+    columns = {kind: kinds.index(kind) for kind in kinds if kind is not None}
     if "advisory" not in columns or not columns.keys() & {"reason", "recheck"}:
         return None
 
@@ -350,18 +415,35 @@ def _table_rows(rows: Sequence[Sequence[str]]) -> list[AdvisoryException] | None
 
     entries = []
     for row in rows[1:]:
-        text = cell(row, "advisory")
+        text = cell(row, "advisory")[:1000]
         ids = [match.group() for match in _ID.finditer(text)]
-        package = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", cell(row, "package")).strip("`* ")
+        package = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", cell(row, "package")[:300]).strip("`* ")
         if not text and not package:
             continue
+        status = re.sub(r"[^a-z ]", "", cell(row, "status").casefold()).strip()
+        problem = None
+        if not ids:
+            problem = "its advisory ID was not recognised"
+        elif "status" in columns and status not in _ACCEPTED_STATUS:
+            problem = "its status does not say accepted"
+        elif "recheck" not in columns and any(
+            kind is None and parse_recheck_date(value, month_first=True)
+            for kind, value in zip(kinds, row, strict=False)
+        ):
+            problem = "it has a date under an unrecognised heading; use Re-check date"
+        # Several date columns: the earliest one decides, so none is overlooked.
+        dates = [
+            value.strip()
+            for kind, value in zip(kinds, row, strict=False)
+            if kind == "recheck" and value.strip().casefold() not in _BLANK
+        ]
         entries.append(
             _entry(
                 ids or [text],
                 cell(row, "reason"),
-                cell(row, "recheck"),
+                min(dates, key=lambda value: parse_recheck_date(value) or date.min, default=None),
                 package=None if package.casefold() in _BLANK else package,
-                problem=None if ids else "its advisory ID was not recognised",
+                problem=problem,
             )
         )
     # A register of other risks may use the same headings; it names no advisory at all.
@@ -452,10 +534,15 @@ def _read(path: Path, kind: Format) -> tuple[AdvisoryException, ...]:
         text = data.decode("utf-8-sig").replace("\r\n", "\n")
     except UnicodeDecodeError as exc:
         raise ExceptionFileError("it is not UTF-8 text") from exc
-    if kind == "table":
-        entries = (_parse_csv if path.suffix.casefold() == ".csv" else _parse_markdown)(text)
-    else:
-        entries = _PARSERS[kind](text)
+    parse = _PARSERS.get(kind) or (
+        _parse_csv if path.suffix.casefold() == ".csv" else _parse_markdown
+    )
+    try:
+        entries = parse(text)
+    except ExceptionFileError:
+        raise
+    except (ValueError, OverflowError, RecursionError) as exc:
+        raise ExceptionFileError("it is malformed") from exc
     if len(entries) > MAX_ENTRIES:
         raise ExceptionFileError(f"it lists more than {MAX_ENTRIES:,} exceptions")
     return tuple(entries)
@@ -537,7 +624,7 @@ def inherited_exception_files(
     """A collection's repository-wide records, for each of its child project reports."""
     files = [load_exception_file(explicit, root)] if explicit is not None else []
     files += [item for item in detect_exception_files(root, (), excludes) if not item.folder]
-    return tuple(replace(item, inherited=True) for item in _distinct(files) if not item.error)
+    return tuple(replace(item, inherited=True) for item in _distinct(files))
 
 
 def _distinct(files: Iterable[ExceptionFile]) -> list[ExceptionFile]:
@@ -563,12 +650,41 @@ def _covers(entry: AdvisoryException, item: Vulnerability) -> bool:
         if not known & {value.casefold() for value in entry.ids}:
             return False
     if entry.package is not None:
-        wanted = re.sub(r"\s+", "@", entry.package.casefold())
-        if item.ecosystem.casefold() == "pypi":
-            head, at, version = wanted.partition("@")
-            wanted = re.sub(r"[-_.]+", "-", head) + at + version
-        return wanted in _package_names(item)
+        exact, pypi = _wanted(entry.package)
+        return (pypi if item.ecosystem.casefold() == "pypi" else exact) in _package_names(item)
     return bool(entry.ids)
+
+
+def _matcher(
+    groups: Sequence[Sequence[Vulnerability]],
+) -> Callable[[AdvisoryException], list[int]]:
+    """Look up the groups an exception names without comparing it with every group."""
+    by_id: dict[str, set[int]] = {}
+    by_package: dict[str, set[int]] = {}
+    for index, group in enumerate(groups):
+        for item in group:
+            for value in (item.advisory_id, *item.aliases):
+                by_id.setdefault(value.casefold(), set()).add(index)
+            for value in _package_names(item):
+                by_package.setdefault(value, set()).add(index)
+
+    def matches(entry: AdvisoryException) -> list[int]:
+        if entry.ids:
+            found = set().union(*(by_id.get(value.casefold(), set()) for value in entry.ids))
+        elif entry.package is not None:
+            found = set().union(*(by_package.get(value, set()) for value in _wanted(entry.package)))
+        else:
+            found = set()
+        return sorted(i for i in found if any(_covers(entry, item) for item in groups[i]))
+
+    return matches
+
+
+def _wanted(package: str) -> tuple[str, str]:
+    """A recorded package as written, and with PyPI's spelling rules applied."""
+    name = re.sub(r"\s+", "@", package.casefold())
+    head, at, version = name.partition("@")
+    return name, re.sub(r"[-_.]+", "-", head) + at + version
 
 
 def _inside(path: str | None, folder: str) -> bool:
@@ -598,7 +714,10 @@ def _hidden_matches(
     with tempfile.TemporaryDirectory(prefix="codespyglass-osv-") as folder:
         config = Path(folder) / "osv-scanner.toml"
         config.write_text("", encoding="utf-8")
-        full = rescan(config)
+        try:
+            full = rescan(config)
+        except Exception:  # noqa: BLE001 - a failed second lookup must not lose the first
+            full = replace(result, status="partial")
     if full.status != "completed":
         return (
             result,
@@ -611,9 +730,12 @@ def _hidden_matches(
     known = {vulnerability_key(item) for item in result.vulnerabilities}
     restored = []
     other = 0
-    for group in _advisory_groups(full.vulnerabilities):
+    groups = _advisory_groups(full.vulnerabilities)
+    matcher = _matcher(groups)
+    named = {index for file in own for entry in file.entries for index in matcher(entry)}
+    for index, group in enumerate(groups):
         missing = [item for item in group if vulnerability_key(item) not in known]
-        if any(_covers(entry, item) for file in own for entry in file.entries for item in group):
+        if index in named:
             restored += missing
         else:
             other += len(missing)
@@ -634,9 +756,10 @@ def _hidden_matches(
 
 
 def _record(entry: AdvisoryException, file: ExceptionFile) -> dict[str, Any]:
+    named = entry.target or entry.package
     return {
-        "advisory_ids": list(entry.ids),
-        "package": entry.package or entry.target,
+        "advisory_ids": [value if _ID.fullmatch(value) else _mask(value) for value in entry.ids],
+        "package": _mask(named) if named else None,
         "reason": entry.reason,
         "recheck_on": entry.recheck_on.isoformat() if entry.recheck_on else None,
         "source": file.label,
@@ -657,6 +780,7 @@ def apply_exceptions(
         return ExceptionOutcome(result.vulnerabilities)
     result, note, hidden_listed = _hidden_matches(root.resolve(), result, files, rescan)
     groups = _advisory_groups(result.vulnerabilities)
+    matcher = _matcher(groups)
     group_paths = [
         {
             path
@@ -665,7 +789,7 @@ def apply_exceptions(
         }
         for group in groups
     ]
-    accepted: dict[int, dict[str, Any]] = {}
+    accepted: dict[int, list[dict[str, Any]]] = {}
     refused: list[tuple[dict[str, Any], list[int]]] = []
     stale: list[dict[str, Any]] = []
     unchecked: list[dict[str, Any]] = []
@@ -673,9 +797,8 @@ def apply_exceptions(
         for entry in file.entries:
             matches = [
                 index
-                for index, group in enumerate(groups)
-                if any(_covers(entry, item) for item in group)
-                and any(_inside(path, file.folder) for path in group_paths[index])
+                for index in matcher(entry)
+                if any(_inside(path, file.folder) for path in group_paths[index])
             ]
             record = _record(entry, file)
             if not matches and not entry.problem:
@@ -701,7 +824,7 @@ def apply_exceptions(
             outside = []
             for index in matches:
                 if all(_inside(path, file.folder) for path in group_paths[index]):
-                    accepted.setdefault(index, record)
+                    accepted.setdefault(index, []).append(record)
                 else:
                     outside.append(index)
             if outside:
@@ -732,11 +855,13 @@ def apply_exceptions(
     accepted_rows = [
         matched(index)
         | {
-            "exception": accepted[index],
+            "exception": accepted[index][0],
+            "also_recorded": accepted[index][1:],
             "vulnerabilities": [item.to_dict() for item in groups[index]],
         }
         for index in sorted(accepted)
     ]
+    incomplete = not hidden_listed and result.status == "completed"
     own_files = [file for file in files if not file.inherited]
     if not (own_files or accepted_rows or not_applied):
         return ExceptionOutcome(result.vulnerabilities)
@@ -744,16 +869,7 @@ def apply_exceptions(
     section = {
         "contract_version": CONTRACT_VERSION,
         "checked_on": today.isoformat(),
-        "files": [
-            {
-                "path": file.label,
-                "format": file.format,
-                "folder": file.folder or ".",
-                "exceptions": len(file.entries),
-                "error": file.error,
-            }
-            for file in files
-        ],
+        "files": [_file_record(file) for file in files],
         "open_count": len(groups) - len(accepted),
         "accepted_count": len(accepted),
         "accepted": accepted_rows,
@@ -763,8 +879,62 @@ def apply_exceptions(
         "notes": [note] if note else [],
     }
     return ExceptionOutcome(
-        [item for item in result.vulnerabilities if vulnerability_key(item) not in taken], section
+        [item for item in result.vulnerabilities if vulnerability_key(item) not in taken],
+        section,
+        incomplete,
     )
+
+
+def collection_section(
+    files: Sequence[ExceptionFile],
+    children: Sequence[tuple[bool, Mapping[str, Any] | None]],
+    *,
+    today: date,
+) -> dict[str, Any] | None:
+    """What no child report can say: repository-wide exceptions that matched no project.
+
+    Each child is (its lookup was complete, its ``advisory_exceptions`` section).
+    """
+    if not files:
+        return None
+    used = set()
+    for _complete, section in children:
+        if section:
+            rows = [*section["not_applied"]]
+            for row in section["accepted"]:
+                rows += [row["exception"], *row["also_recorded"]]
+            used |= {(row["source"], *row["advisory_ids"], row["package"]) for row in rows}
+    unmatched: dict[str, list[dict[str, Any]]] = {"stale": [], "not_checked": [], "unusable": []}
+    complete = bool(children) and all(item for item, _section in children)
+    for file in files:
+        for entry in file.entries:
+            row = _record(entry, file)
+            if (row["source"], *row["advisory_ids"], row["package"]) in used:
+                continue
+            if entry.problem:
+                extra = {"status": "unusable", "detail": entry.problem, "matches": []}
+                unmatched["unusable"].append(row | extra)
+            else:
+                unmatched["stale" if complete else "not_checked"].append(row)
+    return {
+        "contract_version": CONTRACT_VERSION,
+        "checked_on": today.isoformat(),
+        "files": [_file_record(file) for file in files],
+        "not_applied": unmatched["unusable"],
+        "stale": unmatched["stale"],
+        "not_checked": unmatched["not_checked"],
+        "notes": ["Accepted advisories are listed in each project report."],
+    }
+
+
+def _file_record(file: ExceptionFile) -> dict[str, Any]:
+    return {
+        "path": file.label,
+        "format": file.format,
+        "folder": file.folder or ".",
+        "exceptions": len(file.entries),
+        "error": file.error,
+    }
 
 
 # --- wording ----------------------------------------------------------------------------
@@ -815,5 +985,16 @@ def annotate_assessments(
             if section and section["accepted_count"] and item.level == 5:
                 summary = "The completed advisory lookup found no open matches."
             item = replace(item, summary=f"{summary} {note}")
+            if section and section["accepted_count"]:
+                old = item.criteria[-1].criterion
+                new = (
+                    "The advisory lookup completed and returned no open matches for the "
+                    "inventoried scope; accepted (recorded) ones are listed apart."
+                )
+                item = replace(
+                    item,
+                    next_target=item.next_target.replace(old, new),
+                    criteria=[*item.criteria[:-1], replace(item.criteria[-1], criterion=new)],
+                )
         result.append(item)
     return result
