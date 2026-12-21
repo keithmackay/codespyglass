@@ -37,7 +37,6 @@ from codespyglass.analyzers.secret_scan import (
     secret_rules,
 )
 from codespyglass.analyzers.secrets_crypto import review_secrets_and_crypto
-from codespyglass.insights.brief import build_brief
 from codespyglass.models import Evidence, Finding
 from codespyglass.priorities import build_priority_assessments
 
@@ -226,6 +225,8 @@ def test_random_values_and_word_passwords_stay_live_looking():
 
 
 def test_headline_and_action_separate_confirmed_patterns_from_heuristics(tmp_path):
+    from codespyglass.insights.brief import build_brief
+
     secrets = synthetic_secrets()
     heuristic = {"src/a.py": f'db_password = "{secrets.password}"'}
 
