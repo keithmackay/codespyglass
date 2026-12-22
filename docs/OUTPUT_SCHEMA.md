@@ -116,6 +116,31 @@ empty commits). Only final trailers and exact published identities classify AI;
 no collected trailer identities or bodies are serialized. Absence is not proof
 of no AI. See [rate formulas and interpretation](DEVELOPER_ACTIVITY.md).
 
+The additive line-rework revision adds `developer_activity.rework`
+([schema](../schemas/developer-rework-v1.schema.json), its own
+`contract_version: "1.0"`). It is present only when developer tracking ran. It
+has `status` (`completed`, `partial`, `skipped` or `failed`), a nullable
+`reason`, `window_days`, `since`, `until`, `time_basis`, `definitions`,
+`thresholds`, `limits`, a versioned `bot_classifier`, `totals`, `developers`,
+`repositories`, `languages`, `noise` and `limitations`. Every metric row has
+`authored_lines`, `authoring_commits`, `classified_lines`, `pending_lines`,
+`untracked_lines`, `self_reworked_lines`, `others_reworked_lines`,
+`bot_reworked_lines` (part of others), `revert_reworked_lines`,
+`long_lived_lines`, the three shares `self_rework_share`, `others_rework_share`
+and `long_lived_share` (fractions of `classified_lines`),
+`median_survival_days`, `median_survival_lower_bound_days` and `sample`
+(`measured`, `not_enough_history` or `not_measured`). Shares and the median are
+null unless `sample` is `measured`. Developer rows add `developer_id`, `label`
+(the same aliases as the rest of the collection) and `reworked_peer_lines`.
+Repository rows add `path`, `state` (`completed`, `shallow`, `limit_reached`,
+`timed_out`, `partial_clone`, `history_unavailable` or `skipped`), `status`,
+`reason`, `commits_read`, first/last commit and `observed_until` UTC times, and
+the `shallow`, `partial_clone`, `commit_limit_reached`, `line_limit_reached` and
+`timed_out` flags. Unmeasured counts are null, never zero. `noise` counts merge
+and revert commits and the formatting-only, moved, bot-authored, restored,
+unattributed, shallow-boundary, skipped and desynchronised changes that were
+excluded. The block feeds no grade or priority. See [line rework](DEVELOPER_ACTIVITY.md#line-rework).
+
 ## Local benchmark preview contract 1.0
 
 `codespyglass benchmarks preview` creates a separate JSON envelope and HTML field
