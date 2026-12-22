@@ -6,6 +6,7 @@ import hashlib
 import json
 from collections.abc import Mapping
 from copy import deepcopy
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import PurePosixPath
 from typing import Any
@@ -308,6 +309,244 @@ def _usage_actions(guidance: Mapping[str, Any], package: str) -> list[str]:
     return actions
 
 
+_LIVE_ACTIONS = [
+    "Privately check whether this is a working credential or a harmless example.",
+    (
+        "If genuine, revoke or rotate it before removing it from source and generated files. "
+        "Check access logs and use managed secret storage."
+    ),
+]
+_CREDENTIAL_VALIDATION = [
+    (
+        "Confirm old credentials are revoked without recording their values in the report, then "
+        "rescan source and generated copies."
+    )
+]
+_MARKED_LOCATIONS = 25
+
+
+@dataclass
+class _Credentials:
+    findings: list[dict[str, Any]] = field(default_factory=list)
+    summary: dict[str, Any] = field(default_factory=dict)
+    limitations: list[str] = field(default_factory=list)
+
+
+def _line(value: object) -> int | None:
+    return value if type(value) is int and value > 0 else None
+
+
+def _builtin_secrets(payload: Mapping[str, Any]) -> Mapping[str, Any] | None:
+    review = payload.get("secrets_crypto_review")
+    part = review.get("secrets") if isinstance(review, Mapping) else None
+    return part if isinstance(part, Mapping) else None
+
+
+def _count(counts: Mapping[str, Any], key: str, fallback: int) -> int:
+    value = counts.get(key)
+    return value if type(value) is int and value >= 0 else fallback
+
+
+def _credential_location(row: Mapping[str, Any]) -> dict[str, Any]:
+    history = row.get("source") == "history"
+    commit = row.get("commit") if isinstance(row.get("commit"), str) else None
+    return {
+        "path": str(row.get("path") or ""),
+        "line": _line(row.get("line")),
+        "description": (
+            f"Git history{' (commit ' + commit[:12] + ')' if commit else ''}"
+            if history
+            else "Working tree"
+        )
+        + "; no credential value is included.",
+    }
+
+
+def _builtin_finding(row: Mapping[str, Any], projects: list[dict[str, Any]]) -> dict[str, Any]:
+    evidence = {
+        "rule_id": row.get("rule_id"),
+        "path": row.get("path"),
+        "line": _line(row.get("line")),
+        "source": row.get("source"),
+        "commit": row.get("commit"),
+    }
+    confidence = str(row.get("confidence") or "unrated").replace("_", " ")
+    return {
+        "id": _identity("credential", evidence),
+        "kind": "credential",
+        "scanner": "built-in secret scan",
+        "live_looking": True,
+        "evidence": evidence,
+        "match_count": 1,
+        "projects": [_project(str(row.get("path") or ""), projects)],
+        "title": f"Review a live-looking credential ({row.get('title') or row.get('rule_id')})",
+        "priority": "now",
+        "disposition": "needs_review",
+        "confidence": "unreviewed",
+        "original_severity": row.get("severity", "not_supplied"),
+        "cve_ids": [],
+        "rationale": f"The built-in secret scan rated this {confidence} match live-looking: it is "
+        "not in a test or example file and does not look like a placeholder. The value is "
+        "deliberately absent from this report; validity and copies need private review.",
+        "source_evidence": [_credential_location(row)],
+        "reported_fixed_versions": [],
+        "verified_fix": None,
+        "references": [],
+        "actions": list(_LIVE_ACTIONS),
+        "validation": list(_CREDENTIAL_VALIDATION),
+    }
+
+
+def _marked_finding(
+    rows: list[Mapping[str, Any]], total: int, projects: list[dict[str, Any]]
+) -> dict[str, Any]:
+    locations = sorted({(str(row.get("path") or ""), _line(row.get("line")) or 0) for row in rows})
+    evidence = {"rule_id": "built-in secret scan", "marked_test_example_or_placeholder": total}
+    shown = rows[:_MARKED_LOCATIONS]
+    listed = f"The first {len(shown)} locations are listed. " if len(rows) > len(shown) else ""
+    return {
+        "id": _identity("credential", {"marked": locations}),
+        "kind": "credential",
+        "scanner": "built-in secret scan",
+        "live_looking": False,
+        "evidence": evidence,
+        "match_count": total,
+        "projects": list(
+            {
+                item["id"]: item
+                for item in (_project(path, projects) for path, _ in locations or [("", 0)])
+            }.values()
+        ),
+        "title": f"Confirm {total} credential candidate(s) marked test, example or placeholder",
+        "priority": "scheduled",
+        "disposition": "needs_review",
+        "confidence": "unreviewed",
+        "original_severity": "not_supplied",
+        "cve_ids": [],
+        "rationale": "The built-in secret scan matched credential patterns in test or example "
+        "files, or values that look like placeholders. These are less likely to be real, but the "
+        f"rating is a heuristic. {listed}Values are deliberately absent from this report.",
+        "source_evidence": [_credential_location(row) for row in shown],
+        "reported_fixed_versions": [],
+        "verified_fix": None,
+        "references": [],
+        "actions": [
+            (
+                "Privately confirm each value is a test, example or placeholder and not a copy of a "
+                "real credential."
+            ),
+            "Rotate any that turn out to be real, as for a live-looking credential.",
+        ],
+        "validation": list(_CREDENTIAL_VALIDATION),
+    }
+
+
+def _gitleaks_finding(row: Mapping[str, Any], projects: list[dict[str, Any]]) -> dict[str, Any]:
+    evidence = {key: row.get(key) for key in ("rule_id", "path", "line")}
+    path = str(row.get("path") or "")
+    return {
+        "id": _identity("credential", evidence),
+        "kind": "credential",
+        "scanner": "gitleaks",
+        "evidence": evidence,
+        "match_count": 1,
+        "projects": [_project(path, projects)],
+        "title": "Review a possible exposed credential",
+        "priority": "now",
+        "disposition": "needs_review",
+        "confidence": "unreviewed",
+        "original_severity": row.get("severity", "not_supplied"),
+        "cve_ids": [],
+        "rationale": "A secret pattern matched. The value is deliberately absent from this report; validity, copies and placeholders need private review.",
+        "source_evidence": [
+            {
+                "path": path,
+                "line": row.get("line"),
+                "description": "Scanner location; no credential value is included.",
+            }
+        ],
+        "reported_fixed_versions": [],
+        "verified_fix": None,
+        "references": [],
+        "actions": list(_LIVE_ACTIONS),
+        "validation": list(_CREDENTIAL_VALIDATION),
+    }
+
+
+def _credential_findings(
+    payload: Mapping[str, Any], projects: list[dict[str, Any]]
+) -> _Credentials:
+    """Built-in secret scan rows, rated as the report rates them, plus gitleaks rows.
+
+    A gitleaks match at a location the built-in scan already lists is counted on that
+    finding instead of being added again.
+    """
+    result = _Credentials()
+    part = _builtin_secrets(payload)
+    rows = part.get("findings") if part is not None else None
+    rows = [row for row in rows if isinstance(row, Mapping)] if isinstance(rows, list) else []
+    counts = part.get("counts") if part is not None else None
+    counts = counts if isinstance(counts, Mapping) else {}
+    live_rows = [row for row in rows if row.get("live_looking") is True]
+    marked_rows = [row for row in rows if row.get("live_looking") is not True]
+    live = _count(counts, "live_looking", len(live_rows))
+    marked = _count(counts, "placeholder_or_test", len(marked_rows))
+    by_location: dict[tuple[str, int | None], dict[str, Any]] = {}
+    for row in live_rows:
+        item = _builtin_finding(row, projects)
+        key = (item["source_evidence"][0]["path"], item["source_evidence"][0]["line"])
+        if key in by_location:
+            by_location[key]["match_count"] += 1
+            continue
+        by_location[key] = item
+        result.findings.append(item)
+    marked_finding = _marked_finding(marked_rows, marked, projects) if marked else None
+    marked_locations = {(str(row.get("path") or ""), _line(row.get("line"))) for row in marked_rows}
+    gitleaks: dict[str, dict[str, Any]] = {}
+    unrated = 0
+    for run in payload.get("external_tool_runs", []):
+        if run.get("tool_id") != "gitleaks":
+            continue
+        for row in run.get("findings", []):
+            location = (str(row.get("path") or ""), _line(row.get("line")))
+            if location in by_location:
+                by_location[location]["match_count"] += 1
+                continue
+            if marked_finding is not None and location in marked_locations:
+                marked_finding["match_count"] += 1
+                continue
+            unrated += 1
+            item = _gitleaks_finding(row, projects)
+            if item["id"] in gitleaks:
+                gitleaks[item["id"]]["match_count"] += 1
+                continue
+            gitleaks[item["id"]] = item
+            result.findings.append(item)
+    if marked_finding is not None:
+        result.findings.append(marked_finding)
+    scanned = part is not None and isinstance(part.get("findings"), list)
+    result.summary = {
+        "credential_candidates": live + marked + unrated,
+        "credential_live_looking": live,
+        "credential_test_example_or_placeholder": marked,
+        "credential_unrated": unrated,
+        "credential_scan": "completed" if scanned else "not_run",
+    }
+    hidden = live - len(live_rows)
+    if hidden > 0:
+        result.limitations.append(
+            f"{hidden} live-looking credential candidate(s) are counted but not listed here "
+            "because the secret scan keeps a capped list of rows; see the secrets section of "
+            "the assessment and results.json."
+        )
+    if not scanned:
+        result.limitations.append(
+            "The built-in secret scan did not run in this scan, so credential counts here are "
+            "not a finding that no credentials are exposed."
+        )
+    return result
+
+
 def build_remediation_plan(payload: Mapping[str, Any]) -> dict[str, Any] | None:
     """Create a conservative default plan only when critical advisory matches exist."""
     critical = [
@@ -379,51 +618,8 @@ def build_remediation_plan(payload: Mapping[str, Any]) -> dict[str, Any] | None:
                 }
                 for item in guidance["importing_files"]["files"]
             )
-    candidates: dict[str, dict[str, Any]] = {}
-    candidate_count = 0
-    for run in payload.get("external_tool_runs", []):
-        if run.get("tool_id") != "gitleaks":
-            continue
-        for row in run.get("findings", []):
-            evidence = {key: row.get(key) for key in ("rule_id", "path", "line")}
-            key = _identity("credential", evidence)
-            candidate_count += 1
-            if key in candidates:
-                candidates[key]["match_count"] += 1
-                continue
-            path = str(row.get("path") or "")
-            candidates[key] = {
-                "id": key,
-                "kind": "credential",
-                "evidence": evidence,
-                "match_count": 1,
-                "projects": [_project(path, projects)],
-                "title": "Review a possible exposed credential",
-                "priority": "now",
-                "disposition": "needs_review",
-                "confidence": "unreviewed",
-                "original_severity": row.get("severity", "not_supplied"),
-                "cve_ids": [],
-                "rationale": "A secret pattern matched. The value is deliberately absent from this report; validity, copies and placeholders need private review.",
-                "source_evidence": [
-                    {
-                        "path": path,
-                        "line": row.get("line"),
-                        "description": "Scanner location; no credential value is included.",
-                    }
-                ],
-                "reported_fixed_versions": [],
-                "verified_fix": None,
-                "references": [],
-                "actions": [
-                    "Privately check whether this is a credential or a harmless example.",
-                    "If genuine, revoke or rotate it before removing it from source and generated files. Check access logs and use managed secret storage.",
-                ],
-                "validation": [
-                    "Confirm old credentials are revoked without recording their values in the report, then rescan source and generated copies."
-                ],
-            }
-    findings.extend(candidates.values())
+    credentials = _credential_findings(payload, projects)
+    findings.extend(credentials.findings)
     return {
         "contract_version": CONTRACT_VERSION,
         "scan_id": payload.get("scan_id"),
@@ -434,7 +630,7 @@ def build_remediation_plan(payload: Mapping[str, Any]) -> dict[str, Any] | None:
         "review_method": "Automatic evidence grouping; exposure and false matches require review.",
         "summary": {
             "critical_advisory_matches": len(critical),
-            "credential_candidates": candidate_count,
+            **credentials.summary,
         },
         "findings": sorted(findings, key=lambda item: (item["kind"], item["id"])),
         "project_actions": [],
@@ -443,6 +639,7 @@ def build_remediation_plan(payload: Mapping[str, Any]) -> dict[str, Any] | None:
             "Development-only and repeated matches are not automatically false positives.",
             "Reported patch versions can cover multiple packages or branches; verify the publisher's guidance before upgrading.",
             "Credential validity and deployed configuration are not tested by CodeSpyglass.",
+            *credentials.limitations,
             *(
                 [
                     (
