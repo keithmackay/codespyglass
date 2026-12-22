@@ -1562,13 +1562,16 @@ def write_scan(
         "vendored_trees",
         lambda: build_vendored_trees(
             root,
-            items,
+            # Every inventoried file: a tree left unchecked by the folder selection is still
+            # counted, and says so, rather than reading as an empty tree (issues #126, #161).
+            all_items,
             vulnerabilities=vulnerability_result.vulnerabilities,
             findings=findings,
             analyzers=analyzers,
             declared_licences=declared_package_licenses,
             secrets_crypto=secrets_crypto.section,
             advisory_status=vulnerability_result.status,
+            in_code_metrics=folder_selection.metric_file if folder_selection is not None else None,
         ),
         None,
     )

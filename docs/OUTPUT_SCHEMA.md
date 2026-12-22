@@ -325,12 +325,14 @@ Dependency records carry the same additive `origin` field (`vendored` only when 
 
 | Field | Meaning |
 |---|---|
-| `trees[]` | One row per tree: `id`, `path`, `detection` (`declared` or `conventional`), `rule`, `files`, `loc`, `lines`, `advisories` by severity, `advisories_shared`, `secrets`, `cryptography`, `other_findings`, `licence`, `upstream` and `details` (at most `detail_row_limit` rows of each kind). |
+| `trees[]` | One row per tree: `id`, `path`, `detection` (`declared` or `conventional`), `rule`, `files`, `loc`, `lines`, `advisories` by severity, `advisories_shared`, `secrets`, `cryptography`, `other_findings`, `code_metrics`, `licence`, `upstream` and `details` (at most `detail_row_limit` rows of each kind). |
+| `trees[].files`, `loc`, `lines` | Every inventoried file of the tree, including folders unchecked in the [folder selection](#folder-selection-contract-10). Vendored folders are unchecked by default, so these files are usually not in the top-level `files` inventory. |
+| `trees[].code_metrics` | Whether the folder selection kept the tree in the code metrics: `included`, `left_out` or `partly_left_out`. Null when no folder selection ran or no file of the tree is inventoried. Advisories, licences, secrets and cryptography cover a tree whichever it is; the reports show `other_findings` of a left-out tree as "Not reviewed: folder unchecked". |
 | `trees[].advisories_shared` | Matches in this tree that are counted under another lockfile. They are not part of `advisories`, so rows never count a match twice. |
 | `trees[].upstream` | What the tree states about its origin: `project` (`host/owner/name`) and `pin`, each with its source (`marker_file`, `submodule` or `manifest`) and path. Null when nothing is recorded. Not checked against the upstream project. |
 | `trees[].licence` | Licence files nearest the tree root, each with a recognized identifier or null, and licences `declared` in the manifests nearest the root (null when manifests were not checked). Null when no file of the tree is in the inventory, so nothing was read. |
 | `partial_checks` | Checks that ran but did not finish (`advisories`, `secrets`, `cryptography`); their counts may be too low. |
-| `combined` | The vendored totals for the whole scan. |
+| `combined` | The vendored totals for the whole scan. `combined.files_left_out` counts the files of trees the folder selection left out of the code metrics (null when no folder selection ran). |
 | `not_attributed` | Secret and cryptography matches in `combined` with no row, because `secrets_crypto_review` keeps a limited number of rows. |
 
 A count is null when its check did not run, or when the advisory lookup failed without returning a match. `other_findings` is null when nothing is recorded: source security and code quality checks do not review vendored code, so that is not a clean result. Generated files inside a vendored tree keep their `generated` label and are not counted in these rows. `vendored_trees` is null when the breakdown itself failed.

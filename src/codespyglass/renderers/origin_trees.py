@@ -23,6 +23,7 @@ _SOURCES = {
     "submodule": "submodule entry",
     "manifest": "manifest",
 }
+_LEFT_OUT = {"left_out", "partly_left_out"}
 INTRO = (
     "One row for each folder declared with --vendored or found in a conventional third-party "
     "folder. The rows split the vendored figures used elsewhere in this report; they do not add "
@@ -88,6 +89,13 @@ def _upstream(tree: Mapping[str, Any]) -> str:
     return f"{project}; {pin}"
 
 
+def _other_findings(tree: Mapping[str, Any]) -> str:
+    # Code quality checks do not read unchecked folders: say so rather than "None recorded".
+    if tree["other_findings"] is None and tree.get("code_metrics") in _LEFT_OUT:
+        return "Not reviewed: folder unchecked"
+    return _recorded(tree["other_findings"])
+
+
 def _cells(tree: Mapping[str, Any]) -> list[str]:
     return [
         _files(tree, "files"),
@@ -97,7 +105,7 @@ def _cells(tree: Mapping[str, Any]) -> list[str]:
         _upstream(tree),
         _number(tree["secrets"]),
         _number(tree["cryptography"]),
-        _recorded(tree["other_findings"]),
+        _other_findings(tree),
     ]
 
 
@@ -117,6 +125,15 @@ def _total_cells(combined: Mapping[str, Any]) -> list[str]:
 def _notes(data: Mapping[str, Any]) -> list[str]:
     missing = data["not_attributed"]
     notes = []
+    # .get: results written before the folder selection (#161) have no such field.
+    left_out = [tree for tree in data["trees"] if tree.get("code_metrics") in _LEFT_OUT]
+    if left_out:
+        notes.append(
+            f"{len(left_out):,} of {len(data['trees']):,} vendored tree(s) are unchecked, wholly "
+            "or partly, in the folder selection. Their files are counted here, but they feed no "
+            "code metric and code quality checks did not read them; advisories, licences, "
+            "secrets and cryptography still cover them."
+        )
     if data["partial_checks"]:
         notes.append(
             f"These checks did not finish, so their counts may be too low: "
