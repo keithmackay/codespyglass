@@ -20,6 +20,7 @@ from codespyglass.analyzers.osv_scanner import (
 from codespyglass.cli import main
 from codespyglass.developer_report import collect_developer_report
 from codespyglass.file_classification import classify_file
+from codespyglass.folder_selection import FolderChoices
 from codespyglass.insights import work_estimate
 from codespyglass.languages.source_origin import (
     DECLARED_VENDORED_REASON,
@@ -326,6 +327,8 @@ def test_scan_reports_vendored_code_apart_in_every_artifact(tmp_path, monkeypatc
         vulnerability_mode="online",
         include_package_licenses=False,
         vendored=("upstream-sdk",),
+        # Vendored folders are unchecked by default (#161); include them to test #6.
+        folder_choices=FolderChoices(include_categories=("vendored",)),
     )
     results = json.loads((output / "results.json").read_text(encoding="utf-8"))
     assert results["scope"]["vendored_patterns"] == ["upstream-sdk"]
@@ -412,6 +415,8 @@ def test_subproject_reports_receive_vendored_globs_rerooted(tmp_path):
         report_layout="subprojects",
         activity_view="separate",
         vendored=("api/upstream",),
+        # Vendored folders are unchecked by default (#161); include them to test #6.
+        folder_choices=FolderChoices(include_categories=("vendored",)),
     )
     collection = json.loads((output / "collection.json").read_text(encoding="utf-8"))
     assert collection["scope"]["vendored_patterns"] == ["api/upstream"]
