@@ -250,13 +250,15 @@ def test_scan_builds_priorities_once_and_supplies_same_records_to_all_renderers(
     written = (output / "results.json").read_text(encoding="utf-8")
     assert html_inputs == [written]
     payload = json.loads(written)
-    # The written results add only the derived insight, dependency-usage and
-    # folder-selection blocks.
+    # The written results add only the derived insight, dependency-usage,
+    # folder-selection and AI-attribution blocks.
     assert payload.pop("folder_selection")["version"] == "1.0"
     assert payload.pop("folder_selection_contract_version") == "1.0"
     assert payload.pop("insights")["status"] == "completed"
     assert payload.pop("dependency_usage")["status"] == "no_advisory_matches"
     assert payload.pop("dependency_usage_contract_version") == "1.0"
+    assert payload.pop("ai_attribution")["contract_version"] == "1.0"
+    assert payload.pop("ai_attribution_contract_version") == "1.0"
     assert payload == json.loads(serialized[0])
     assert payload["priority_assessments"] == [asdict(assessments[0])]
     assert assessments[0].summary in (output / "report.md").read_text(encoding="utf-8")

@@ -28,6 +28,7 @@ from codespyglass.languages.runner import LIMITATIONS, SourceAnalysis, summaries
 from codespyglass.models import AnalyzerStatus, Finding, MetricAssessment, MetricCoverage, ScanScope
 from codespyglass.priorities import PriorityAssessment, build_priority_assessments
 from codespyglass.renderers.advisory_details import advisory_anchor, render_advisory_preview
+from codespyglass.renderers.ai_attribution import render_ai_attribution_html
 from codespyglass.renderers.brief import (
     BRIEF_SCRIPT,
     BRIEF_STYLE,
@@ -745,6 +746,7 @@ def render_html_report(
         ),
         render_repository_activity(repository_activity, escape=_e),
         render_developer_activity(developer_activity, escape=_e),
+        render_ai_attribution_html(saved_header.get("ai_attribution"), escape=_e),
         render_priority_dashboard(
             priorities,
             escape=_e,

@@ -70,7 +70,7 @@ Show this list (ids and labels come from `src/codespyglass/sections.py`):
 | `tests` | Testing | yes | Looks for tests and coverage files; never runs tests |
 | `documentation` | Documentation | yes | |
 | `architecture` | Architecture and operations | yes | Layers, data, observability, frontend |
-| `repository` | Repository activity | yes | Hygiene, delivery artifacts, Git history |
+| `repository` | Repository activity | yes | Hygiene, delivery artifacts, Git history, declared AI authorship (a range, not true AI use; per developer only with tracking) |
 | `developers` | Contributors | yes | Commits, changed areas, line changes and line rework (self, others, long-lived); a working-pattern view, not performance. Needs the choice in step 5 |
 | `delivery-work` | Quarterly delivery work mix | guided default only | Local Git commit-count mix. In `codespyglass scan` the id is accepted, but `sections.py` marks its report attachment "in progress". Do not offer it as a deliverable. |
 | `issue-tracker` | Issue tracker links and effort | no | Same status; do not offer. |
@@ -435,7 +435,7 @@ Tell the person, in this order and in plain language:
 2. **The grade** and the top two or three risks, naming the area and whether each is measured.
 3. **First actions**: the first few `actions` in rank order, with effort.
 4. **What was not covered**, explicitly: every analyzer `skipped` for a reason other than "no supported files here", every `partial` or failed one, each `unmeasured` entry, hosted groups "not collected", and any skipped AI task. Give the tool's stated reason and how to enable it (missing OSV-Scanner, a credential scope, an excluded section, `--include-hidden`).
-5. **Where it came from**: grades are a heuristic roll-up of measured signals; anything from the AI review is AI-written and labelled; an advisory match shows a package is used, not that the vulnerable code is reached.
+5. **Where it came from**: grades are a heuristic roll-up of measured signals; anything from the AI review is AI-written and labelled; an advisory match shows a package is used, not that the vulnerable code is reached. If the person asks how much is AI-written, quote `ai_attribution` in `results.json` as its lower-to-upper range with the denominator, call it declared AI authorship (not true AI involvement), say "0 attributable" rather than 0%, and say the pull-request ratio is not available without `--hosted`. See [AI attribution](docs/AI_ATTRIBUTION.md).
 
 Do not invent findings, soften "not measured" into "fine", or paste source, evidence tables or secrets into the chat. Point to `report.html` for detail, `evidence.html` for the full record, `findings.md` for every finding's complete evidence list, `remediation.html` when present, and [Grading criteria](docs/GRADING_CRITERIA.md) for what each grade means.
 
