@@ -31,6 +31,7 @@ from statistics import median
 from typing import Any
 
 from codespyglass import hosted_budget as _hosted_budget
+from codespyglass.ai_attribution import summarize_pull_request_attribution
 from codespyglass.env_file import credential
 from codespyglass.hosted_budget import (
     Budget,
@@ -176,7 +177,7 @@ query($owner:String!,$name:String!,$cursor:String){repository(owner:$owner,name:
 pullRequests(first:__PAGE__,after:$cursor,orderBy:{field:CREATED_AT,direction:DESC}){
 pageInfo{hasNextPage endCursor}
 nodes{createdAt mergedAt closedAt state isDraft additions deletions changedFiles
-author{__typename login} mergedBy{login}
+author{__typename login} mergedBy{login} headRefName labels(first:10){nodes{name}}
 closingIssuesReferences{totalCount}
 reviews(first:30){nodes{submittedAt state author{login}}}}}}}
 """.replace("__PAGE__", str(PAGE_SIZE))
@@ -874,6 +875,8 @@ def summarize_pull_requests(
         "basis": "Bot-authored pull requests are counted but excluded from cycle-time, size "
         "and review shares. Independent review means a review by an account other than the "
         "author. Self-merged shares count only pull requests whose merging account is known.",
+        # Counts only (#166): branch names, labels and accounts are not stored.
+        "ai_attribution": summarize_pull_request_attribution(nodes),
     }
 
 
@@ -1012,6 +1015,7 @@ def normalize_azure_pull_request(row: Mapping[str, Any]) -> dict[str, Any]:
         and isinstance(reviewer.get("vote"), int)
         and reviewer["vote"] != 0
     ]
+    branch, labels = row.get("sourceRefName"), row.get("labels")
     return {
         "createdAt": _azure_time(row.get("creationDate")),
         "mergedAt": closed if status == "completed" else None,
@@ -1019,6 +1023,15 @@ def normalize_azure_pull_request(row: Mapping[str, Any]) -> dict[str, Any]:
         "state": _AZURE_PULL_STATES.get(str(status), "UNKNOWN"),
         "isDraft": row.get("isDraft") is True,
         "author": {"login": _azure_id(row.get("createdBy"))},
+        # Read only to classify AI attribution (#166); never stored.
+        "headRefName": branch if isinstance(branch, str) else None,
+        "labels": {
+            "nodes": [
+                {"name": label["name"]}
+                for label in (labels if isinstance(labels, list) else [])
+                if isinstance(label, dict) and isinstance(label.get("name"), str)
+            ]
+        },
         "mergedBy": {"login": _azure_id(row.get("closedBy"))}
         if status == "completed" and isinstance(row.get("closedBy"), dict)
         else None,

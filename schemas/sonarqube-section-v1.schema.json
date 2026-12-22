@@ -1,0 +1,294 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://codespyglass.local/schemas/sonarqube-section-v1.schema.json",
+  "title": "CodeSpyglass SonarQube section",
+  "description": "The results.json `sonarqube` block written when `--extra-tool sonarqube` is selected. Values are SonarQube's own measurements and A to E ratings; they never become CodeSpyglass grades. Records hold rule keys, relative paths and line numbers only, never source text, issue messages, authors or credentials.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "contract_version",
+    "status",
+    "reason",
+    "tool",
+    "java",
+    "rule_set",
+    "quality_gate",
+    "ratings",
+    "metrics",
+    "coverage",
+    "languages",
+    "issues",
+    "analysis_warnings",
+    "snapshot",
+    "timings",
+    "cleanup",
+    "data_handling",
+    "edition_limits",
+    "comparison_notes",
+    "limitations"
+  ],
+  "properties": {
+    "contract_version": {"const": "1.0"},
+    "status": {"enum": ["completed", "partial", "skipped", "failed"]},
+    "reason": {"type": ["string", "null"]},
+    "tool": {"$ref": "#/$defs/Tool"},
+    "java": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status", "major", "version", "source"],
+      "properties": {
+        "status": {"enum": ["not_checked", "found", "missing", "too_old"]},
+        "major": {"type": ["integer", "null"]},
+        "version": {"type": ["string", "null"]},
+        "source": {"enum": ["bundled", "JAVA_HOME", "PATH", null]}
+      }
+    },
+    "rule_set": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["basis", "quality_profiles", "quality_gate"],
+      "properties": {
+        "basis": {"type": "string"},
+        "quality_profiles": {
+          "type": "array",
+          "maxItems": 60,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["language", "name", "active_rules", "built_in"],
+            "properties": {
+              "language": {"type": ["string", "null"]},
+              "name": {"type": ["string", "null"]},
+              "active_rules": {"type": ["integer", "null"]},
+              "built_in": {"type": "boolean"}
+            }
+          }
+        },
+        "quality_gate": {"type": ["string", "null"]}
+      }
+    },
+    "quality_gate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status", "conditions"],
+      "properties": {
+        "status": {"enum": ["OK", "WARN", "ERROR", "NONE", "not_available"]},
+        "conditions": {
+          "type": "array",
+          "maxItems": 50,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["metric", "status", "comparator", "threshold", "actual"],
+            "properties": {
+              "metric": {"type": "string"},
+              "status": {"enum": ["OK", "WARN", "ERROR", "NONE", null]},
+              "comparator": {"enum": ["GT", "LT", null]},
+              "threshold": {"type": ["number", "null"]},
+              "actual": {"type": ["number", "null"]}
+            }
+          }
+        }
+      }
+    },
+    "ratings": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "SonarQube's A to E ratings, kept apart from CodeSpyglass's five-point ratings.",
+      "required": ["basis", "reliability", "security", "maintainability", "security_review"],
+      "properties": {
+        "basis": {"enum": ["multi_quality_rules", "standard_experience", null]},
+        "reliability": {"$ref": "#/$defs/Rating"},
+        "security": {"$ref": "#/$defs/Rating"},
+        "maintainability": {"$ref": "#/$defs/Rating"},
+        "security_review": {"$ref": "#/$defs/Rating"}
+      }
+    },
+    "metrics": {
+      "type": "object",
+      "description": "SonarQube measure key to numeric value, for the keys listed in docs/OUTPUT_SCHEMA.md that the server reported.",
+      "additionalProperties": {"type": "number"}
+    },
+    "coverage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status", "percent", "report_files", "note"],
+      "properties": {
+        "status": {"enum": ["measured", "not_available"]},
+        "percent": {"type": ["number", "null"]},
+        "report_files": {"type": "integer", "minimum": 0},
+        "note": {"type": "string"}
+      }
+    },
+    "languages": {"type": "array", "items": {"$ref": "#/$defs/Language"}},
+    "issues": {"$ref": "#/$defs/Issues"},
+    "analysis_warnings": {"type": "array", "items": {"type": "string"}},
+    "snapshot": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "matched_files",
+        "supplied_files",
+        "omitted_files",
+        "skipped_needs_build_files",
+        "omitted_by_policy"
+      ],
+      "properties": {
+        "matched_files": {"type": ["integer", "null"]},
+        "supplied_files": {"type": "integer"},
+        "omitted_files": {"type": ["integer", "null"]},
+        "skipped_needs_build_files": {"type": "integer"},
+        "omitted_by_policy": {"type": "integer"}
+      }
+    },
+    "timings": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "server_start_seconds",
+        "analysis_seconds",
+        "compute_seconds",
+        "total_seconds"
+      ],
+      "properties": {
+        "server_start_seconds": {"type": ["number", "null"]},
+        "analysis_seconds": {"type": ["number", "null"]},
+        "compute_seconds": {"type": ["number", "null"]},
+        "total_seconds": {"type": "number"}
+      }
+    },
+    "cleanup": {"enum": ["not_started", "pending", "deleted", "failed"]},
+    "data_handling": {"type": "array", "items": {"type": "string"}},
+    "edition_limits": {"type": "array", "items": {"type": "string"}},
+    "comparison_notes": {"type": "array", "items": {"type": "string"}},
+    "limitations": {"type": "array", "items": {"type": "string"}}
+  },
+  "$defs": {
+    "Rating": {"enum": ["A", "B", "C", "D", "E", null]},
+    "Tool": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "edition",
+        "version",
+        "reported_version",
+        "scanner",
+        "scanner_version",
+        "license",
+        "analyzer_license",
+        "homepage"
+      ],
+      "properties": {
+        "name": {"const": "SonarQube Community Build"},
+        "edition": {"const": "Community Build"},
+        "version": {"type": ["string", "null"]},
+        "reported_version": {"type": ["string", "null"]},
+        "scanner": {"const": "SonarScanner CLI"},
+        "scanner_version": {"type": ["string", "null"]},
+        "license": {"type": ["string", "null"]},
+        "analyzer_license": {"type": ["string", "null"]},
+        "homepage": {"type": ["string", "null"]}
+      }
+    },
+    "Language": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["language", "key", "files", "coverage", "ncloc"],
+      "properties": {
+        "language": {"type": "string"},
+        "key": {"type": ["string", "null"]},
+        "files": {"type": ["integer", "null"]},
+        "coverage": {
+          "enum": [
+            "analysed_from_source",
+            "analysed_without_binaries",
+            "skipped_needs_build",
+            "not_in_community_build",
+            "measured_only"
+          ]
+        },
+        "ncloc": {"type": ["integer", "null"]}
+      }
+    },
+    "Issues": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Totals and facet counts cover every issue; rows are bounded to row_limit, most severe first.",
+      "required": [
+        "total",
+        "severity_scale",
+        "by_severity",
+        "by_type",
+        "by_software_quality",
+        "by_language",
+        "top_rules",
+        "rows",
+        "row_limit",
+        "rows_complete"
+      ],
+      "properties": {
+        "total": {"type": ["integer", "null"], "minimum": 0},
+        "severity_scale": {"enum": ["impact", "legacy", null]},
+        "by_severity": {"type": "object", "additionalProperties": {"type": "integer"}},
+        "by_type": {"type": "object", "additionalProperties": {"type": "integer"}},
+        "by_software_quality": {"type": "object", "additionalProperties": {"type": "integer"}},
+        "by_language": {"type": "object", "additionalProperties": {"type": "integer"}},
+        "top_rules": {
+          "type": "array",
+          "maxItems": 20,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["rule", "name", "count"],
+            "properties": {
+              "rule": {"type": "string"},
+              "name": {"type": ["string", "null"]},
+              "count": {"type": "integer"}
+            }
+          }
+        },
+        "rows": {"type": "array", "maxItems": 100, "items": {"$ref": "#/$defs/IssueRow"}},
+        "row_limit": {"const": 100},
+        "rows_complete": {"type": "boolean"}
+      }
+    },
+    "IssueRow": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "rule",
+        "rule_name",
+        "severity",
+        "legacy_severity",
+        "type",
+        "software_qualities",
+        "path",
+        "line"
+      ],
+      "properties": {
+        "rule": {"type": "string"},
+        "rule_name": {"type": ["string", "null"]},
+        "severity": {
+          "enum": ["BLOCKER", "HIGH", "MEDIUM", "LOW", "CRITICAL", "MAJOR", "MINOR", "INFO", null]
+        },
+        "legacy_severity": {"enum": ["BLOCKER", "CRITICAL", "MAJOR", "MINOR", "INFO", null]},
+        "type": {"enum": ["BUG", "VULNERABILITY", "CODE_SMELL", "SECURITY_HOTSPOT", null]},
+        "software_qualities": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["software_quality", "severity"],
+            "properties": {
+              "software_quality": {"enum": ["SECURITY", "RELIABILITY", "MAINTAINABILITY"]},
+              "severity": {"enum": ["BLOCKER", "HIGH", "MEDIUM", "LOW", "INFO"]}
+            }
+          }
+        },
+        "path": {"type": ["string", "null"], "description": "Relative path in the scanned folder."},
+        "line": {"type": ["integer", "null"], "minimum": 1}
+      }
+    }
+  }
+}

@@ -29,6 +29,7 @@ _TOOL_HELP = {
     "bandit": "Review whether each flagged Python pattern is reachable and unsafe in this application. A static match needs context before it is treated as a vulnerability.",
     "hadolint": "Review the Dockerfile instruction against the tool's rule. Confirm that any change suits the image and deployment requirements.",
     "osv": "Dependency advisory evidence is retained in CodeSpyglass's existing advisory section, including affected versions and CVE links. It is not duplicated or counted again here.",
+    "sonarqube": "SonarQube's metrics, A to E ratings and issues are in the SonarQube section below, kept separate from CodeSpyglass's ratings.",
 }
 _MATCH_HELP = {
     "scc": "Independent counts for the files found in this scan.",
@@ -37,6 +38,7 @@ _MATCH_HELP = {
     "bandit": "Optional security-pattern checks for Python source files.",
     "hadolint": "Optional instruction checks for Dockerfiles.",
     "osv": "Supported dependency manifests use the existing advisory integration.",
+    "sonarqube": "Optional SonarQube Community Build analysis of a copy of the selected files.",
 }
 _STATUSES = {
     "completed": "Completed",
@@ -223,13 +225,14 @@ def render_external_tool_results(
             ("Elapsed time", _number(run.get("elapsed_seconds")) + " seconds"),
             (
                 "How this check ran",
-                f"{_text({'native_process': 'Installed tool'}.get(str(run.get('execution_mode')), run.get('execution_mode')), 100)} / {_text({'codespyglass_managed': 'Settings managed by CodeSpyglass', 'codescan_managed': 'Settings managed by CodeSpyglass'}.get(str(run.get('configuration_mode')), run.get('configuration_mode')), 100)}",
+                f"{_text({'native_process': 'Installed tool', 'local_ephemeral_server': 'Throw-away local SonarQube server'}.get(str(run.get('execution_mode')), run.get('execution_mode')), 100)} / {_text({'codespyglass_managed': 'Settings managed by CodeSpyglass', 'codescan_managed': 'Settings managed by CodeSpyglass'}.get(str(run.get('configuration_mode')), run.get('configuration_mode')), 100)}",
             ),
             (
                 "Network access",
                 _text(
                     {
-                        "not_intended_not_os_enforced": "No network use is intended. The tool is not prevented from accessing the network."
+                        "not_intended_not_os_enforced": "No network use is intended. The tool is not prevented from accessing the network.",
+                        "loopback_only_not_os_enforced": "Local server on 127.0.0.1 only, telemetry and update checks off. Not OS-enforced.",
                     }.get(str(run.get("network")), run.get("network")),
                     200,
                 ),
