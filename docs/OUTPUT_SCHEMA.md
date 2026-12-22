@@ -73,6 +73,47 @@ clean results or contribute to native CodeSpyglass grades. OSV uses its existing
 advisory/license evidence rather than duplicating findings. See [native tool
 profiles](NATIVE_TOOLS.md).
 
+## SonarQube contract 1.0
+
+When `--extra-tool sonarqube` is selected, results.json adds
+`sonarqube_contract_version: "1.0"` and a top-level `sonarqube` block
+([schema](../schemas/sonarqube-section-v1.schema.json)); the matching
+`external_tool_runs` entry (`tool_id: "sonarqube"`) keeps only the run summary and
+has no findings. The block holds SonarQube's own values, never CodeSpyglass grades:
+
+- `status` (`completed`, `partial`, `skipped`, `failed`) and an owned `reason`
+  (for example "SonarQube not run: Java 21 or newer not found");
+- `tool` (pinned and server-reported version, scanner version, licenses), `java`
+  (`found`, `missing` or `too_old`, major version, source `bundled`, `JAVA_HOME` or
+  `PATH`, never a path) and `rule_set` (quality profile names per language and the
+  quality gate name);
+- `quality_gate` (`OK`, `WARN`, `ERROR`, `NONE` or `not_available`, with conditions)
+  and `ratings` (SonarQube's A to E reliability, security, maintainability and
+  security-review ratings, with `basis` `multi_quality_rules` or
+  `standard_experience`);
+- `metrics`: numeric SonarQube measures by key where reported: `bugs`,
+  `vulnerabilities`, `security_hotspots`, `security_hotspots_reviewed`,
+  `code_smells`, `sqale_index` (minutes), `sqale_debt_ratio`, the
+  `software_quality_*` issue counts, remediation effort and debt ratio,
+  `duplicated_lines_density`, `duplicated_lines`, `duplicated_blocks`,
+  `duplicated_files`, `ncloc`, `lines`, `files`, `functions`, `classes`,
+  `statements`, `complexity`, `cognitive_complexity`, `comment_lines_density`, and
+  `coverage`, `lines_to_cover`, `uncovered_lines` only when a coverage report was
+  imported;
+- `coverage` (`measured` or `not_available`, percent, number of report files);
+- `languages`: per language, the selected-file count, coverage state
+  (`analysed_from_source`, `analysed_without_binaries`, `skipped_needs_build`,
+  `not_in_community_build`, `measured_only`) and SonarQube's lines of code;
+- `issues`: complete `total` and facet counts (`by_severity` on the `impact` or
+  `legacy` scale, `by_type`, `by_software_quality`, `by_language`), `top_rules` (up
+  to 20), and at most `row_limit` (100) `rows`, most severe first, each with rule
+  key and name, severity, legacy severity, type, software qualities, relative path
+  and line. `rows_complete` says whether every issue is listed. No issue messages,
+  source text, flows or authors;
+- `analysis_warnings` (owned summaries, never SonarQube's text), `snapshot` counts,
+  `timings`, `cleanup` (`deleted` or `failed`), and the fixed `data_handling`,
+  `edition_limits` and `comparison_notes` texts plus run `limitations`.
+
 ## Developer activity contract 1.0
 
 `developer_activity_contract_version` identifies the optional structured

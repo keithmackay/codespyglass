@@ -63,6 +63,7 @@ from codespyglass.renderers.secrets_crypto import (
     render_secrets_crypto_html,
 )
 from codespyglass.renderers.section_navigation import NAVIGATION_STYLE, render_report_navigation
+from codespyglass.renderers.sonarqube import render_sonarqube_html
 from codespyglass.renderers.sortable_tables import (
     SORTABLE_TABLE_STYLE,
     render_sortable_tables_script,
@@ -760,6 +761,7 @@ def render_html_report(
         ),
         render_language_scorecards(project_structure, escape=_e),
         render_external_tool_results(external_tool_runs or (), escape=_e),
+        render_sonarqube_html(saved_header.get("sonarqube"), escape=_e),
         render_missing_evidence(
             priorities,
             analyzers,

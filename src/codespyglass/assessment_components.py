@@ -180,6 +180,27 @@ def component_registry() -> tuple[ComponentDefinition, ...]:
                 "reviewed_native_asset_or_wheel_lock",
             )
         )
+    from codespyglass import sonarqube
+
+    sonar_pins = sonarqube.pins()
+    registry.append(
+        ComponentDefinition(
+            "sonarqube",
+            sonarqube.LABEL,
+            (
+                ("version", str(sonar_pins["server"]["version"]) if sonar_pins else "unpinned"),
+                (
+                    "scanner_version",
+                    str(sonar_pins["scanner"]["version"]) if sonar_pins else "unpinned",
+                ),
+            ),
+            "native",
+            _COMMON if sonar_pins else (),
+            ("core",),
+            "existing_native_api",
+            "sonarsource_published_sha256",
+        )
+    )
     registry.extend(
         [
             ComponentDefinition(
@@ -408,6 +429,26 @@ def preflight_components(
                         "native_cache_missing",
                         "prepare_selected_component",
                     )
+            elif identifier == "sonarqube":
+                from codespyglass import sonarqube
+
+                cache = optional_tools._cache_root(cache_dir, target_root)
+                result = (
+                    _result(
+                        spec,
+                        "ready",
+                        "verified_native_cache",
+                        cached=True,
+                        evidence="existing_native_integrity_check",
+                    )
+                    if sonarqube.verified_installation(cache) is not None
+                    else _result(
+                        spec,
+                        "preparation_required",
+                        "native_cache_missing",
+                        "prepare_selected_component",
+                    )
+                )
             elif identifier in {"node", "git"}:
                 result = _vetted_ready(spec, pins.get(identifier), target_root)
             elif identifier == "chromium" and identifier in pins:
@@ -502,7 +543,11 @@ def prepare_components(
             else records[identifier]
             for identifier in selected
         ]
-    native = [identifier for identifier in pending if identifier in _NATIVE_PINS]
+    native = [
+        identifier
+        for identifier in pending
+        if identifier in _NATIVE_PINS or identifier == "sonarqube"
+    ]
     if native:
         try:
             outcomes = optional_tools.prepare_tools(

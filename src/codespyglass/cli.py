@@ -319,8 +319,10 @@ def build_parser() -> argparse.ArgumentParser:
         "--extra-tool",
         action="append",
         default=[],
-        choices=("scc", "gitleaks", "ruff", "bandit", "hadolint", "osv"),
-        help="run a prepared optional static tool; use guided setup or tools prepare to install it (repeatable)",
+        choices=("scc", "gitleaks", "ruff", "bandit", "hadolint", "osv", "sonarqube"),
+        help="run a prepared optional static tool; use guided setup or tools prepare to install it "
+        "(repeatable). sonarqube is opt-in and heavy: it starts a throw-away local SonarQube "
+        "server (Java 21, about 4 GB of memory, several minutes)",
     )
     scan.add_argument(
         "--tool-max-files",
@@ -689,7 +691,10 @@ def build_parser() -> argparse.ArgumentParser:
         "prepare", help="download and verify selected reviewed native tools"
     )
     prepare.add_argument(
-        "tool_ids", nargs="+", choices=("scc", "gitleaks", "ruff", "bandit", "hadolint", "osv")
+        "tool_ids",
+        nargs="+",
+        choices=("scc", "gitleaks", "ruff", "bandit", "hadolint", "osv", "sonarqube"),
+        help="tools to prepare; sonarqube downloads about 0.9 GB from SonarSource",
     )
     prepare.add_argument("--format", choices=("text", "json"), default="text")
     available = tool_commands.add_parser(
