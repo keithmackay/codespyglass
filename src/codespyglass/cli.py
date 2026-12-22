@@ -42,8 +42,11 @@ from codespyglass.contact_prompt import (
 )
 from codespyglass.container_runtime import check_container_runtimes, render_preflight_text
 from codespyglass.credential_prompts import add_credentials_command
+from codespyglass.developer_rework import DEFAULT_WINDOW_DAYS as DEFAULT_REWORK_WINDOW_DAYS
+from codespyglass.developer_rework import MAX_WINDOW_DAYS as MAX_REWORK_WINDOW_DAYS
 from codespyglass.discovery import discover_files
 from codespyglass.env_file import EnvFileError, env_file_path, load_saved_credentials
+from codespyglass.hosted_budget import Budget
 from codespyglass.identity_crypto import decrypt_identity_map, encrypt_identity_map
 from codespyglass.identity_mapping import load_identity_mapping
 from codespyglass.insights.enrich import InsightOptions
@@ -72,6 +75,9 @@ from codespyglass.integrations.gitlab import collect_gitlab
 from codespyglass.integrations.jira import collect_jira_cloud
 from codespyglass.integrations.privacy import protect_integration_identities
 from codespyglass.integrations.youtrack import collect_youtrack
+from codespyglass.integrations.zendesk import ROUTES as ZENDESK_ROUTES
+from codespyglass.integrations.zendesk import collect_zendesk, zendesk_host
+from codespyglass.integrations.zendesk import data_transfer as zendesk_data_transfer
 from codespyglass.languages.registry import PACK_IDS, manifest
 from codespyglass.languages.validation import validate_packs
 from codespyglass.optional_tools import (
@@ -150,6 +156,10 @@ def _bounded_int(value: str, ceiling: int) -> int:
     return parsed
 
 
+def _rework_window_days(value: str) -> int:
+    return _bounded_int(value, MAX_REWORK_WINDOW_DAYS)
+
+
 def _request_budget(value: str) -> int:
     return _bounded_int(value, MAX_REQUESTS_CEILING)
 
@@ -160,6 +170,20 @@ def _run_cap(value: str) -> int:
 
 def _time_budget(value: str) -> int:
     return _bounded_int(value, MAX_SECONDS_CEILING)
+
+
+def _integration_budget(args: argparse.Namespace, label: str) -> Budget | None:
+    """The `integrate` request and time budget, or None when neither flag was given."""
+    requests = getattr(args, "max_requests", None)
+    seconds = getattr(args, "max_seconds", None)
+    if requests is None and seconds is None:
+        return None
+    return Budget(
+        requests or MAX_REQUESTS_CEILING,
+        seconds or MAX_SECONDS_CEILING,
+        progress=lambda line: print(f"codespyglass: {line}", file=sys.stderr, flush=True),
+        label=label,
+    )
 
 
 def _tool_max_files(value: str) -> int:
@@ -389,12 +413,12 @@ def build_parser() -> argparse.ArgumentParser:
         type=_request_budget,
         default=DEFAULT_MAX_REQUESTS,
         metavar="N",
-        help="with --hosted github, the most GitHub API requests one scan makes (pull requests, "
-        "issues and delivery evidence together; default "
-        f"{DEFAULT_MAX_REQUESTS}, at most {MAX_REQUESTS_CEILING}). Each delivery-evidence group "
-        "reads its whole window unless this budget, or GitHub's remaining rate limit falling "
-        "below 10%% of the hourly limit, stops it; a stopped group is partial and says what "
-        "it covered",
+        help="with --hosted, the most API requests one scan makes per provider (github and "
+        "azure-devops each get their own budget, reported separately; pull requests, issues or "
+        f"work items and delivery evidence together; default {DEFAULT_MAX_REQUESTS}, at most "
+        f"{MAX_REQUESTS_CEILING}). Each delivery-evidence group reads its whole window unless "
+        "this budget (or, for GitHub, its remaining rate limit falling below 10%% of the "
+        "hourly limit) stops it; a stopped group is partial and says what it covered",
     )
     scan.add_argument(
         "--hosted-max-runs",
@@ -410,8 +434,9 @@ def build_parser() -> argparse.ArgumentParser:
         type=_time_budget,
         default=DEFAULT_MAX_SECONDS,
         metavar="N",
-        help="with --hosted github, the most seconds the hosted stage spends on GitHub "
-        f"(default {DEFAULT_MAX_SECONDS}, at most {MAX_SECONDS_CEILING}). When it runs out, "
+        help="with --hosted, the most seconds the hosted stage spends, for each provider "
+        "(github and azure-devops; counted from when the hosted stage starts; default "
+        f"{DEFAULT_MAX_SECONDS}, at most {MAX_SECONDS_CEILING}). When it runs out, "
         "groups already read are kept, the group in progress is partial and groups not "
         "started are skipped, each with the reason; progress is printed to standard error "
         "at most every 30 seconds",
@@ -494,6 +519,14 @@ def build_parser() -> argparse.ArgumentParser:
         "--no-developer-tracking",
         action="store_true",
         help="omit developer activity tracking (default prompts for an encryption seed; --minimal also omits it)",
+    )
+    scan.add_argument(
+        "--rework-window-days",
+        type=_rework_window_days,
+        default=DEFAULT_REWORK_WINDOW_DAYS,
+        metavar="DAYS",
+        help="days within which a rewrite or removal of a developer's line counts as rework "
+        f"(default {DEFAULT_REWORK_WINDOW_DAYS}; part of developer tracking)",
     )
     scan.add_argument(
         "--developer-mapping",
@@ -877,6 +910,58 @@ def build_parser() -> argparse.ArgumentParser:
     youtrack.add_argument(
         "--until", type=_iso_date, help="include issues created through this date"
     )
+    zendesk = integrations.add_parser(
+        "zendesk",
+        help="collect read-only Zendesk Support ticket-flow counts and durations",
+        description="Read ticket counts, status groups, first-reply and resolution times and "
+        "backlog age from <subdomain>.zendesk.com with read-only HTTPS GET requests. The API "
+        "token is read from ZENDESK_API_TOKEN (codespyglass credentials set ZENDESK_API_TOKEN), "
+        "never from the command line; no ticket text, ids or identities are kept.",
+    )
+    zendesk.add_argument(
+        "subdomain", help="Zendesk subdomain only, such as acme for acme.zendesk.com"
+    )
+    zendesk.add_argument(
+        "--email",
+        help="email of the Zendesk user the API token is used as (default: ZENDESK_EMAIL)",
+    )
+    zendesk.add_argument(
+        "--route",
+        choices=ZENDESK_ROUTES,
+        default="auto",
+        help="auto (default): Search for windows of at most 1,000 tickets, else the "
+        "incremental export (admins), falling back to sliced Search when it is refused; "
+        "export or search to force one",
+    )
+    zendesk.add_argument(
+        "--output", type=Path, required=True, help="path for separate integration JSON"
+    )
+    zendesk.add_argument(
+        "--since", type=_iso_date, help="include tickets created on or after this date"
+    )
+    zendesk.add_argument(
+        "--until", type=_iso_date, help="include tickets created through this date"
+    )
+    zendesk.set_defaults(encrypt_developer_identities=False)
+    for provider_parser in (github, gitlab, azdo, boards, jira, bitbucket, tfvc, youtrack, zendesk):
+        provider_parser.add_argument(
+            "--hosted-max-requests",
+            dest="max_requests",
+            type=_request_budget,
+            metavar="N",
+            help="the most API requests this collection makes (at most "
+            f"{MAX_REQUESTS_CEILING}; default: no budget, only the page cap); once spent the "
+            "result is partial, keeps what was read and says why",
+        )
+        provider_parser.add_argument(
+            "--hosted-max-seconds",
+            dest="max_seconds",
+            type=_time_budget,
+            metavar="N",
+            help=f"the most seconds this collection spends (at most {MAX_SECONDS_CEILING}; "
+            "default: no limit beyond each request's timeout); once spent the result is "
+            "partial, keeps what was read and says why",
+        )
     for provider_parser in (github, gitlab, azdo, boards, jira, bitbucket, tfvc, youtrack):
         provider_parser.add_argument(
             "--encrypt-developer-identities",
@@ -1587,6 +1672,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 run_contact=contact,
                 report_sections=tuple(args.section) if args.section else None,
                 secret_history_commits=args.secret_history_commits,
+                rework_window_days=args.rework_window_days,
                 insight_options=InsightOptions(
                     delivery=not (args.minimal or args.no_insights),
                     hosted=tuple(
@@ -1779,7 +1865,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         until = (
             datetime.combine(date.fromisoformat(args.until), time.max, UTC) if args.until else None
         )
-        result = collect_github(args.repository, since=since, until=until)
+        result = collect_github(
+            args.repository,
+            since=since,
+            until=until,
+            budget=_integration_budget(args, "GitHub"),
+        )
         if not _write_integration_output(args.output, result, integration_seed):
             return 1
         print(f"GitHub integration {result.status}; evidence written to {args.output}")
@@ -1795,7 +1886,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             datetime.combine(date.fromisoformat(args.until), time.max, UTC) if args.until else None
         )
         try:
-            result = collect_gitlab(args.project, since=since, until=until, host=args.host)
+            result = collect_gitlab(
+                args.project,
+                since=since,
+                until=until,
+                host=args.host,
+                budget=_integration_budget(args, "GitLab"),
+            )
         except ValueError as exc:
             print(f"codespyglass: {exc}", file=sys.stderr)
             return 2
@@ -1814,7 +1911,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             datetime.combine(date.fromisoformat(args.until), time.max, UTC) if args.until else None
         )
         result = collect_azure_devops_git(
-            args.organization, args.project, args.repository, since=since, until=until
+            args.organization,
+            args.project,
+            args.repository,
+            since=since,
+            until=until,
+            budget=_integration_budget(args, "Azure DevOps Git"),
         )
         if not _write_integration_output(args.output, result, integration_seed):
             return 1
@@ -1830,7 +1932,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         until = (
             datetime.combine(date.fromisoformat(args.until), time.max, UTC) if args.until else None
         )
-        result = collect_azure_boards(args.organization, args.project, since=since, until=until)
+        result = collect_azure_boards(
+            args.organization,
+            args.project,
+            since=since,
+            until=until,
+            budget=_integration_budget(args, "Azure Boards"),
+        )
         if not _write_integration_output(args.output, result, integration_seed):
             return 1
         print(f"Azure Boards integration {result.status}; evidence written to {args.output}")
@@ -1845,7 +1953,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         until = (
             datetime.combine(date.fromisoformat(args.until), time.max, UTC) if args.until else None
         )
-        result = collect_jira_cloud(args.site, args.project, since=since, until=until)
+        result = collect_jira_cloud(
+            args.site,
+            args.project,
+            since=since,
+            until=until,
+            budget=_integration_budget(args, "Jira Cloud"),
+        )
         if not _write_integration_output(args.output, result, integration_seed):
             return 1
         print(f"Jira Cloud integration {result.status}; evidence written to {args.output}")
@@ -1860,7 +1974,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         until = (
             datetime.combine(date.fromisoformat(args.until), time.max, UTC) if args.until else None
         )
-        result = collect_bitbucket_cloud(args.workspace, args.repository, since=since, until=until)
+        result = collect_bitbucket_cloud(
+            args.workspace,
+            args.repository,
+            since=since,
+            until=until,
+            budget=_integration_budget(args, "Bitbucket Cloud"),
+        )
         if not _write_integration_output(args.output, result, integration_seed):
             return 1
         print(f"Bitbucket Cloud integration {result.status}; evidence written to {args.output}")
@@ -1875,10 +1995,42 @@ def main(argv: Sequence[str] | None = None) -> int:
         until = (
             datetime.combine(date.fromisoformat(args.until), time.max, UTC) if args.until else None
         )
-        result = collect_youtrack(args.site, args.project, since=since, until=until)
+        result = collect_youtrack(
+            args.site,
+            args.project,
+            since=since,
+            until=until,
+            budget=_integration_budget(args, "YouTrack"),
+        )
         if not _write_integration_output(args.output, result, integration_seed):
             return 1
         print(f"YouTrack integration {result.status}; evidence written to {args.output}")
+        return 0 if result.status in {"completed", "skipped"} else 1
+    if args.command == "integrate" and args.provider == "zendesk":
+        if args.since and args.until and args.since > args.until:
+            print("codespyglass: --since must be on or before --until", file=sys.stderr)
+            return 2
+        since = (
+            datetime.combine(date.fromisoformat(args.since), time.min, UTC) if args.since else None
+        )
+        until = (
+            datetime.combine(date.fromisoformat(args.until), time.max, UTC) if args.until else None
+        )
+        if zendesk_host(args.subdomain) is not None:
+            print(
+                f"codespyglass: Zendesk: {zendesk_data_transfer(args.subdomain)}", file=sys.stderr
+            )
+        result = collect_zendesk(
+            args.subdomain,
+            since=since,
+            until=until,
+            email=args.email,
+            budget=_integration_budget(args, "Zendesk"),
+            route=args.route,
+        )
+        if not _write_integration_output(args.output, result, integration_seed):
+            return 1
+        print(f"Zendesk integration {result.status}; evidence written to {args.output}")
         return 0 if result.status in {"completed", "skipped"} else 1
     if args.command == "integrate" and args.provider == "azure-devops-tfvc":
         if args.since and args.until and args.since > args.until:
@@ -1892,7 +2044,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         organization = "" if args.organization == "-" else args.organization
         result = collect_azure_devops_tfvc(
-            organization, args.project, since=since, until=until, host=args.host
+            organization,
+            args.project,
+            since=since,
+            until=until,
+            host=args.host,
+            budget=_integration_budget(args, "Azure DevOps TFVC"),
         )
         if not _write_integration_output(args.output, result, integration_seed):
             return 1

@@ -40,6 +40,7 @@ The launchers install a verified, pinned runtime and locked dependencies into yo
 - [What the report contains](#what-the-report-contains)
 - [GitHub repositories](#github-repositories) and [Azure DevOps repositories](#azure-devops-ado-repositories)
 - [Running with LLM enhancements](#running-with-llm-enhancements)
+- [Zendesk Support tickets](#zendesk-support-tickets)
 - [Assess a public website](#assess-a-public-website)
 - [Advanced installation and language coverage](#advanced-installation-and-language-coverage)
 - [Command-line usage](#command-line-usage), [reading the report](#reading-the-report) and [more capabilities](#more-capabilities)
@@ -82,7 +83,8 @@ example `--hosted-signals pr-checks,pipelines`, or `none`).
 
 Each group reads its whole window (for example every pull request merged in the last 90 days, or
 every workflow run of the last 365 days), not a fixed number of pages. One scan's GitHub requests,
-flow included, share one budget: `--hosted-max-requests N` (default 2,000, at most 50,000).
+flow included, share one budget: `--hosted-max-requests N` (default 2,000, at most 50,000). The
+budget is per provider: Azure DevOps gets its own budget of the same size, reported separately.
 Collection also stops when GitHub reports fewer than 10% of its hourly limit left (at least 100),
 so the token keeps room for other tools. A group is reported `partial` only when the budget, that
 reserve or the safety bound of 200 pages per list (counted in rows at the list's first page size)
@@ -101,10 +103,12 @@ its group `partial`.
 
 GitHub returns at most 1,000 workflow runs for a query filtered by date, branch or status, and
 paging simply ends there. CodeSpyglass compares the response's `total_count` with the rows it read and
-reads the 365-day run window in `created` date slices: the whole window first, then any slice over
-1,000 runs halved, newest first, down to one day. A single day with more than 1,000 runs keeps its
-newest 1,000 and is listed as truncated (the default branch's runs are then read separately, so its
-health is still complete). When the budget stops the reading, every pipelines statistic covers only
+reads the 365-day run window in `created` slices: the whole window first, then any slice over
+1,000 runs halved, newest first, by days, then a busy day by hours and an hour by minutes (`created`
+accepts UTC timestamps). Only a single minute with more than 1,000 runs keeps its newest 1,000 and
+is listed as truncated (the default branch's runs are then read separately, so its health is still
+complete). `window.runs_total` adds up GitHub's count for each slice, so it is never below
+`runs_read`. When the budget stops the reading, every pipelines statistic covers only
 the newest span read in full, `window.from` is its start, and the reason names the dates, the runs
 read against GitHub's total and the cause; default-branch health from a span shorter than 90 days
 is shown but not graded.
@@ -114,11 +118,13 @@ Two more limits keep a busy repository from holding up the scan. `--hosted-max-r
 slice or page is read, the statistics cover the newest runs and the days they span, and the brief
 says so ("these figures cover the newest 4,980 runs over 21 days"); the `window` block records
 `run_cap`, `run_cap_reached`, `runs_read`, `runs_total`, `covered_days`, `complete: false` and
-`incomplete_reason`. `--hosted-max-seconds N` (default 900) is a wall-clock budget for the hosted
-stage: when it runs out, groups already read are kept, the group in progress keeps what it read and
+`incomplete_reason`. `--hosted-max-seconds N` (default 900, at most 86,400) is a wall-clock budget
+for the hosted stage, counted from when it starts and applied to every provider (GitHub and Azure
+DevOps): when it runs out, groups already read are kept, the group in progress keeps what it read and
 is `partial` with the reason, and groups not started are `skipped` with the reason
 (`github.request_budget.stopped_by` is `time`). During a long hosted read CodeSpyglass prints the
 repository label, the group and the requests used to standard error, at most every 30 seconds.
+`--hosted-max-runs` is GitHub-only (workflow runs).
 
 The GitHub CLI's default token covers everything except project boards. To add those, run
 `gh auth refresh -s read:project` (optional; verified live: with it CodeSpyglass reads the repository's
@@ -252,7 +258,7 @@ Not needed, do not tick: Pull Request Threads (vso.threads_full): Code (Read) al
 ### Saving the token or key in the `.env` file
 
 Instead of exporting it in every shell, you can keep `ADO_TOKEN` (and `ANTHROPIC_API_KEY`,
-`GITHUB_TOKEN` or `GH_TOKEN`) in CodeSpyglass's saved credentials file. The guided flow writes it there
+`GITHUB_TOKEN`, `GH_TOKEN` or `ZENDESK_API_TOKEN`) in CodeSpyglass's saved credentials file. The guided flow writes it there
 when you enter a token, or you can run `codespyglass credentials set ADO_TOKEN` (hidden entry, never on
 the command line). The file is a plain `KEY=value` list:
 
@@ -272,7 +278,7 @@ file yourself.
 
 CodeSpyglass also reads (but never writes) a `.env` in the folder you start it from, so a `.env` next to
 the launcher works. It never reads or writes a `.env` inside the project being scanned, even when
-you start CodeSpyglass from that folder. Only the four names above are read; other lines are ignored.
+you start CodeSpyglass from that folder. Only the five names above are read; other lines are ignored.
 Precedence: a variable set in your environment wins, then the saved credentials file, then the
 launch-folder `.env`. Saved values stay inside CodeSpyglass and are not passed to Git, OSV-Scanner,
 optional tools or the `claude` command. They never appear in reports, `results.json`, run journals
@@ -321,6 +327,39 @@ repositories, about 180 read-only requests); group reviewers, text review commen
 pull requests per repository and throttling were not exercised. The pipeline and policy groups
 added about 40 requests and 10 seconds on the same project, and also contact
 `analytics.dev.azure.com` and `advsec.dev.azure.com` when those scopes are granted.
+
+**Large projects.** Pull requests and work items are read over their whole history up to the
+scan, newest first, in creation-date slices, so a project with more than 1,000 of either is read
+in full (within the budgets below). Pull requests are filtered with `searchCriteria.minTime` and
+`searchCriteria.maxTime` (`searchCriteria.queryTimeRangeType=created`); a slice with more than
+1,000 is halved, newer half first, down to one hour. Work items are listed by WIQL over
+`[System.CreatedDate]` ranges; a range with 20,000 ids (the most one Azure DevOps query returns) is
+halved down to one day. Rows are de-duplicated by id. A page that times out or gets HTTP
+502/503/504 is asked again at half the size (`$top` 100, 50, ... down to 5). HTTP 429 is waited
+out for its `Retry-After` time (or 1, 2 and 4 seconds) and retried up to three times, and a
+`Retry-After` on a successful response is waited out before the next request; no wait is longer
+than 60 seconds or runs past `--hosted-max-seconds`. Pipeline lists, the pipeline-to-repository
+lookups and the `integrate` adapters work the same way. The fixed caps are gone: what remains is a
+safety bound of 200,000 pull requests or work items per list, 200 pages per pipeline list and 1,000
+repository lookups per project. The slicing and backoff have been tested with fake services only;
+throttling and projects above 1,000 records have not yet been checked live.
+
+Azure DevOps has its own request budget, `--hosted-max-requests N` (default 2,000, at most 50,000),
+shared by the pull-request, review-thread and work-item reads and the pipeline and policy groups,
+and stops once `--hosted-max-seconds` (default 900) has passed since the hosted stage began. Each
+HTTP call, a retry included, counts. When either runs out, pull requests and work items already
+read are kept and the repository's reason says how much was read and what stopped it ("Read 1,000
+pull requests over 120 days (2026-08-22 to 2026-12-19); the provider did not report a total;
+stopped by the request budget (2,000 requests, --hosted-max-requests)."), a repository not reached
+says "No pull requests or work items were read; stopped by ...", the group in progress keeps what it read and is
+`partial`, and groups and projects not started are `skipped`, each with the reason. Every hosted
+list, GitHub's included, also carries a `coverage` record in `results.json` (window, matched, read,
+span read, stop and state), and the brief lists each one that was partial, not read or unavailable
+(see [window coverage](docs/INTEGRATIONS.md#window-coverage)).
+`azure_devops.request_budget` records `max_requests`, `used`, `stopped_by` (`budget`, `time`,
+`rate_limited` or null) and `max_seconds`, in the same shape as GitHub's (the GitHub-only
+`max_runs`, `rate_limit_reserve` and `lowest_rate_limit_remaining` are null). Progress goes to
+standard error at most every 30 seconds.
 
 [Executive brief, insights and AI review](docs/EXECUTIVE_BRIEF.md#azure-devops-setup-guide) has
 the endpoints, accepted remote URLs, troubleshooting and the older `codespyglass integrate` commands.
@@ -447,18 +486,77 @@ provider, and check that sending file paths and commit subjects is allowed befor
 `--llm` alone. See [executive brief, insights and AI review](docs/EXECUTIVE_BRIEF.md#where-an-llm-adds-to-the-deterministic-result)
 for the full table of what the model adds, step by step.
 
+## Zendesk Support tickets
+
+`codespyglass integrate zendesk` reads support-ticket flow from one Zendesk Support account:
+tickets created in the window, status groups, created, solved and reopened rates, first-reply and
+resolution times (median and 90th percentile) and the age of tickets still unsolved. It keeps
+counts, dates, durations and status groups only, never ticket subjects, descriptions, comments,
+tags, custom fields, ticket ids, or requester, agent or organisation names and emails. It is opt-in
+and separate from `codespyglass scan`; it sends read-only HTTPS GET requests to
+`<subdomain>.zendesk.com` only, carrying the account email and API token, the date window and fixed
+query parameters.
+
+1. **Pick the user.** The token acts as the Zendesk user whose email you give, with that user's
+   permissions. Use an agent who can view the tickets to measure; a custom role that cannot edit
+   tickets (Enterprise) or a light agent keeps it read-only in practice. CodeSpyglass only reads.
+   Windows of more than 1,000 tickets are read fastest through the incremental export, which
+   Zendesk allows only for admins; with an agent's token CodeSpyglass reads them through Search
+   instead (more requests, and Search omits archived tickets closed more than 120 days ago).
+2. **Create the token.** An admin opens Admin Center > Apps and integrations > APIs > API tokens,
+   turns on token access if it is off, chooses **Add API token**, names it (for example
+   "CodeSpyglass read") and copies it; Zendesk shows it once. See Zendesk's
+   [API token guide](https://support.zendesk.com/hc/en-us/articles/4408889192858). Zendesk has
+   announced that API tokens are being retired in favour of OAuth (unused tokens are deleted after
+   30 days from July 2026); CodeSpyglass supports API tokens today.
+3. **Save it** with hidden entry, never on a command line:
+
+   ```shell
+   codespyglass credentials set ZENDESK_API_TOKEN
+   ```
+
+4. **Run it** with the subdomain only (`acme` for `acme.zendesk.com`) and the user's email
+   (`--email`, or `ZENDESK_EMAIL` in the environment):
+
+   ```shell
+   codespyglass integrate zendesk acme --email analyst@example.com \
+     --since 2026-10-01 --until 2026-12-31 --output hosted/zendesk.json
+   ```
+
+   `--hosted-max-requests N` and `--hosted-max-seconds N` bound the read; once spent, the result
+   is partial, keeps what was read and its coverage record says how much of the window it covers.
+   Rate limits (HTTP 429 with `Retry-After`) are waited out for at most 60 seconds a wait.
+
+Revoke the token in the same Admin Center page when you are done. Details, endpoints and limits:
+[Zendesk Support adapter](docs/INTEGRATIONS.md#zendesk-support-adapter).
+
 ## Assess a public website
 
 For direct website-only CLI runs (outside the guided combined flow), no source
 code or website login is needed. Install Node.js 22.19 or newer, then prepare
-the optional tools once:
+the optional tools once (run it again after upgrading CodeSpyglass, because the tools cache changes with the runner):
 
 ```bash
 bash codespyglass.sh web tools prepare
 bash codespyglass.sh web --interactive --open
+bash codespyglass.sh web https://example.com --device desktop --output website-report
 ```
 
-On Windows use `CodeSpyglass.cmd web` with the same arguments. Installed Python packages also provide `codespyglass-web` directly. Local Lighthouse and axe-core run by default; `--all` additionally sends the public URL to Google PageSpeed Insights. Each selected check has its own findings, coverage, versions and limits in a portable HTML/JSON report. See [Website assessment](docs/WEBSITE_ASSESSMENT.md) for unattended runs, API keys, installation prerequisites and license details.
+On Windows use `CodeSpyglass.cmd web` with the same arguments. Installed Python packages also provide `codespyglass-web` directly. Local Lighthouse and axe-core run by default. Each selected check has its own findings, coverage, versions and limits in a portable HTML/JSON report, plus a Markdown copy (`report.md`). See [Website assessment](docs/WEBSITE_ASSESSMENT.md) for unattended runs, API keys, installation prerequisites and license details.
+
+| Option | What it does |
+|---|---|
+| `--lighthouse`, `--axe` | Run only the named local check (both run by default). |
+| `--pagespeed`, `--all` | Also run Google PageSpeed Insights, which **sends the public URL to Google**. `--all` is the local checks plus PageSpeed. |
+| `--device mobile\|desktop` | Device profile for the lab run; the "good" thresholds shown with each metric follow the device. |
+| `--finding-detail` | Opt in to page-specific evidence for each local finding (see below). Off by default. |
+| `--browser PATH` | Use an alternate Chromium executable; its actual version and comparison limits are recorded. |
+| `--interactive`, `--open` | Prompt for the URL, optional hosted check and contact; open the report when done. |
+| `--contact-name`, `--contact-email`, `--contact-phone`, `--use-saved-contact` | The run contact shown in the report header, as for repository scans. |
+
+**Why each fix was flagged.** Every fix in the report, in the opening "Fix in this order" list and in the full findings, carries a **Why this was flagged for this site** block. For Lighthouse and PageSpeed it shows the measured value and any potential savings, and for the five lab metrics (first contentful paint, largest contentful paint, Speed Index, total blocking time, cumulative layout shift) the device's "good" threshold. For axe it lists the failing checks for each of the first affected elements with a short explanation of each check. This default detail uses only numbers and fixed wording: no page text, URLs or attribute values are stored.
+
+**Opt-in finding detail.** `--finding-detail` (or answering yes in the interactive flow) adds bounded, cleaned page evidence: element selectors, short HTML excerpts, resource URLs with query strings and credentials removed, axe failure summaries and the top Lighthouse detail items. It is pattern-cleaned, not guaranteed free of sensitive text, so review a detailed report before emailing or uploading it. The report and `results.json` state whether detail was included, so its absence is never read as "nothing found". The guided `codespyglass start` flow does not offer it yet, and PageSpeed results never include page evidence. See [Privacy](docs/PRIVACY.md#website-reports-and-opt-in-finding-detail).
 
 ## Advanced installation and language coverage
 
@@ -496,7 +594,7 @@ codespyglass scan PATH --report-layout overall --activity-view aggregate --save-
 codespyglass suggest-vendored PATH
 # Folders that are vendored copies of upstream projects: not the team's code, still checked for advisories
 codespyglass scan PATH --vendored upstream-sdk --vendored 'libs/**/flags-service' --output OUTPUT_DIR
-codespyglass integrate github OWNER/REPOSITORY --output hosted/github.json
+codespyglass integrate github OWNER/REPOSITORY --output hosted/github.json [--hosted-max-requests N] [--hosted-max-seconds N]
 ```
 
 **Online lookups and profiles.** Without `--osv-scanner`, a scan uses `osv-scanner` from `PATH`, otherwise the binary from `codespyglass tools prepare osv`. Advanced `codespyglass scan` defaults enable online OSV vulnerability lookup, package-license metadata lookup, and pseudonymous developer activity. It prompts for an encryption seed; names and emails are written only to the separately encrypted identity map. Use `--minimal` to omit all three, or individual `--vulnerability-scan disabled`, `--no-license-scan` and `--no-developer-tracking` flags to tailor a scan. `--lookup-timeout SECONDS` (default 600) sets the time limit for the OSV-Scanner run and each deps.dev license request. Reports label the profile (`full`, `custom` or `minimal`) and expose analyzer status so omitted or unavailable evidence is not mistaken for a clean result. Online lookups send dependency metadata to OSV.dev and deps.dev; see [privacy guidance](docs/PRIVACY.md) and [OSV-Scanner integration](docs/OSV_SCANNER.md).
@@ -529,7 +627,7 @@ Metric priorities then use **1 red Must fix; 2 orange Strongly recommend fixing;
 
 **Developer activity.** The [developer dashboard](docs/DEVELOPER_ACTIVITY.md) adds contributor rosters, product and developer filters, monthly commits, commits per repository, changed-area summaries and a sortable language/year additions and removals table across nested repositories. Use `--developer-pseudonyms` for seed-free report-local labels and `--developer-decoder PRIVATE.csv` for an explicit separate identity decoder. Seeded mode uses a seed-scoped encrypted identity map; see [developer identity workflow](docs/DEVELOPER_IDENTITIES.md). GitHub handles require a verified commit association or an exact private Git identity mapping; no handles are guessed.
 
-**Hosted integrations.** GitHub, GitLab, Bitbucket Cloud, Azure DevOps Git and TFVC, Azure Boards, Jira Cloud and YouTrack are separately invoked, explicitly scoped, and write their own JSON artifacts; reviewer and author pseudonymization is available with `--encrypt-developer-identities`. See the [hosted integration capability matrix](docs/INTEGRATIONS.md).
+**Hosted integrations.** GitHub, GitLab, Bitbucket Cloud, Azure DevOps Git and TFVC, Azure Boards, Jira Cloud, YouTrack and [Zendesk Support](#zendesk-support-tickets) (aggregate ticket flow only) are separately invoked, explicitly scoped, and write their own JSON artifacts; reviewer and author pseudonymization is available with `--encrypt-developer-identities`. See the [hosted integration capability matrix](docs/INTEGRATIONS.md).
 
 **Delivery work mix.** The separate `codespyglass delivery` commands keep **Innovation**, **KTLO**, **Maintenance** and **Unknown** labels for a reviewed quarterly work-purpose mix in a private append-only overlay, without changing Git history. Unknown stays in the denominator and weak commit-message signals are not auto-classified. See [quarterly delivery-work classification](docs/DELIVERY_WORK_CLASSIFICATION.md) for commands, the static stacked chart, privacy handling and current scope. To validate a normalized tracker evidence contribution before submitting it, run `codespyglass delivery validate /path/to/evidence.json`; the validator is local only. The schema and [minimal valid example](examples/delivery-tracker/minimal-snapshot.json) are available for contributors.
 

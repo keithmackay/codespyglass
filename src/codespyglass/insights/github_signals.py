@@ -37,6 +37,34 @@ from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from codespyglass.hosted_budget import PROGRESS_SECONDS, request_phrase, time_phrase
+from codespyglass.hosted_coverage import Window, coverage
+from codespyglass.hosted_paging import (
+    CONNECTION,
+    MALFORMED,
+    NETWORK_CAUSES,
+    Page,
+    PageCap,
+    PageResult,
+    PageSize,
+    PageSizeExhausted,
+    Stopped,
+    StopReason,
+    read_pages,
+    retry_shrinking,
+    timeout_cause,
+)
+from codespyglass.hosted_slicing import (
+    DAY,
+    MINUTE,
+    ROW_LIMIT,
+    SPLIT,
+    Slice,
+    SliceRead,
+    SliceResult,
+    floor_to,
+    read_slices,
+)
 from codespyglass.insights import alert_context
 from codespyglass.insights.ado_pipelines import GROUPS as AZURE_GROUPS
 from codespyglass.insights.ado_pipelines import (
@@ -87,8 +115,15 @@ MAX_RUN_SECONDS = 35 * 86400  # GitHub's workflow run time limit
 # check_suite_id, created, event, head_sha or status; paging just ends there. The response's
 # total_count still says how many matched, so a window is read in `created` date slices.
 RESULT_CAP = 1000
-# A long hosted read prints a progress line at most this often (seconds).
-PROGRESS_SECONDS = 30
+# `created` also takes full timestamps (`created=2026-12-15T13:00:00Z..2026-12-15T13:59:59Z`,
+# both ends inclusive; GitHub Docs, "Understanding the search syntax", Query for dates, which the
+# REST "List workflow runs for a repository" `created` parameter refers to:
+# https://docs.github.com/en/search-github/getting-started-with-searching-on-github/understanding-the-search-syntax#query-for-dates
+# and https://docs.github.com/en/rest/actions/workflow-runs). A day above the
+# limit is therefore split into hours and an hour into minutes, down to RUN_SLICE_FLOOR.
+RUN_SLICE_FLOOR = MINUTE
+RUN_TIME_RESOLUTION = timedelta(seconds=1)  # GitHub writes run times to the second
+# A long hosted read prints a progress line at most every PROGRESS_SECONDS (hosted_budget).
 # A covered span this long or longer is a long window for default-branch health; a shorter one
 # (a partial read) is reported but not graded as the year's picture.
 LONG_WINDOW_DAYS = 90
@@ -100,17 +135,14 @@ ITEM_PAGE = 100
 # valid JSON (HTML or truncated, with any status). The page is asked for again at half the size, down to MIN_PAGE;
 # the smaller size is kept for the rest of that list. Nested counts (checks, reviews and threads
 # per pull request) stay as they are: they decide what each row shows, not how the list pages.
-TIMEOUT_STATUSES = frozenset({502, 503, 504})
+# The statuses (TIMEOUT_STATUSES) and cause wording (MALFORMED, CONNECTION, NO_RESPONSE) live in
+# codespyglass.hosted_paging, shared by every provider. A request that got no HTTP response is
+# asked for again at a smaller size too when the connection failed once made (a handshake
+# failure, a reset or an early close, as an intermediary does when it ends a long request) or
+# no response came within the request timeout. A name that did not resolve, a refused
+# connection or a refused certificate is not: a smaller page cannot help.
 MIN_PAGE = 5
-MALFORMED = "a malformed response"
-# A request that got no HTTP response is asked for again at a smaller size too when the
-# connection failed once made (a handshake failure, a reset or an early close, as an
-# intermediary does when it ends a long request) or no response came within the request
-# timeout. A name that did not resolve, a refused connection or a refused certificate is not:
-# a smaller page cannot help.
-CONNECTION = "a connection failure"
-NO_RESPONSE = "no response within the request timeout"
-_NETWORK_CAUSES = {"connection": CONNECTION, "timeout": NO_RESPONSE}
+_NETWORK_CAUSES = NETWORK_CAUSES
 _GRAPHQL_TIMEOUT = re.compile(
     r"timeout|timed out|something went wrong while executing your query", re.IGNORECASE
 )
@@ -210,28 +242,16 @@ def _safety_bound() -> str:
     return f"the safety bound of {MAX_LISTING_PAGES} pages per list"
 
 
-@dataclass
-class _Bound:
+class _Bound(PageCap):
     """The per-list safety bound, in rows at the list's initial page size.
 
-    The bound is MAX_LISTING_PAGES pages of `initial` rows; a page read at a size reduced
-    after a timeout counts in proportion, so a smaller page size never shortens the list.
-    A list with no page size (`initial` None) counts pages.
+    The bound is MAX_LISTING_PAGES pages of `initial` rows (read when the list starts); a page
+    read at a size reduced after a timeout counts in proportion, so a smaller page size never
+    shortens the list. A list with no page size (`initial` None) counts pages.
     """
 
-    initial: int | None
-    asked: int = 0  # rows asked for (pages, without a page size)
-    pages: int = 0
-    rows: int = 0
-
-    def add(self, size: int | None, rows: int) -> None:
-        self.asked += size if self.initial is not None and size else 1
-        self.pages += 1
-        self.rows += rows
-
-    @property
-    def reached(self) -> bool:
-        return self.asked >= MAX_LISTING_PAGES * (self.initial or 1)
+    def __init__(self, initial: int | None):
+        super().__init__(MAX_LISTING_PAGES, initial)
 
     def phrase(self) -> str:
         """What stopped the list, for a reason: "stopped by <this>"."""
@@ -244,6 +264,9 @@ class _Bound:
         )
 
 
+_LIMIT = "limit"  # a list's own row limit ended it (`_Session.pages`'s `limit`)
+
+
 def rate_reserve(limit: object) -> int:
     """Requests (or GraphQL points) CodeSpyglass leaves unused out of an hourly `limit`."""
     if isinstance(limit, int) and limit > 0:
@@ -251,8 +274,11 @@ def rate_reserve(limit: object) -> int:
     return RATE_FLOOR
 
 
-class _Stop(Exception):
-    """Collection stops (request budget, rate-limit reserve or rate limit); earlier data stays."""
+class _Stop(Stopped):
+    """Collection stops (request budget, rate-limit reserve or rate limit); earlier data stays.
+
+    The reason is the session's `stop`, so the shared pager reads it from there.
+    """
 
 
 class _MissingScope(HostedError):
@@ -271,37 +297,14 @@ class _GitHubTimeout(HostedError):
         self.cause = cause
 
 
-@dataclass
-class _PageSize:
+class _PageSize(PageSize):
     """One list's page size: halved on each GitHub timeout or connection failure down to a
-    floor, then kept."""
-
-    label: str
-    initial: int
-    size: int = 0
-    timeouts: int = 0
-    reductions: int = 0
-    cause: str | None = None
-    floor_reached: bool = False
-
-    def __post_init__(self) -> None:
-        self.size = self.size or self.initial
+    floor (MIN_PAGE), then kept. The shared PageSize does the halving; this adds GitHub's
+    wording."""
 
     @property
     def floor(self) -> int:
         return min(MIN_PAGE, self.initial)
-
-    def shrink(self, cause: str) -> bool:
-        """Record a timeout or connection failure; halve the size and return True, or False
-        at the floor."""
-        self.timeouts += 1
-        self.cause = cause
-        if self.size <= self.floor:
-            self.floor_reached = True
-            return False
-        self.size = max(self.floor, self.size // 2)
-        self.reductions += 1
-        return True
 
     def phrase(self) -> str:
         """What stopped the list, for a reason: "stopped by <this>"."""
@@ -322,17 +325,6 @@ class _PageSize:
             f"{self.initial}; GitHub ends queries that run past its time limit)"
         )
 
-    def record(self) -> dict[str, Any]:
-        return {
-            "listing": self.label,
-            "initial_page_size": self.initial,
-            "final_page_size": self.size,
-            "page_size_reductions": self.reductions,
-            "timeouts": self.timeouts,
-            "floor_reached": self.floor_reached,
-            "last_cause": self.cause,
-        }
-
 
 class _ListTimedOut(HostedError):
     """A list timed out (or its connection kept failing) at its smallest page size; pages read
@@ -343,16 +335,14 @@ class _ListTimedOut(HostedError):
         self.pages = pages
 
 
-def _timeout_cause(error: HostedError) -> str | None:
+def _timeout_cause(error: Exception) -> str | None:
     """How GitHub reported running out of time, or None for any other failure."""
     if isinstance(error, _GitHubTimeout):
         return error.cause
     if isinstance(error, HostedMalformedResponse):
-        return MALFORMED
-    if isinstance(error, HostedHttpError) and error.status in TIMEOUT_STATUSES:
-        return f"HTTP {error.status}"
-    if isinstance(error, HostedHttpError) and error.status is None:
-        return _NETWORK_CAUSES.get(error.network or "")
+        return timeout_cause(malformed=True)
+    if isinstance(error, HostedHttpError):
+        return timeout_cause(status=error.status, network=error.network)
     return None
 
 
@@ -392,7 +382,9 @@ GitHubTransport = AzureTransport  # (method, url, JSON body or None, token) -> J
 
 @dataclass
 class _Session:
-    """One hosted run's GitHub requests, drawn from one shared budget.
+    """One hosted run's GitHub requests, drawn from GitHub's own budget (Azure DevOps has its
+    own `hosted_budget.Budget`; GitHub keeps these counters because it also tracks the
+    rate-limit reserve and the flow's `prior` requests, and uses the shared wording).
 
     `stop` names what ended collection: "budget" (--hosted-max-requests), "time"
     (--hosted-max-seconds passed on `clock` since `started`), "reserve" (GitHub
@@ -407,7 +399,7 @@ class _Session:
     prior: int = 0  # requests the run made before (the pull-request and issue flow)
     counts: Counter[str] = field(default_factory=Counter)
     hosts: set[str] = field(default_factory=set)
-    stop: str | None = None
+    stop: StopReason | None = None
     cuts: int = 0
     lowest_remaining: int | None = None
     reserve: int | None = None
@@ -432,7 +424,7 @@ class _Session:
     def time_up(self) -> bool:
         """True once the time budget stopped collection (and record that stop)."""
         if self.stop is None and self.elapsed() >= self.max_seconds:
-            self.stop = "time"
+            self.stop = StopReason.TIME
         return self.stop == "time"
 
     def _report_progress(self, group: str, now: float) -> None:
@@ -461,9 +453,9 @@ class _Session:
     def stop_phrase(self) -> str:
         """What stopped collection, for a reason: "stopped by <this>"."""
         if self.stop == "budget":
-            return f"the request budget ({self.max_requests:,} requests, --hosted-max-requests)"
+            return request_phrase(self.max_requests)
         if self.stop == "time":
-            return f"the time budget ({self.max_seconds:,} seconds, --hosted-max-seconds)"
+            return time_phrase(self.max_seconds)
         if self.stop == "reserve":
             return (
                 f"the rate-limit reserve (GitHub reported {self.lowest_remaining or 0:,} left in "
@@ -480,9 +472,9 @@ class _Session:
         now = self.clock()
         self._report_progress(group, now)
         if self.stop is None and self.elapsed(now) >= self.max_seconds:
-            self.stop = "time"
+            self.stop = StopReason.TIME
         if self.stop is None and self.used >= self.max_requests:
-            self.stop = "budget"
+            self.stop = StopReason.BUDGET
         if self.stop is not None:
             self.cuts += 1
             raise _Stop
@@ -491,12 +483,12 @@ class _Session:
         try:
             payload = self.transport(method, url, body, self.token)
         except HostedRateLimited:
-            self.stop = "rate_limited"
+            self.stop = StopReason.RATE_LIMITED
             self.cuts += 1
             raise _Stop from None
         self._observe(payload.get(GITHUB_REMAINING), payload.get(GITHUB_LIMIT))
         if self.stop is None and self.used >= self.max_requests:
-            self.stop = "budget"  # use this response, then stop
+            self.stop = StopReason.BUDGET  # use this response, then stop
         return payload
 
     def _observe(self, remaining: object, limit: object) -> None:
@@ -508,7 +500,7 @@ class _Session:
         self.reserve = reserve if self.reserve is None else max(self.reserve, reserve)
         if remaining < reserve and self.stop is None:
             self.reserve = reserve
-            self.stop = "reserve"  # use this response, then stop
+            self.stop = StopReason.RESERVE  # use this response, then stop
 
     def optional_get(self, group: str, path: str) -> Mapping[str, Any] | None:
         """A request whose group can do without it: None (and a cut) once collection stopped."""
@@ -530,7 +522,7 @@ class _Session:
                 found = re.search(r"\['([a-z:_]{1,40})'", str(error.get("message") or ""))
                 raise _MissingScope(found.group(1) if found else "a further")
             if isinstance(error, dict) and error.get("type") == "RATE_LIMITED":
-                self.stop = "rate_limited"
+                self.stop = StopReason.RATE_LIMITED
                 self.cuts += 1
                 raise _Stop
         for error in errors if isinstance(errors, list) else []:
@@ -564,15 +556,52 @@ class _Session:
         Every attempt is a request against the budget. Raises _ListTimedOut at the floor, and
         _Stop when the budget or the reserve ends the retries.
         """
-        while True:
-            try:
-                return attempt(pages.size)
-            except HostedError as error:
-                cause = _timeout_cause(error)
-                if cause is None:
-                    raise
-            if not pages.shrink(cause):
-                raise _ListTimedOut(pages)
+        try:
+            return retry_shrinking(pages, attempt, _timeout_cause)
+        except PageSizeExhausted:
+            raise _ListTimedOut(pages) from None
+
+    def read_list(
+        self,
+        fetch: Callable[[Any, int | None], Page],
+        sizes: _PageSize | None,
+        bound: _Bound,
+        *,
+        start: Any = None,
+        after_page: Callable[[Page], str | None] | None = None,
+    ) -> PageResult:
+        """One list through the shared pager: smaller pages on a timeout, this session's stop."""
+        return read_pages(
+            fetch,
+            start=start,
+            page_size=sizes,
+            cap=bound,
+            classify=_timeout_cause,
+            after_page=after_page,
+            stop_reason=lambda: self.stop,
+        )
+
+    def list_cut(
+        self, result: PageResult, sizes: _PageSize | None, bound: _Bound, limit: str | None = None
+    ) -> str | None:
+        """What stopped a list read by `read_list` ("stopped by <this>"), None when complete.
+
+        A stop that refused a request ends the whole group (raises _Stop) unless this list
+        had timed out, in which case the rows read so far are kept.
+        """
+        if result.stop == StopReason.TIMEOUT and sizes is not None:
+            return sizes.phrase()
+        if result.refused:
+            if sizes is None or not sizes.timeouts:
+                raise _Stop
+            return self.stop_phrase()
+        if result.stop == StopReason.PAGE_CAP:
+            return bound.phrase()
+        if result.stop == _LIMIT:
+            return limit
+        if result.complete:
+            return None
+        return self.cut()
 
     def graphql_page(
         self, group: str, pages: _PageSize, query: str, variables: Mapping[str, Any]
@@ -609,54 +638,42 @@ class _Session:
         phrase), the list ends once that many rows were read and more remain, and the phrase
         is returned as what stopped it.
         """
-        rows: list[Mapping[str, Any]] = []
-        url: str | None = path
         initial = _per_page(path)
         sizes = self.page_size(listing or path, _rest_label(path), initial) if initial else None
         bound = _Bound(initial)
-        while not bound.reached:
-            assert url is not None
-            try:
-                payload, skip = self._rest_page(group, url, sizes)
-            except _ListTimedOut as timed_out:
-                return rows, timed_out.pages.phrase()
-            except _Stop:
-                if sizes is None or not sizes.timeouts:
-                    raise
-                return rows, self.stop_phrase()
+        split = False  # the first page's total_count is above split_over
+
+        def fetch(url: str, size: int | None) -> Page:
+            nonlocal split
+            payload, skip = self._rest_page(group, url, size)
             block = payload.get(key) if key else payload.get("value")
             if not isinstance(block, list):
                 raise HostedError("GitHub returned an unexpected list response.")
             page = [row for row in block if isinstance(row, dict)][skip:]
-            rows.extend(page)
-            bound.add(sizes.size if sizes else None, len(page))
             total = payload.get("total_count")
-            if meta is not None and bound.pages == 1 and isinstance(total, int):
+            if meta is not None and bound.pages == 0 and isinstance(total, int):
                 meta["total_count"] = total
-                if split_over is not None and total > split_over:
-                    return rows, None
-            url = payload.get(GITHUB_NEXT) if isinstance(payload.get(GITHUB_NEXT), str) else None
-            if url is None or (since is not None and _reaches_before(page, *since)):
-                return rows, None
-            if limit is not None and len(rows) >= limit[0]:
-                return rows, limit[1]
-            if self.stopped:
-                return rows, self.cut()
-        return rows, bound.phrase()
+                split = split_over is not None and total > split_over
+            next_url = payload.get(GITHUB_NEXT)
+            return Page(page, next_url if isinstance(next_url, str) else None)
 
-    def _rest_page(
-        self, group: str, url: str, sizes: _PageSize | None
-    ) -> tuple[Mapping[str, Any], int]:
-        """One REST page and the rows at its start that an earlier, larger page already held."""
-        if sizes is None:
+        def after_page(page: Page) -> str | None:
+            if split or (since is not None and _reaches_before(page.rows, *since)):
+                return StopReason.COMPLETE
+            if limit is not None and bound.rows >= limit[0]:
+                return _LIMIT
+            return None
+
+        result = self.read_list(fetch, sizes, bound, start=path, after_page=after_page)
+        return result.rows, self.list_cut(result, sizes, bound, limit[1] if limit else None)
+
+    def _rest_page(self, group: str, url: str, size: int | None) -> tuple[Mapping[str, Any], int]:
+        """One REST page at `size` per page (None: as the URL asks) and the rows at its start
+        that an earlier, larger page already held."""
+        if size is None or _per_page(url) == size:
             return self.get(group, url), 0
-
-        def attempt(size: int) -> tuple[Mapping[str, Any], int]:
-            target, skip = (url, 0) if _per_page(url) == size else _resize(url, size)
-            return self.get(group, target), skip
-
-        result: tuple[Mapping[str, Any], int] = self._retrying(sizes, attempt)
-        return result
+        target, skip = _resize(url, size)
+        return self.get(group, target), skip
 
 
 @dataclass
@@ -935,13 +952,16 @@ def _run_rows(runs: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
 
 @dataclass
 class _RunWindow:
-    """Workflow runs of one filtered query, read in `created` date slices, newest first.
+    """Workflow runs of one filtered query, read in `created` slices, newest first.
 
-    `runs` holds the runs of the newest contiguous span read in full (`covered_from` to the
-    window's end), deduplicated by id; `seen` every run read, for last-run dates. `total` is
-    GitHub's `total_count` for the whole window. `truncated` lists the days that alone held
-    more runs than GitHub returns for one query. `cut` is what stopped the reading, if anything;
-    `capped` is True when that was the run cap (--hosted-max-runs).
+    `runs` holds the runs of the newest contiguous span of whole days read in full
+    (`covered_from` to the window's end), deduplicated by id; `seen` every run read, for
+    last-run dates. `total` is the sum of GitHub's `total_count` over the slices that cover the
+    window (None when unknown; `total_reason` then says why, unless GitHub gave no count for
+    a window read in one slice). `truncated` lists the one-minute slices that alone held more
+    runs than GitHub returns for one query. `unread` lists the slices left unread, newest
+    first. `cut` is what stopped the reading, if anything; `capped` is True when that was the
+    run cap (--hosted-max-runs).
     """
 
     runs: list[Mapping[str, Any]]
@@ -951,34 +971,94 @@ class _RunWindow:
     truncated: list[dict[str, Any]]
     cut: str | None
     capped: bool = False
+    total_reason: str | None = None
+    unread: list[Slice] = field(default_factory=list)
 
 
 def _cap_phrase(cap: int) -> str:
     return f"the run cap ({cap:,} runs, --hosted-max-runs)"
 
 
-def _run_day(run: Mapping[str, Any]) -> date | None:
-    stamp = _github_time(run.get("created_at"))
-    return stamp.date() if stamp else None
+def _run_time(run: Mapping[str, Any]) -> datetime | None:
+    """The run's creation time as GitHub wrote it (the slicer's stamp)."""
+    return _github_time(run.get("created_at"))
 
 
-def _whole_days(
-    identified: Mapping[int, Mapping[str, Any]], end: date
-) -> tuple[dict[int, Mapping[str, Any]], date | None]:
-    """The runs of an interrupted newest-first slice on days read in full, and their first day.
+def _utc_stamp(moment: datetime) -> str:
+    return moment.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
-    Every day after the oldest run returned was read in full; nothing is when that oldest run
-    is on the slice's last day.
+
+def _created(part: Slice) -> str:
+    """GitHub's inclusive `created` range for a half-open UTC slice.
+
+    Whole days keep the date form (`2026-12-01..2026-12-15`); a part of a day is written as
+    UTC timestamps from its first to its last second (`2026-12-15T13:00:00Z..
+    2026-12-15T13:59:59Z`). Run times have one-second resolution and slices start on whole
+    minutes, so neighbouring ranges share no second and leave none out.
     """
-    days = [day for row in identified.values() if (day := _run_day(row))]
-    oldest = min(days, default=None)
-    if oldest is None or oldest >= end:
-        return {}, None
-    whole = {
-        key: row for key, row in identified.items()
-        if (day := _run_day(row)) is not None and day > oldest
-    }  # fmt: skip
-    return whole, oldest + timedelta(days=1)
+    if part.whole_days:
+        return f"{_iso(part.first_day)}..{_iso(part.last_day)}"
+    return f"{_utc_stamp(part.start)}..{_utc_stamp(part.last_instant(RUN_TIME_RESOLUTION))}"
+
+
+def _run_id(run: Mapping[str, Any]) -> int | None:
+    key = run.get("id")
+    return key if isinstance(key, int) else None
+
+
+TOTAL_UNDERCOUNTED = (
+    "GitHub's total_count for a slice was below the runs it returned, so the window's total "
+    "is not known."
+)
+TOTAL_MISSING = "GitHub gave no total_count for a slice read, so the window's total is not known."
+TOTAL_BELOW_READ = (
+    "GitHub's total_count for the slices read was below the runs read, so the window's total "
+    "is not known."
+)
+
+
+def _slice_total(result: SliceResult) -> int | None:
+    """The window's run total from the slices' total_count values.
+
+    A slice that was halved counts as the sum of its halves when both are known; otherwise
+    (a half left unread) as its own total_count, or the known halves when they are more.
+    """
+    asked = {outcome.part: outcome for outcome in result.outcomes}
+
+    def total(part: Slice) -> int | None:
+        outcome = asked.get(part)
+        if outcome is None:
+            return None
+        if outcome.status != SPLIT:
+            return outcome.count
+        halves = [total(half) for half in part.halves(RUN_SLICE_FLOOR)]
+        known = sum(count for count in halves if count is not None)
+        if None not in halves:
+            return known
+        return None if outcome.count is None else max(outcome.count, known)
+
+    return total(result.window)
+
+
+def _window_total(
+    result: SliceResult, runs_read: int, undercounted: bool
+) -> tuple[int | None, str | None]:
+    """The window's total and, when it is unknown, why (no reason for a window read in one
+    slice that simply had no total_count, as before)."""
+    total = _slice_total(result)
+    if total is None:
+        if undercounted:
+            return None, TOTAL_UNDERCOUNTED
+        return None, TOTAL_MISSING if len(result.outcomes) > 1 else None
+    if total < runs_read:
+        return None, TOTAL_BELOW_READ
+    return total, None
+
+
+def _whole_days_from(moment: datetime) -> datetime:
+    """The first midnight (UTC) at or after `moment`."""
+    midnight = floor_to(moment, DAY)
+    return midnight if midnight == moment else midnight + DAY
 
 
 def _read_runs(state: _Repository, query: str, since: date, today: date) -> _RunWindow:
@@ -987,77 +1067,78 @@ def _read_runs(state: _Repository, query: str, since: date, today: date) -> _Run
     At most the newest `max_runs` of the session (--hosted-max-runs) are read: once that many
     are kept, no further slice or page is asked for, and the span ends like a stopped read.
 
-    The whole window is asked for first; a slice whose total_count is above RESULT_CAP is
-    halved, the newer half read first, down to one day. A day still above it keeps the
-    newest RESULT_CAP runs and is recorded as truncated. When the request budget, the
-    rate-limit reserve, a timeout or the safety bound stops a slice, the days after the oldest
-    run it returned were read in full (the list is newest first) and the reading ends there.
+    Read through the shared date-slice reader (`hosted_slicing.read_slices`): the whole window
+    is asked for first; a slice whose total_count is above RESULT_CAP is halved, the newer
+    half read first, by whole days, then a busy day by hours and an hour by minutes, down to
+    RUN_SLICE_FLOOR (one minute). A minute still above it keeps the newest RESULT_CAP runs and
+    is recorded as truncated. A total_count below the runs a slice returned is not trusted
+    (the slice then counts as over the limit when it returned RESULT_CAP runs). When the
+    request budget, the rate-limit reserve, a timeout or the safety bound stops a slice, the
+    minutes after the oldest run it returned were read in full (the list is newest first);
+    statistics use whole days only, so the span starts at the next midnight and the reading
+    ends there. One request per page: the first page of a slice carries its total_count, so
+    counting costs no extra request.
     """
     listing = f"{state.base}/actions/runs{query}"
-    stack = [(since, today)]
-    kept: dict[int, Mapping[str, Any]] = {}
-    seen: dict[int, Mapping[str, Any]] = {}
-    covered: date | None = None
-    total: int | None = None
-    truncated: list[dict[str, Any]] = []
-    cut: str | None = None
-    first = True
     cap = state.session.max_runs
     cap_cut = _cap_phrase(cap)
-    while stack:
-        if len(kept) >= cap:
-            cut = cap_cut  # the newest runs up to the cap were kept; older slices are not read
-            break
-        start, end = stack.pop()
+    undercounted = False
+
+    def read(part: Slice, split_over: int | None, remaining: int | None) -> SliceRead:
+        nonlocal undercounted
         meta: dict[str, Any] = {}
-        url = f"{state.base}/actions/runs?per_page=100{query}&created={_iso(start)}..{_iso(end)}"
-        try:
-            rows, cut = state.session.pages(
-                "pipelines", url, "workflow_runs", listing=listing, meta=meta,
-                split_over=RESULT_CAP if start < end else None, limit=(cap - len(kept), cap_cut),
-            )  # fmt: skip
-        except _Stop:
-            cut = state.session.stop_phrase()
-            break
-        identified = {row["id"]: row for row in rows if isinstance(row.get("id"), int)}
-        seen.update(identified)
-        if first:
-            total = meta.get("total_count")
-            first = False
-        if cut is not None:
-            whole, begun = _whole_days(identified, end)
-            kept.update(whole)
-            covered = begun or covered
-            break
+        url = f"{state.base}/actions/runs?per_page=100{query}&created={_created(part)}"
+        rows, cut = state.session.pages(
+            "pipelines", url, "workflow_runs", listing=listing, meta=meta,
+            split_over=split_over, limit=(cap if remaining is None else remaining, cap_cut),
+        )  # fmt: skip
         count = meta.get("total_count")
-        # Without a total_count, a list that ends at exactly the limit is taken as cut there.
-        capped = count > RESULT_CAP if isinstance(count, int) else len(rows) >= RESULT_CAP
-        if capped and start < end:
-            middle = start + (end - start) // 2
-            stack.extend([(start, middle), (middle + timedelta(days=1), end)])
-            continue
-        if capped:
-            truncated.append({"day": _iso(start), "runs_read": len(rows), "runs_total": count})
-        kept.update(identified)
-        covered = start
-    truncated.sort(key=lambda row: str(row["day"]), reverse=True)
+        if isinstance(count, int) and len(rows) > count:
+            undercounted, count = True, None
+        return SliceRead(rows, count, cut)
+
+    result = read_slices(
+        read, window=Slice.days(since, today), ceiling=RESULT_CAP, identity=_run_id,
+        stamp=_run_time, min_slice=RUN_SLICE_FLOOR, max_rows=cap, row_limit_stop=cap_cut,
+        stop_reason=state.session.stop_phrase,
+    )  # fmt: skip
+    truncated = [
+        {
+            "day": _iso(row.part.first_day),
+            "from": _utc_stamp(row.part.start),
+            "to": _utc_stamp(row.part.last_instant(RUN_TIME_RESOLUTION)),
+            "runs_read": row.rows_read,
+            "runs_total": row.count,
+        }
+        for row in result.truncated
+    ]
+    cut = result.stop if result.stopped else None
+    runs = result.rows
+    covered: date | None = None
+    if result.covered_from is not None:
+        begun = _whole_days_from(result.covered_from)
+        if begun != result.covered_from:  # a stop ended part-way through a day: drop that day
+            runs = [run for run in runs if (when := _run_time(run)) is None or when >= begun]
+        covered = begun.date() if begun < result.window.stop else None
+    total, reason = _window_total(result, len(runs), undercounted)
     return _RunWindow(
-        list(kept.values()), list(seen.values()), covered, total, truncated, cut, cut == cap_cut
+        runs, result.seen, covered, total, truncated, cut, cut == cap_cut, reason, result.unread
     )
 
 
-def _truncated_note(what: str, days: Sequence[Mapping[str, Any]]) -> str:
-    """Names the days on which GitHub's per-query limit hid runs."""
+def _truncated_note(what: str, slices: Sequence[Mapping[str, Any]]) -> str:
+    """Names the one-minute slices in which GitHub's per-query limit hid runs."""
     shown = [
-        f"{row['day']} ({row['runs_read']:,} of "
+        f"{str(row['from'])[:16].replace('T', ' ')} UTC ({row['runs_read']:,} of "
         + (f"{row['runs_total']:,}" if isinstance(row["runs_total"], int) else "more")
         + ")"
-        for row in days[:5]
+        for row in slices[:5]
     ]
-    more = f" and {len(days) - 5} more" if len(days) > 5 else ""
+    more = f" and {len(slices) - 5} more" if len(slices) > 5 else ""
     return (
         f"GitHub returns at most {RESULT_CAP:,} {what} for one filtered query, and "
-        f"{len(days)} day(s) had more, so only the newest {RESULT_CAP:,} of each were read: "
+        f"{len(slices)} minute(s) still had more after busy days were split into hours and "
+        f"minutes, so only the newest {RESULT_CAP:,} of each were read: "
         f"{', '.join(shown)}{more}."
     )
 
@@ -1083,6 +1164,47 @@ def _span_note(read: _RunWindow, today: date, covered_days: int) -> str:
         f"{WINDOW_DAYS}-day window; {len(read.runs):,} runs{total} for the window); stopped by "
         f"{read.cut}. Run statistics and default-branch health cover {span} only."
     )
+
+
+def _run_stop(state: _Repository, read: _RunWindow) -> tuple[str | None, int | None]:
+    """The shared stop behind a run window's `cut` phrase, and that stop's number."""
+    session = state.session
+    if read.cut is None:
+        return None, None
+    if read.capped:
+        return ROW_LIMIT, session.max_runs
+    if read.cut.startswith("the safety bound"):
+        return StopReason.PAGE_CAP, MAX_LISTING_PAGES
+    if session.stop is not None and read.cut == session.stop_phrase():
+        if session.stop == StopReason.BUDGET:
+            return session.stop, session.max_requests
+        if session.stop == StopReason.TIME:
+            return session.stop, session.max_seconds
+        return session.stop, None
+    return StopReason.TIMEOUT, None  # timed out (or the connection failed) at the floor
+
+
+def _run_coverage(
+    state: _Repository, read: _RunWindow, since: date, today: date, covered_days: int
+) -> dict[str, Any]:
+    """The workflow-run window's coverage record (additive; `window` keeps GitHub's fields).
+
+    `matched` is `window.runs_total`, the sum of GitHub's total_count over the slices read;
+    minutes above its per-query limit leave `read` below it, so such a window is partial even
+    when nothing stopped the reading. The covered span is the window's, as `window` gives it.
+    """
+    stop, limit = _run_stop(state, read)
+    covered_from = (since if read.cut is None else read.covered_from) if covered_days else None
+    record = coverage(
+        len(read.runs),
+        window=Window(since, today, WINDOW_DAYS),
+        matched=read.total,
+        covered_from=covered_from,
+        covered_to=today if covered_from is not None else None,
+        stop=stop,
+        limit=limit,
+    )
+    return record.record("workflow runs")
 
 
 def _pipelines(state: _Repository) -> tuple[dict[str, Any], str | None]:
@@ -1233,6 +1355,8 @@ def _pipelines(state: _Repository) -> tuple[dict[str, Any], str | None]:
         "because GitHub updates old runs later). Log retention limits logs and artifacts, not "
         "the run records counted here.",
     }
+    if read.total_reason is not None:
+        data["window"]["runs_total_reason"] = read.total_reason
     if workflows_cut is not None:
         notes.insert(0, f"Not every workflow was read; stopped by {workflows_cut}.")
     if read.truncated:
@@ -1247,6 +1371,7 @@ def _pipelines(state: _Repository) -> tuple[dict[str, Any], str | None]:
         )
     if not complete:
         data["window"]["incomplete_reason"] = notes[0] if notes else None
+    data["coverage"] = [_run_coverage(state, read, since, today, covered_days)]
     return data, " ".join(notes) or None
 
 
@@ -1304,48 +1429,35 @@ def _fetch_merged_pulls(
     """Merged pull requests of the window, the stop (None when read to the window's start)
     and the oldest creation date read."""
     start = state.now - timedelta(days=state.thresholds.integer("pr_checks.window_days"))
-    nodes: list[Mapping[str, Any]] = []
-    cursor: str | None = None
     oldest: datetime | None = None
 
-    def done(cut: str | None) -> tuple[list[Mapping[str, Any]], str | None, date | None]:
-        return _in_window(nodes, start), cut, oldest.date() if oldest else None
-
-    pages = state.session.page_size(PULLS_LISTING, PULLS_LISTING, PULL_PAGE)
-    bound = _Bound(pages.initial)
-    while not bound.reached:
-        try:
-            data = state.session.graphql_page(
-                group, pages, _PULLS_QUERY,
-                {"owner": state.owner, "name": state.name, "cursor": cursor},
-            )  # fmt: skip
-        except _ListTimedOut:
-            return done(pages.phrase())
-        except _Stop:
-            if not pages.timeouts:
-                raise
-            return done(state.session.stop_phrase())
+    def fetch(cursor: str | None, size: int | None) -> Page:
+        nonlocal oldest
+        data = state.session.graphql(
+            group, _PULLS_QUERY.replace("__PAGE__", str(size)),
+            {"owner": state.owner, "name": state.name, "cursor": cursor},
+        )  # fmt: skip
         repository = data.get("repository")
         block = repository.get("pullRequests") if isinstance(repository, dict) else None
         if not isinstance(block, dict) or not isinstance(block.get("nodes"), list):
             raise HostedError("GitHub returned an unexpected pull-request response.")
         page = [node for node in block["nodes"] if isinstance(node, dict)]
-        nodes.extend(page)
-        bound.add(pages.size, len(page))
         info = block.get("pageInfo")
         created = [stamp for node in page if (stamp := _github_time(node.get("createdAt")))]
         if created:
             oldest = min(created) if oldest is None else min(oldest, *created)
         if not isinstance(info, dict) or not info.get("hasNextPage"):
-            return done(None)
+            return Page(page)
         if created and max(created) < start:
-            return done(None)  # every later page was created earlier
-        cursor = info.get("endCursor") if isinstance(info.get("endCursor"), str) else None
-        if cursor is None:
-            return done(None)
-        if state.session.stopped:
-            return done(state.session.cut())
-    return done(bound.phrase())
+            return Page(page)  # every later page was created earlier
+        after = info.get("endCursor")
+        return Page(page, after if isinstance(after, str) else None)
+
+    pages = state.session.page_size(PULLS_LISTING, PULLS_LISTING, PULL_PAGE)
+    bound = _Bound(pages.initial)
+    result = state.session.read_list(fetch, pages, bound)
+    cut = state.session.list_cut(result, pages, bound)
+    return _in_window(result.rows, start), cut, oldest.date() if oldest else None
 
 
 def _in_window(nodes: Sequence[Mapping[str, Any]], start: datetime) -> list[Mapping[str, Any]]:
@@ -1636,23 +1748,13 @@ def _pull_request_run(context: Mapping[str, Any]) -> bool:
 
 def _default_commits(state: _Repository, since: str) -> tuple[list[Mapping[str, Any]], str | None]:
     """Default-branch commits since `since` (GitHub filters the window); None when all read."""
-    commits: list[Mapping[str, Any]] = []
-    cursor: str | None = None
-    pages = state.session.page_size(COMMITS_LISTING, COMMITS_LISTING, COMMIT_PAGE)
-    bound = _Bound(pages.initial)
-    while not bound.reached:
-        try:
-            data = state.session.graphql_page(
-                "tests", pages, _DEFAULT_COMMITS_QUERY,
-                {"owner": state.owner, "name": state.name, "cursor": cursor,
-                 "ref": f"refs/heads/{state.default_branch}", "since": since},
-            )  # fmt: skip
-        except _ListTimedOut:
-            return commits, pages.phrase()
-        except _Stop:
-            if not pages.timeouts:
-                raise
-            return commits, state.session.stop_phrase()
+
+    def fetch(cursor: str | None, size: int | None) -> Page:
+        data = state.session.graphql(
+            "tests", _DEFAULT_COMMITS_QUERY.replace("__PAGE__", str(size)),
+            {"owner": state.owner, "name": state.name, "cursor": cursor,
+             "ref": f"refs/heads/{state.default_branch}", "since": since},
+        )  # fmt: skip
         repository = data.get("repository")
         ref = repository.get("ref") if isinstance(repository, dict) else None
         target = ref.get("target") if isinstance(ref, dict) else None
@@ -1661,17 +1763,16 @@ def _default_commits(state: _Repository, since: str) -> tuple[list[Mapping[str, 
             raise HostedError("GitHub returned an unexpected commit-history response.")
         nodes = history.get("nodes")
         rows = [n for n in nodes if isinstance(n, dict)] if isinstance(nodes, list) else []
-        commits.extend(rows)
-        bound.add(pages.size, len(rows))
         info = history.get("pageInfo")
-        cursor = (
+        after = (
             info.get("endCursor") if isinstance(info, dict) and info.get("hasNextPage") else None
         )
-        if not isinstance(cursor, str):
-            return commits, None
-        if state.session.stopped:
-            return commits, state.session.cut()
-    return commits, bound.phrase()
+        return Page(rows, after if isinstance(after, str) else None)
+
+    pages = state.session.page_size(COMMITS_LISTING, COMMITS_LISTING, COMMIT_PAGE)
+    bound = _Bound(pages.initial)
+    result = state.session.read_list(fetch, pages, bound)
+    return result.rows, state.session.list_cut(result, pages, bound)
 
 
 def _tests(state: _Repository) -> tuple[dict[str, Any], str | None]:

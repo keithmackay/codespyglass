@@ -25,14 +25,51 @@ import urllib.request
 from collections import Counter
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from statistics import median
 from typing import Any
 
+from codespyglass import hosted_budget as _hosted_budget
 from codespyglass.env_file import credential
+from codespyglass.hosted_budget import (
+    Budget,
+    check_bound,
+    request_phrase,
+    time_phrase,
+)
+from codespyglass.hosted_budget import not_read as _not_read
+from codespyglass.hosted_coverage import NOT_READ, Coverage, coverage, describe, span_of
+from codespyglass.hosted_coverage import unavailable as unavailable_coverage
+from codespyglass.hosted_paging import (
+    Backoff,
+    Page,
+    PageCap,
+    PageResult,
+    PageSize,
+    Stopped,
+    StopReason,
+    parse_retry_after,
+    read_pages,
+    timeout_cause,
+)
+from codespyglass.hosted_slicing import (
+    HOUR,
+    ROW_LIMIT,
+    Slice,
+    SliceRead,
+    SliceResult,
+    from_pages,
+    read_slices,
+)
 from codespyglass.insights.thresholds import Thresholds, default_thresholds
 from codespyglass.integrations.azure_devops_git import API_VERSION as AZURE_API_VERSION
+from codespyglass.integrations.azure_paging import (
+    HISTORY_START,
+    MAX_RECORDS,
+    utc_stamp,
+    window_total,
+)
 from codespyglass.integrations.azure_token import azure_devops_token
 from codespyglass.network_tls import tls_failure_message, urlopen_verified
 from codespyglass.repository_activity import _git
@@ -49,20 +86,35 @@ AZURE_API = "https://dev.azure.com"
 # Azure CLI resource id for Azure DevOps, documented in "Use Microsoft Entra tokens".
 AZURE_DEVOPS_RESOURCE = "499b84ac-1321-427f-aa17-267ca6975798"
 AZURE_PAGE_SIZE = 100
-AZURE_MAX_PAGES = 10
-AZURE_MAX_WORK_ITEMS = 1000
 AZURE_BATCH_SIZE = 200
+# The Azure DevOps flow reads each list over its whole history up to the scan, newest first, in
+# creation-date slices. A pull-request slice holds at most AZURE_PULL_SLICE rows (Azure DevOps
+# reports no total and documents no ceiling; the bound keeps $skip shallow); a work-item slice
+# at most AZURE_WIQL_CEILING ids (Azure DevOps refuses a query returning more than 20,000 work
+# items). A busier slice is halved, newer half first, down to one hour or one day.
+AZURE_HISTORY_START = HISTORY_START
+AZURE_PULL_SLICE = 1000
+AZURE_WIQL_CEILING = 20000
+# The safety bound of one flow list: rows kept per repository (pull requests) or project (work
+# items). The request and time budgets are the working limit; this only stops a runaway.
+AZURE_MAX_RECORDS = MAX_RECORDS
 DEFAULT_REVIEW_THREAD_LIMIT = 50
-# One shared budget of GitHub API requests per hosted run (--hosted-max-requests).
-DEFAULT_MAX_REQUESTS = 2000
-MAX_REQUESTS_CEILING = 50000
-# The newest workflow runs read for pipeline statistics (--hosted-max-runs).
+# The request and time budgets (--hosted-max-requests, --hosted-max-seconds) and their
+# defaults and ceilings come from codespyglass.hosted_budget; each provider gets its own
+# request budget. They are re-exported here for existing importers.
+DEFAULT_MAX_REQUESTS = _hosted_budget.DEFAULT_MAX_REQUESTS
+MAX_REQUESTS_CEILING = _hosted_budget.MAX_REQUESTS_CEILING
+DEFAULT_MAX_SECONDS = _hosted_budget.DEFAULT_MAX_SECONDS
+MAX_SECONDS_CEILING = _hosted_budget.MAX_SECONDS_CEILING
+# The newest GitHub workflow runs read for pipeline statistics (--hosted-max-runs).
 DEFAULT_MAX_RUNS = 5000
 MAX_RUNS_CEILING = 1_000_000
-# Wall-clock budget of the hosted stage, in seconds (--hosted-max-seconds).
-DEFAULT_MAX_SECONDS = 900
-MAX_SECONDS_CEILING = 86400
 AZURE_MAX_THREAD_FAILURES = 3
+# What each flow list reads, for coverage records and sentences.
+FLOW_NOUN = "pull requests or work items"
+PULLS_NOUN = "pull requests"
+ISSUES_NOUN = "issues"
+WORK_ITEMS_NOUN = "work items"
 
 _REMOTE = re.compile(
     r"^(?:https://(?:[^@/]+@)?github\.com/|git@github\.com:|ssh://git@github\.com/)"
@@ -86,6 +138,8 @@ _AZURE_REMOTES = (
 )
 _AZURE_FRACTION = re.compile(r"(\.\d{6})\d+")
 _AZURE_THROTTLED = "_codespyglass_retry_after"
+# The seconds a Retry-After on a successful response asked for, when it gave a number or date.
+AZURE_RETRY_AFTER = "_codespyglass_retry_after_seconds"
 AZURE_CONTINUATION = "_codespyglass_continuation"
 _TYPE_KEY = re.compile(r'"typeKey"\s*:\s*"([A-Za-z]{1,80})"')
 _AZURE_PULL_STATES = {"active": "OPEN", "completed": "MERGED", "abandoned": "CLOSED"}
@@ -157,7 +211,50 @@ class HostedMalformedResponse(HostedError):
 
 
 class HostedRateLimited(HostedError):
-    """The service throttled the request; collection stops instead of waiting."""
+    """The service throttled the request (HTTP 429). `retry_after` is its Retry-After in
+    seconds, or None when it gave none; the caller decides whether to wait and retry."""
+
+    def __init__(self, message: str, retry_after: float | None = None):
+        super().__init__(message)
+        self.retry_after = retry_after
+
+
+class HostedBudgetStop(HostedError):
+    """The provider's request or time budget refused a request; none was made.
+
+    `reason` is "budget" or "time", `phrase` names the budget ("the request budget
+    (2,000 requests, --hosted-max-requests)") and `limit` is its number (requests or
+    seconds). The message is the repository-level reason, a coverage sentence.
+    """
+
+    def __init__(self, reason: str, phrase: str, limit: int | None = None):
+        self.reason = reason
+        self.phrase = phrase
+        self.limit = limit
+        super().__init__(describe(self.coverage(), FLOW_NOUN))
+
+    def coverage(self) -> Coverage:
+        """Nothing read: the record of a list this stop refused."""
+        return Coverage(NOT_READ, 0, stop=self.reason, limit=self.limit)
+
+
+class HostedNotRead(HostedError):
+    """A list a stop ended before any row was read; `record` is its coverage and the message
+    its sentence."""
+
+    def __init__(self, record: Coverage, noun: str):
+        self.record = record
+        super().__init__(describe(record, noun))
+
+
+class _GitHubBudgetStop(HostedError):
+    """GitHub's flow budget refused a request: GitHub's own "Not read: ..." message, with the
+    stop and its number kept for the coverage record."""
+
+    def __init__(self, reason: str, phrase: str, limit: int):
+        self.reason = reason
+        self.limit = limit
+        super().__init__(_not_read(reason, phrase, "this repository's pull requests and issues"))
 
 
 class HostedHttpError(HostedError):
@@ -341,11 +438,12 @@ def _azure_request(
             read_only=True,
         ) as response:
             raw = response.read(MAX_RESPONSE_BYTES + 1)
-            throttled = response.headers.get("Retry-After") is not None
+            retry_after = response.headers.get("Retry-After")
             continuation = response.headers.get("x-ms-continuationtoken")
     except urllib.error.HTTPError as exc:
         if exc.code == 429:
-            raise HostedRateLimited("Azure DevOps rate limit was reached.") from None
+            wait = parse_retry_after(exc.headers.get("Retry-After")) if exc.headers else None
+            raise HostedRateLimited("Azure DevOps rate limit was reached.", wait) from None
         if exc.code in {401, 403}:
             raise HostedHttpError(
                 "Azure DevOps denied access; check the credential's Code (Read) and "
@@ -364,7 +462,8 @@ def _azure_request(
     except (OSError, TimeoutError) as exc:
         raise HostedHttpError(
             tls_failure_message("Azure DevOps API", exc)
-            or "Azure DevOps API request failed or timed out."
+            or "Azure DevOps API request failed or timed out.",
+            network=network_failure(exc),
         ) from None
     if len(raw) > MAX_RESPONSE_BYTES:
         raise HostedError("Azure DevOps response exceeded the configured size limit.")
@@ -379,8 +478,65 @@ def _azure_request(
         raise HostedError("Azure DevOps returned an unexpected response shape.")
     if isinstance(continuation, str) and continuation.strip():
         payload = {**payload, AZURE_CONTINUATION: continuation.strip()}
-    # Retry-After on a successful response asks the client to slow down.
-    return {**payload, _AZURE_THROTTLED: True} if throttled else payload
+    # Retry-After on a successful response asks the client to wait before its next request.
+    if retry_after is None:
+        return payload
+    seconds = parse_retry_after(retry_after)
+    extra = {_AZURE_THROTTLED: True} | ({AZURE_RETRY_AFTER: seconds} if seconds is not None else {})
+    return {**payload, **extra}
+
+
+@dataclass
+class AzureThrottle:
+    """Waits out Azure DevOps throttling for one credential (one per hosted run and caller).
+
+    HTTP 429 is retried after its Retry-After (or 1 s, 2 s, 4 s) at most `backoff.max_retries`
+    times; a Retry-After on a successful response is waited out before the next request, as
+    Microsoft asks ("Rate and usage limits"). `backoff` never waits longer than its cap or past
+    its deadline (the end of the time budget); when it gives up the read stops as rate-limited.
+    """
+
+    backoff: Backoff
+    owed: bool = False
+    owed_seconds: float | None = None
+
+    def settle(self) -> bool:
+        """Before a request: wait what the last success's Retry-After asked; False gives up."""
+        if not self.owed:
+            return True
+        self.owed = False
+        return self.backoff.wait(1, self.owed_seconds)
+
+    def note(self, payload: Mapping[str, Any]) -> None:
+        """After a success: remember a Retry-After it carried."""
+        if payload.get(_AZURE_THROTTLED):
+            seconds = payload.get(AZURE_RETRY_AFTER)
+            self.owed = True
+            self.owed_seconds = float(seconds) if isinstance(seconds, (int, float)) else None
+
+    def retry(self, attempt: int, error: HostedRateLimited) -> bool:
+        """After HTTP 429 number `attempt` of one request: wait and return True to retry."""
+        return self.backoff.wait(attempt, error.retry_after)
+
+
+def azure_throttle(
+    budget: Budget | None,
+    sleep: Callable[[float], None] = time.sleep,
+    clock: Callable[[], float] | None = None,
+) -> AzureThrottle:
+    """A throttle whose waits end before the budget's time budget does (when there is one)."""
+    if budget is None:
+        return AzureThrottle(Backoff(clock=clock or time.monotonic, sleep=sleep))
+    deadline = (budget.started or 0.0) + budget.max_seconds
+    return AzureThrottle(Backoff(deadline=deadline, clock=budget.clock, sleep=sleep))
+
+
+def azure_timeout(error: Exception) -> str | None:
+    """The shared pager's classifier for Azure DevOps: HTTP 502/503/504, a connection that
+    failed once made, or no response within the request timeout ask a smaller page."""
+    if isinstance(error, HostedHttpError):
+        return timeout_cause(status=error.status, network=error.network)
+    return None
 
 
 def _error_type(error: urllib.error.HTTPError) -> str | None:
@@ -533,24 +689,61 @@ def _github_request(
 
 def _paged(
     query: str, connection: str, owner: str, name: str, token: str, transport: Transport
-) -> tuple[list[Mapping[str, Any]], bool]:
-    nodes: list[Mapping[str, Any]] = []
-    cursor: str | None = None
-    for _ in range(MAX_PAGES):
+) -> PageResult:
+    """The newest MAX_PAGES pages of one connection (`complete` when read to its end)."""
+
+    def fetch(cursor: str | None, _size: int | None) -> Page:
         payload = transport(query, {"owner": owner, "name": name, "cursor": cursor}, token)
         data = payload.get("data")
         repository = data.get("repository") if isinstance(data, dict) else None
         block = repository.get(connection) if isinstance(repository, dict) else None
         if not isinstance(block, dict) or not isinstance(block.get("nodes"), list):
             raise HostedError("GitHub repository was not found or is not accessible.")
-        nodes.extend(node for node in block["nodes"] if isinstance(node, dict))
+        nodes = [node for node in block["nodes"] if isinstance(node, dict)]
         page = block.get("pageInfo")
         if not isinstance(page, dict) or not page.get("hasNextPage"):
-            return nodes, True
-        cursor = page.get("endCursor") if isinstance(page.get("endCursor"), str) else None
-        if cursor is None:
-            return nodes, True
-    return nodes, False
+            return Page(nodes)
+        after = page.get("endCursor")
+        return Page(nodes, after if isinstance(after, str) else None)
+
+    return read_pages(fetch, cap=PageCap(MAX_PAGES, None))
+
+
+def _flow_coverage(
+    stamps: Sequence[datetime | None],
+    stop: str | None,
+    *,
+    limit: int | None = None,
+    matched: int | None = None,
+) -> Coverage:
+    """The coverage of one flow list read newest first, with no date window: the rows read,
+    the span from the oldest to the newest row, and what stopped it."""
+    covered_from, covered_to = span_of(stamps, None, stopped=stop is not None)
+    return coverage(
+        len(stamps), matched=matched, covered_from=covered_from, covered_to=covered_to,
+        stop=stop, limit=limit,
+    )  # fmt: skip
+
+
+def _list_coverage(result: PageResult, field: str) -> Coverage:
+    """A GitHub flow list read with the shared pager (`field` holds each row's creation)."""
+    stop = None if result.complete else result.stop
+    stamps = [_time(row.get(field)) for row in result.rows if isinstance(row, Mapping)]
+    return _flow_coverage(stamps, stop, limit=MAX_PAGES if stop == StopReason.PAGE_CAP else None)
+
+
+def _stopped_coverage(error: HostedError) -> Coverage:
+    """The record of a flow no row of which was read: not read when a budget or the rate
+    limit stopped it, else unavailable."""
+    if isinstance(error, HostedBudgetStop):
+        return error.coverage()
+    if isinstance(error, _GitHubBudgetStop):
+        return Coverage(NOT_READ, 0, stop=error.reason, limit=error.limit)
+    if isinstance(error, HostedNotRead):
+        return error.record
+    if isinstance(error, HostedRateLimited):
+        return Coverage(NOT_READ, 0, stop=StopReason.RATE_LIMITED)
+    return unavailable_coverage()
 
 
 def _time(value: object) -> datetime | None:
@@ -859,45 +1052,179 @@ def normalize_azure_work_item(row: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+_WorkItems = tuple[list[dict[str, Any]], str | None, Coverage]
+
+
 def _azure_repository_url(base: str, repository: str) -> str:
     return f"{base}/git/repositories/{urllib.parse.quote(repository, safe='')}"
 
 
-def _azure_pull_requests(
-    base: str, repository: str, authorization: str, transport: AzureTransport
-) -> tuple[list[Mapping[str, Any]], str | None]:
-    """Page through pull requests of every status; returns the rows and a partial note."""
-    url = f"{_azure_repository_url(base, repository)}/pullrequests"
-    rows: list[Mapping[str, Any]] = []
-    for page in range(AZURE_MAX_PAGES):
-        query = urllib.parse.urlencode(
-            {
-                "searchCriteria.status": "all",
-                "$top": AZURE_PAGE_SIZE,
-                "$skip": page * AZURE_PAGE_SIZE,
-                "api-version": AZURE_API_VERSION,
-            }
+_azure_stamp = utc_stamp
+
+
+def _flow_window(now: datetime) -> Slice:
+    """The flow's window: every record created from AZURE_HISTORY_START up to the scan."""
+    return Slice.window(AZURE_HISTORY_START, now)
+
+
+def _budget_limit(budget: Budget | None, stop: str | None) -> int | None:
+    """The number of a request or time budget stop, when there is a budget."""
+    if budget is None or stop not in {StopReason.BUDGET, StopReason.TIME}:
+        return None
+    return budget.max_requests if stop == StopReason.BUDGET else budget.max_seconds
+
+
+def _flow_stop(
+    result: SliceResult, budget: Budget | None, ceiling: int
+) -> tuple[str | None, int | None]:
+    """What ended a flow list early and that stop's number: a budget, the rate limit, the
+    safety bound (row_limit), timeouts or an error; else a slice still above its ceiling at the
+    smallest slice (a result cap of `ceiling` rows); else nothing."""
+    if result.stopped:
+        if result.stop == ROW_LIMIT:
+            return ROW_LIMIT, AZURE_MAX_RECORDS
+        return result.stop, _budget_limit(budget, result.stop)
+    if result.truncated:
+        return ROW_LIMIT, ceiling
+    return None, None
+
+
+def _raise_unread(result: SliceResult, budget: Budget | None) -> None:
+    """A list a budget or the rate limit stopped before any row was read raises, as before."""
+    if result.stop in {StopReason.BUDGET, StopReason.TIME}:
+        phrase = budget.phrase(result.stop) if budget is not None else "the hosted budget"
+        raise HostedBudgetStop(result.stop, phrase, _budget_limit(budget, result.stop))
+    if result.stop == StopReason.RATE_LIMITED:
+        raise HostedRateLimited("Azure DevOps rate limit was reached.")
+    if result.stop == StopReason.TIMEOUT:
+        raise HostedHttpError(
+            "Azure DevOps timed out on the pull-request list at its smallest page."
         )
-        try:
-            payload = transport("GET", f"{url}?{query}", None, authorization)
-        except HostedRateLimited:
-            if not rows:
-                raise
-            return rows, (
-                "Azure DevOps rate limit was reached; only the newest pull requests were collected."
-            )
-        value = payload.get("value")
-        if not isinstance(value, list):
-            raise HostedError("Azure DevOps returned an unexpected pull-request response.")
-        rows.extend(row for row in value if isinstance(row, dict))
-        if len(value) < AZURE_PAGE_SIZE:
-            return rows, None
-        if payload.get(_AZURE_THROTTLED):
-            return rows, (
-                "Azure DevOps asked CodeSpyglass to slow down; only the newest pull "
-                "requests were collected."
-            )
-    return rows, "Only the newest pull requests were collected."
+
+
+def _page_or_stop(
+    transport: AzureTransport,
+    method: str,
+    url: str,
+    body: Mapping[str, Any] | None,
+    authorization: str,
+) -> Mapping[str, Any]:
+    """One request of a paged list: a budget or rate-limit refusal becomes the shared stop."""
+    try:
+        return transport(method, url, body, authorization)
+    except HostedBudgetStop as stop:
+        raise Stopped(stop.reason) from None
+    except HostedRateLimited:
+        raise Stopped(StopReason.RATE_LIMITED) from None
+
+
+def _pull_rows(payload: Mapping[str, Any]) -> list[Any]:
+    value = payload.get("value")
+    if not isinstance(value, list):
+        raise HostedError("Azure DevOps returned an unexpected pull-request response.")
+    return value
+
+
+def _azure_pull_requests(
+    base: str,
+    repository: str,
+    authorization: str,
+    transport: AzureTransport,
+    now: datetime | None = None,
+    budget: Budget | None = None,
+) -> tuple[list[Mapping[str, Any]], str | None, Coverage]:
+    """Pull requests of every status created before the scan, newest first; returns the rows,
+    a partial note (the coverage sentence when something ended the list early) and coverage.
+
+    The list is read by creation-date slices (`searchCriteria.minTime`/`maxTime` with
+    `searchCriteria.queryTimeRangeType=created`) through the shared date-slice reader, each
+    slice paged with `$top`/`$skip` through the shared pager (smaller pages after a timeout or
+    5xx). Azure DevOps reports no total, so a slice is known to be above AZURE_PULL_SLICE rows
+    when its pages reach that many (the whole window) or a one-row probe at
+    `$skip=AZURE_PULL_SLICE` returns a row (a later slice); such a slice is halved, newer half
+    first, down to an hour. A stop before any row was read raises, as before.
+    """
+    url = f"{_azure_repository_url(base, repository)}/pullrequests"
+    pages = PageSize(PULLS_NOUN, AZURE_PAGE_SIZE)
+    fetched: list[Slice] = []
+
+    def query(part: Slice, top: int, skip: int) -> str:
+        # One second of overlap either side: Azure DevOps does not say whether the bounds are
+        # inclusive; rows outside the slice are dropped here, so none is counted twice.
+        params = {
+            "searchCriteria.status": "all",
+            "searchCriteria.queryTimeRangeType": "created",
+            "searchCriteria.minTime": _azure_stamp(part.start - timedelta(seconds=1)),
+            "searchCriteria.maxTime": _azure_stamp(part.stop + timedelta(seconds=1)),
+            "$top": top,
+            "$skip": skip,
+            "api-version": AZURE_API_VERSION,
+        }
+        return f"{url}?{urllib.parse.urlencode(params)}"
+
+    def read(part: Slice, split_over: int | None, _remaining: int | None) -> SliceRead:
+        if split_over is not None and fetched:
+            try:
+                payload = _page_or_stop(
+                    transport, "GET", query(part, 1, split_over), None, authorization
+                )
+            except Stopped as stopped:
+                return SliceRead([], None, stopped.reason)
+            if _pull_rows(payload):
+                return SliceRead([], split_over + 1)  # above the bound: halve it unread
+        fetched.append(part)
+
+        def fetch(skip: Any, size: int | None) -> Page:
+            top, offset = size or AZURE_PAGE_SIZE, int(skip or 0)
+            payload = _page_or_stop(transport, "GET", query(part, top, offset), None, authorization)
+            value = _pull_rows(payload)
+            kept = [
+                row
+                for row in value
+                if isinstance(row, dict) and _in_slice(_pull_created(row), part)
+            ]
+            return Page(kept, offset + len(value) if len(value) >= top else None)
+
+        cap = PageCap(AZURE_PULL_SLICE // AZURE_PAGE_SIZE, AZURE_PAGE_SIZE)
+        result = read_pages(fetch, start=0, page_size=pages, cap=cap, classify=azure_timeout)
+        if result.stop == StopReason.PAGE_CAP:
+            return SliceRead(result.rows, AZURE_PULL_SLICE + 1)  # above the slice bound
+        return from_pages(result)
+
+    result = read_slices(
+        read, window=_flow_window(now or datetime.now(UTC)), ceiling=AZURE_PULL_SLICE,
+        identity=_pull_id, stamp=_pull_created, min_slice=HOUR, max_rows=AZURE_MAX_RECORDS,
+    )  # fmt: skip
+    # Every slice is read newest first and newer slices before older ones, so the rows read
+    # (`seen`, de-duplicated) run without a gap from the oldest one to the scan.
+    rows = [row for row in result.seen if isinstance(row, Mapping)]
+    stop, limit = _flow_stop(result, budget, AZURE_PULL_SLICE)
+    if not rows and stop is not None:
+        _raise_unread(result, budget)
+    record = _flow_coverage([_pull_created(row) for row in rows], stop, limit=limit)
+    return rows, describe(record, PULLS_NOUN) if stop else None, record
+
+
+def _pull_id(row: Any) -> int | None:
+    identifier = row.get("pullRequestId") if isinstance(row, Mapping) else None
+    return identifier if isinstance(identifier, int) else None
+
+
+def _created(value: object) -> datetime | None:
+    """A creation time in UTC (naive taken as UTC), or None."""
+    stamp = _time(_azure_time(value))
+    if stamp is None:
+        return None
+    return stamp.astimezone(UTC) if stamp.tzinfo is not None else stamp.replace(tzinfo=UTC)
+
+
+def _pull_created(row: Any) -> datetime | None:
+    return _created(row.get("creationDate")) if isinstance(row, Mapping) else None
+
+
+def _in_slice(stamp: datetime | None, part: Slice) -> bool:
+    """Whether a creation time is in the slice; a row without one is kept."""
+    return stamp is None or part.contains(stamp)
 
 
 def _azure_property(properties: Mapping[str, Any], name: str) -> str | None:
@@ -991,7 +1318,10 @@ def _azure_threads(
     for identifier, node in merged[:limit]:
         try:
             payload = transport("GET", f"{url}/{identifier}/threads?{query}", None, authorization)
+        except HostedBudgetStop as stop:
+            return sampled, f"Stopped by {stop.phrase}. {fewer}"
         except HostedRateLimited:
+            # The transport waited and retried (Retry-After); Azure DevOps kept refusing.
             return sampled, f"Azure DevOps rate limit was reached. {fewer}"
         except HostedError as error:
             failures.append(str(error))
@@ -1005,8 +1335,6 @@ def _azure_threads(
         node["firstReviewAt"] = first.isoformat() if first is not None and before else None
         if closer is not None:
             node["mergedBy"] = {"login": closer}
-        if payload.get(_AZURE_THROTTLED):
-            return sampled, f"Azure DevOps asked CodeSpyglass to slow down. {fewer}"
     notes = (
         [f"Review threads of {len(failures)} pull request(s) could not be read: {failures[-1]}"]
         if failures
@@ -1021,54 +1349,103 @@ def _azure_threads(
 
 
 def _azure_work_items(
-    base: str, project: str, authorization: str, transport: AzureTransport
-) -> tuple[list[dict[str, Any]], str | None]:
-    """Newest work items of the project via WIQL ids and batched field reads."""
+    base: str,
+    project: str,
+    authorization: str,
+    transport: AzureTransport,
+    now: datetime | None = None,
+    budget: Budget | None = None,
+) -> tuple[list[dict[str, Any]], str | None, Coverage]:
+    """Work items of the project created before the scan, newest first: WIQL ids by
+    `[System.CreatedDate]` slices, then batched field reads through the shared pager.
+
+    A slice whose WIQL answer reaches AZURE_WIQL_CEILING ids is halved, newer half first, down
+    to a day; below it the id list holds every matching work item, so the counts add up to the
+    total. Returns the items, a partial note (the coverage sentence) and the coverage. A stop
+    before any item was read raises HostedNotRead.
+    """
     excluded = ", ".join("'" + name.replace("'", "''") + "'" for name in _AZURE_EXCLUDED_TYPES)
-    wiql = (
+    scope = (
         "SELECT [System.Id] FROM WorkItems WHERE [System.TeamProject] = '"
         + project.replace("'", "''")
         + "' AND [System.State] <> 'Removed' AND [System.WorkItemType] NOT IN ("
         + excluded
-        + ") ORDER BY [System.CreatedDate] DESC"
+        + ")"
     )
-    query = urllib.parse.urlencode({"$top": AZURE_MAX_WORK_ITEMS, "api-version": AZURE_API_VERSION})
-    payload = transport("POST", f"{base}/wit/wiql?{query}", {"query": wiql}, authorization)
-    refs = payload.get("workItems")
-    if not isinstance(refs, list):
-        raise HostedError("Azure DevOps returned an unexpected work-item query response.")
-    ids = [ref["id"] for ref in refs if isinstance(ref, dict) and isinstance(ref.get("id"), int)]
-    note = (
-        "Only the newest work items were collected." if len(refs) >= AZURE_MAX_WORK_ITEMS else None
+    query = urllib.parse.urlencode(
+        {"$top": AZURE_WIQL_CEILING, "timePrecision": "true", "api-version": AZURE_API_VERSION}
     )
-    throttled = bool(payload.get(_AZURE_THROTTLED))
-    nodes: list[dict[str, Any]] = []
     batch_url = f"{base}/wit/workitemsbatch?" + urllib.parse.urlencode(
         {"api-version": AZURE_API_VERSION}
     )
-    for start in range(0, len(ids), AZURE_BATCH_SIZE):
-        if throttled:
-            return (
-                nodes,
-                "Azure DevOps asked CodeSpyglass to slow down; only some work items were read.",
-            )
-        body = {
-            "ids": ids[start : start + AZURE_BATCH_SIZE],
-            "fields": list(_AZURE_WORK_ITEM_FIELDS),
-            "errorPolicy": "omit",
-        }
+    batches = PageSize(WORK_ITEMS_NOUN, AZURE_BATCH_SIZE)
+
+    def read(part: Slice, split_over: int | None, _remaining: int | None) -> SliceRead:
+        wiql = (
+            f"{scope} AND [System.CreatedDate] >= '{_azure_stamp(part.start)}' AND "
+            f"[System.CreatedDate] < '{_azure_stamp(part.stop)}' "
+            "ORDER BY [System.CreatedDate] DESC"
+        )
         try:
-            batch = transport("POST", batch_url, body, authorization)
-        except HostedRateLimited:
-            if not nodes:
-                raise
-            return nodes, "Azure DevOps rate limit was reached; only some work items were read."
-        value = batch.get("value")
-        if not isinstance(value, list):
-            raise HostedError("Azure DevOps returned an unexpected work-item response.")
-        nodes.extend(normalize_azure_work_item(row) for row in value if isinstance(row, dict))
-        throttled = bool(batch.get(_AZURE_THROTTLED))
-    return nodes, note
+            payload = _page_or_stop(
+                transport, "POST", f"{base}/wit/wiql?{query}", {"query": wiql}, authorization
+            )
+        except Stopped as stopped:
+            return SliceRead([], None, stopped.reason)
+        refs = payload.get("workItems")
+        if not isinstance(refs, list):
+            raise HostedError("Azure DevOps returned an unexpected work-item query response.")
+        ids = [
+            ref["id"] for ref in refs if isinstance(ref, dict) and isinstance(ref.get("id"), int)
+        ]
+        over = len(refs) >= AZURE_WIQL_CEILING
+        count = AZURE_WIQL_CEILING + 1 if over else len(ids)
+        if (over and split_over is not None) or not ids:
+            return SliceRead([], count)
+
+        def fetch(offset: Any, size: int | None) -> Page:
+            start, step = int(offset or 0), size or AZURE_BATCH_SIZE
+            body = {
+                "ids": ids[start : start + step],
+                "fields": list(_AZURE_WORK_ITEM_FIELDS),
+                "errorPolicy": "omit",
+            }
+            batch = _page_or_stop(transport, "POST", batch_url, body, authorization)
+            value = batch.get("value")
+            if not isinstance(value, list):
+                raise HostedError("Azure DevOps returned an unexpected work-item response.")
+            pairs = [(row.get("id"), normalize_azure_work_item(row)) for row in value
+                     if isinstance(row, dict)]  # fmt: skip
+            kept = [pair for pair in pairs if _in_slice(_item_created(pair), part)]
+            return Page(kept, start + step if start + step < len(ids) else None)
+
+        cap = PageCap(-(-AZURE_WIQL_CEILING // AZURE_BATCH_SIZE) + 1, AZURE_BATCH_SIZE)
+        result = read_pages(fetch, start=0, page_size=batches, cap=cap, classify=azure_timeout)
+        return from_pages(result, count)
+
+    result = read_slices(
+        read, window=_flow_window(now or datetime.now(UTC)), ceiling=AZURE_WIQL_CEILING,
+        identity=_item_id, stamp=_item_created, max_rows=AZURE_MAX_RECORDS,
+    )  # fmt: skip
+    nodes = [pair[1] for pair in result.seen]
+    stop, limit = _flow_stop(result, budget, AZURE_WIQL_CEILING)
+    record = _flow_coverage(
+        [_time(node.get("createdAt")) for node in nodes], stop, limit=limit,
+        matched=window_total(result, AZURE_WIQL_CEILING),
+    )  # fmt: skip
+    if stop is not None and not nodes:
+        raise HostedNotRead(record, WORK_ITEMS_NOUN)
+    partial = record.state != "complete"  # also when the batches omitted listed items
+    return nodes, describe(record, WORK_ITEMS_NOUN) if partial else None, record
+
+
+def _item_id(pair: Any) -> int | None:
+    identifier = pair[0] if isinstance(pair, tuple) else None
+    return identifier if isinstance(identifier, int) else None
+
+
+def _item_created(pair: Any) -> datetime | None:
+    return _created(pair[1].get("createdAt")) if isinstance(pair, tuple) else None
 
 
 _AZURE_SIZE_UNAVAILABLE = "N/A - ADO does not report lines changed per PR."
@@ -1160,16 +1537,24 @@ def _collect_azure(
     now: datetime,
     thresholds: Thresholds | None,
     review_limit: int,
-    work_item_cache: dict[tuple[str, str], tuple[list[dict[str, Any]], str | None] | HostedError],
+    work_item_cache: dict[tuple[str, str], _WorkItems | HostedError],
     pool: _Pool | None = None,
+    budget: Budget | None = None,
 ) -> dict[str, Any]:
-    """One Azure DevOps repository; raises HostedError when no pull requests could be read."""
+    """One Azure DevOps repository; raises HostedError when no pull requests could be read.
+
+    `coverage` holds the pull-request and work-item records (window coverage); `budget` (the
+    run's Azure DevOps budget, which `transport` already charges) gives a budget stop its
+    number.
+    """
     organization, project, repository = target
     base = (
         f"{AZURE_API}/{urllib.parse.quote(organization, safe='')}/"
         f"{urllib.parse.quote(project, safe='')}/_apis"
     )
-    rows, pull_note = _azure_pull_requests(base, repository, authorization, transport)
+    rows, pull_note, pull_coverage = _azure_pull_requests(
+        base, repository, authorization, transport, now, budget
+    )
     notes = [pull_note] if pull_note else []
     pairs = [
         (row["pullRequestId"], normalize_azure_pull_request(row))
@@ -1189,14 +1574,17 @@ def _collect_azure(
     key = (organization.casefold(), project.casefold())
     if key not in work_item_cache:
         try:
-            work_item_cache[key] = _azure_work_items(base, project, authorization, transport)
+            work_item_cache[key] = _azure_work_items(
+                base, project, authorization, transport, now, budget
+            )
         except HostedError as error:
             work_item_cache[key] = error
     cached = work_item_cache[key]
     if isinstance(cached, HostedError):
         notes.append(f"Work items: {cached}")
+        item_coverage = _stopped_coverage(cached)
     else:
-        items, items_note = cached
+        items, items_note, item_coverage = cached
         entry["issues"] = _azure_issue_summary(items, now, thresholds)
         notes.extend([items_note] if items_note else [])
         if pool is not None:
@@ -1207,6 +1595,10 @@ def _collect_azure(
         pool.threads_read += sampled
         pool.review_limit = review_limit
     entry.update(status="partial" if notes else "completed", reason=" ".join(notes) or None)
+    entry["coverage"] = [
+        pull_coverage.record(PULLS_NOUN),
+        item_coverage.record(WORK_ITEMS_NOUN),
+    ]
     return entry
 
 
@@ -1218,16 +1610,20 @@ def _collect_github(
     thresholds: Thresholds | None,
     pool: _Pool | None = None,
 ) -> dict[str, Any]:
+    """One GitHub repository's flow. GitHub's fields and wording are unchanged; `coverage`
+    (the pull-request and issue records) is additive."""
     try:
-        pulls, pulls_complete = _paged(
-            _PULLS_QUERY, "pullRequests", slug[0], slug[1], token, transport
-        )
-        issues, issues_complete = _paged(
-            _ISSUES_QUERY, "issues", slug[0], slug[1], token, transport
-        )
+        pull_result = _paged(_PULLS_QUERY, "pullRequests", slug[0], slug[1], token, transport)
+        issue_result = _paged(_ISSUES_QUERY, "issues", slug[0], slug[1], token, transport)
     except HostedError as error:
-        return {"status": "unavailable", "reason": str(error)}
-    complete = pulls_complete and issues_complete
+        record = _stopped_coverage(error)
+        return {
+            "status": "unavailable",
+            "reason": str(error),
+            "coverage": [record.record(PULLS_NOUN), record.record(ISSUES_NOUN)],
+        }
+    pulls, issues = pull_result.rows, issue_result.rows
+    complete = pull_result.complete and issue_result.complete
     if pool is not None:
         pool.repositories += 1
         pool.pull_nodes.extend(pulls)
@@ -1237,6 +1633,10 @@ def _collect_github(
         "reason": None if complete else "Only the newest records were collected.",
         "pull_requests": summarize_pull_requests(pulls, now, thresholds),
         "issues": summarize_issues(issues, now, thresholds),
+        "coverage": [
+            _list_coverage(pull_result, "createdAt").record(PULLS_NOUN),
+            _list_coverage(issue_result, "createdAt").record(ISSUES_NOUN),
+        ],
     }
 
 
@@ -1310,14 +1710,27 @@ def _azure_limitations(review_limit: int) -> list[str]:
             "item that is not yet Closed counts as open."
         ),
         (
-            f"Azure DevOps collection reads at most {AZURE_MAX_PAGES * AZURE_PAGE_SIZE} pull "
-            f"requests and {AZURE_MAX_WORK_ITEMS} work items per project. The pull-request list "
-            "was observed newest first (by descending id); the API reference does not state "
-            "an order."
+            "Azure DevOps pull requests and work items are read over their whole history up to "
+            "the scan, newest first, in creation-date slices (at most "
+            f"{AZURE_PULL_SLICE:,} pull requests or {AZURE_WIQL_CEILING:,} work-item ids each; "
+            "a busier slice is halved). The request and time budgets bound the read; a safety "
+            f"bound of {AZURE_MAX_RECORDS:,} records per list stops a runaway. The pull-request "
+            "list was observed newest first (by descending id); the API reference does not "
+            "state an order."
         ),
         (
-            "On HTTP 429 or a Retry-After header, Azure DevOps collection stops and reports partial "
-            "results instead of waiting."
+            "On HTTP 429, Azure DevOps collection waits the Retry-After time (or 1, 2 and 4 "
+            "seconds) and retries up to 3 times, and it waits out a Retry-After on a successful "
+            "response before the next request; no wait is longer than 60 seconds or runs past "
+            "the time budget. When Azure DevOps keeps refusing, it stops and reports partial "
+            "results."
+        ),
+        (
+            "Azure DevOps requests (pull requests, review threads, work items and pipeline and "
+            "policy evidence together) draw from their own request budget "
+            "(--hosted-max-requests), separate from GitHub's, and stop once the hosted stage's "
+            "time budget (--hosted-max-seconds) has passed; records already read are kept and "
+            "whatever was not read says why."
         ),
         (
             "Azure DevOps Server (on-premises) and legacy vs-ssh.visualstudio.com remotes are not "
@@ -1328,7 +1741,8 @@ def _azure_limitations(review_limit: int) -> list[str]:
 
 @dataclass(frozen=True)
 class HostedLimits:
-    """The GitHub limits of one hosted run: requests, workflow runs read and seconds.
+    """The limits of one hosted run: requests (one budget per provider), GitHub workflow runs
+    read and seconds (counted from when the hosted stage began, for every provider).
 
     `started` is the clock reading when the hosted stage began (default: when the groups
     start); `progress` receives a console line at most every 30 seconds of a long read.
@@ -1344,13 +1758,9 @@ class HostedLimits:
 
 def _check_limits(max_requests: int, max_runs: int, max_seconds: int) -> None:
     """Raise ValueError when a hosted limit is outside its accepted range."""
-    for what, value, ceiling in (
-        ("request budget", max_requests, MAX_REQUESTS_CEILING),
-        ("run cap", max_runs, MAX_RUNS_CEILING),
-        ("time budget (seconds)", max_seconds, MAX_SECONDS_CEILING),
-    ):
-        if not 1 <= value <= ceiling:
-            raise ValueError(f"The hosted {what} must be between 1 and {ceiling:,}; got {value}.")
+    check_bound("request budget", max_requests, MAX_REQUESTS_CEILING)
+    check_bound("run cap", max_runs, MAX_RUNS_CEILING)
+    check_bound("time budget (seconds)", max_seconds, MAX_SECONDS_CEILING)
 
 
 _SIGNALS_NOT_REQUESTED = (
@@ -1436,8 +1846,15 @@ def _azure_pipeline_evidence(
     now: datetime,
     thresholds: Thresholds | None,
     flow_requests: int,
+    budget: Budget | None = None,
+    sleep: Callable[[float], None] = time.sleep,
 ) -> dict[str, Any]:
-    """Run the pipeline and policy groups once per project and attach per-repository facts."""
+    """Run the pipeline and policy groups once per project and attach per-repository facts.
+
+    The groups draw from what is left of Azure DevOps's own request budget after the
+    pull-request and work-item flow (`flow_requests`), and from what is left of the time
+    budget; `budget.record()` becomes the section's `request_budget`.
+    """
     from codespyglass.insights.ado_pipelines import (
         ProjectTarget,
         collect_azure_pipelines,
@@ -1464,10 +1881,12 @@ def _azure_pipeline_evidence(
     else:
         section, facts = collect_azure_pipelines(
             list(projects.values()), authorization, transport, groups=groups,
-            verified=verified, now=now, thresholds=thresholds,
+            verified=verified, now=now, thresholds=thresholds, budget=budget, sleep=sleep,
         )  # fmt: skip
         report["data_transfer"] += " " + data_transfer(section["hosts"])
         report["limitations"].extend(limitations())
+    if budget is not None:
+        section["request_budget"] = budget.record()
     section["requests"]["pull_requests_and_work_items"] = flow_requests
     section["requests"]["all_azure_devops"] = section["requests"]["total"] + flow_requests
     for row in entries:
@@ -1497,6 +1916,7 @@ def collect_hosted_activity(
     max_seconds: int = DEFAULT_MAX_SECONDS,
     clock: Callable[[], float] = time.monotonic,
     progress: Callable[[str], None] | None = None,
+    sleep: Callable[[float], None] = time.sleep,
 ) -> dict[str, Any]:
     """Collect pull-request and issue flow for each repository on a selected provider.
 
@@ -1505,12 +1925,15 @@ def collect_hosted_activity(
     `azure_signals` names the Azure DevOps pipeline and policy groups to collect as well
     (see `codespyglass.insights.ado_pipelines.GROUPS`); they run once per project.
     `github_signals` does the same for GitHub (`codespyglass.insights.github_signals.GROUPS`),
-    once per repository, through `github_transport` (REST and GraphQL). Every GitHub
-    request of the run, flow and delivery evidence alike, draws from one budget of
-    `max_requests` (`--hosted-max-requests`). Pipeline statistics read at most the newest
-    `max_runs` workflow runs (`--hosted-max-runs`), and the GitHub requests stop once
-    `max_seconds` (`--hosted-max-seconds`) have passed on `clock` since this stage began;
-    `progress` receives a console line at most every 30 seconds of a long read.
+    once per repository, through `github_transport` (REST and GraphQL). Every request of a
+    provider in the run, flow and delivery evidence alike, draws from that provider's own
+    budget of `max_requests` (`--hosted-max-requests`): GitHub and Azure DevOps each get one,
+    reported as their section's `request_budget`. Pipeline statistics read at most the newest
+    `max_runs` GitHub workflow runs (`--hosted-max-runs`), and every provider's requests stop
+    once `max_seconds` (`--hosted-max-seconds`) have passed on `clock` since this stage
+    began; `progress` receives a console line at most every 30 seconds of a long read.
+    Azure DevOps throttling (HTTP 429, Retry-After) is waited out with `sleep` (bounded, and
+    never past the time budget) before a read stops as rate-limited.
     """
     _check_limits(max_requests, max_runs, max_seconds)
     limits = HostedLimits(max_requests, max_runs, max_seconds, clock, clock(), progress)
@@ -1543,27 +1966,46 @@ def collect_hosted_activity(
     if "azure-devops" in selected:
         report["limitations"].extend(_azure_limitations(review_thread_limit))
     calls: Counter[str] = Counter()
+    azure_budget = Budget(
+        max_requests, max_seconds, clock, limits.started, progress, label="Azure DevOps"
+    )
+
+    throttle = azure_throttle(azure_budget, sleep)
 
     def counted(
         method: str, url: str, body: Mapping[str, Any] | None, authorization: str
     ) -> Mapping[str, Any]:
-        calls["requests"] += 1
-        return azure_transport(method, url, body, authorization)
+        """One flow request: the budget first (a retry is a request), then throttling waits."""
+        if not throttle.settle():
+            azure_budget.halt(StopReason.RATE_LIMITED)
+            raise HostedRateLimited("Azure DevOps rate limit was reached.")
+        attempt = 0
+        while True:
+            reason = azure_budget.take("pull requests and work items")
+            if reason is not None:
+                limit = max_requests if reason == StopReason.BUDGET else max_seconds
+                raise HostedBudgetStop(reason, azure_budget.phrase(reason), limit)
+            calls["requests"] += 1
+            try:
+                payload = azure_transport(method, url, body, authorization)
+            except HostedRateLimited as error:
+                attempt += 1
+                if throttle.retry(attempt, error):
+                    continue
+                azure_budget.halt(StopReason.RATE_LIMITED)
+                raise
+            azure_budget.crossed()
+            throttle.note(payload)
+            return payload
 
     def github_counted(
         query: str, variables: Mapping[str, Any], github_token: str
     ) -> Mapping[str, Any]:
+        # GitHub keeps its own count (the delivery evidence continues from it as `prior`).
         if calls["github"] >= max_requests:
-            raise HostedError(
-                f"Not read: the request budget ({max_requests:,} requests, "
-                "--hosted-max-requests) was used up before this repository's pull requests "
-                "and issues were read."
-            )
+            raise _GitHubBudgetStop(StopReason.BUDGET, request_phrase(max_requests), max_requests)
         if clock() - (limits.started or 0.0) >= max_seconds:
-            raise HostedError(
-                f"Not read: the time budget ({max_seconds:,} seconds, --hosted-max-seconds) "
-                "ran out before this repository's pull requests and issues were read."
-            )
+            raise _GitHubBudgetStop(StopReason.TIME, time_phrase(max_seconds), max_seconds)
         calls["github"] += 1
         return transport(query, variables, github_token)
 
@@ -1573,9 +2015,7 @@ def collect_hosted_activity(
     if azure_token:
         credentials["azure-devops"] = azure_basic_authorization(azure_token)
     contacted: list[str] = []
-    work_item_cache: dict[
-        tuple[str, str], tuple[list[dict[str, Any]], str | None] | HostedError
-    ] = {}
+    work_item_cache: dict[tuple[str, str], _WorkItems | HostedError] = {}
     pools: dict[str, _Pool] = {}
     states: list[str] = []
     azure_targets: dict[str, tuple[str, str, str]] = {}
@@ -1641,11 +2081,18 @@ def collect_hosted_activity(
                         _collect_azure(
                             target, authorization, counted, moment, thresholds,
                             review_thread_limit, work_item_cache,
-                            pools.setdefault("azure-devops", _Pool()),
+                            pools.setdefault("azure-devops", _Pool()), azure_budget,
                         )
                     )  # fmt: skip
                 except HostedError as error:
-                    entry.update(status="unavailable", reason=str(error))
+                    # A budget or rate-limit stop before any row says how much was read (a
+                    # coverage sentence); another failure keeps its own sanitised reason.
+                    record = _stopped_coverage(error)
+                    reason = describe(record, FLOW_NOUN) if record.state == NOT_READ else str(error)
+                    entry.update(
+                        status="unavailable", reason=reason,
+                        coverage=[record.record(PULLS_NOUN), record.record(WORK_ITEMS_NOUN)],
+                    )  # fmt: skip
         states.append(entry["status"])
         report["repositories"].append(entry)
     report["data_transfer"] = (
@@ -1657,7 +2104,7 @@ def collect_hosted_activity(
     if "azure-devops" in selected:
         report["azure_devops"] = _azure_pipeline_evidence(
             report, azure_targets, credentials.get("azure-devops"), azure_transport,
-            azure_signals, moment, thresholds, calls["requests"],
+            azure_signals, moment, thresholds, calls["requests"], azure_budget, sleep,
         )  # fmt: skip
     if "github" in selected:
         report["github"] = _github_pipeline_evidence(

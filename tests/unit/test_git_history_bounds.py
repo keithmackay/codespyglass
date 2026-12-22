@@ -287,7 +287,8 @@ def test_developer_report_aggregates_more_than_16_mib_up_to_the_commit_limit(
             files=30,
         )
     )
-    report = collect_developer_report(git_repo, ["."]).report
+    # The fake Git serves this numstat stream to every log call; rework reads its own.
+    report = collect_developer_report(git_repo, ["."], rework=False).report
     (record,) = report["repositories"]
     assert int(size.read_text()) > MAX_GIT_OUTPUT_BYTES
     assert record["commits"] == report["totals"]["commits"] == 10_000
@@ -332,7 +333,8 @@ def test_developer_and_delivery_deadlines_name_the_window(git_repo, fake_git_log
     fake_git_log(
         "".join(header.format(sha=f"{n:040x}", stamp=_stamp(n)) for n in range(3)), linger=30
     )
-    (record,) = collect_developer_report(git_repo, ["."]).report["repositories"]
+    # The fake Git lingers for every log call; rework's own read is not under test here.
+    (record,) = collect_developer_report(git_repo, ["."], rework=False).report["repositories"]
     assert record["commits"] == 2
     assert record["reason"].startswith(
         f"Only the newest 2 commit(s) ({_stamp(1)[:10]} to {_stamp(0)[:10]}) were read; "

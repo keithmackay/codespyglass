@@ -182,7 +182,11 @@ def test_exact_alias_mapping_only_and_seeded_legacy_identity_contract(tmp_path):
         tmp_path, ["."], seed="private test seed", identity_mapping=mapping
     )
     # Measurement ordering and seeded identities are reproducible. Collection
-    # timestamps are separate run metadata and deliberately change on each run.
+    # timestamps are separate run metadata and deliberately change on each run; so does
+    # the rework observation end, which is the collection time for a complete read.
+    for report in (repeated.report, collection.report):
+        for row in report["rework"]["repositories"]:
+            row.pop("observed_until")
     assert {key: value for key, value in repeated.report.items() if key != "collected_at"} == {
         key: value for key, value in collection.report.items() if key != "collected_at"
     }
@@ -821,7 +825,8 @@ def test_coauthor_collection_uses_one_bounded_log_without_requesting_message_bod
         actual(self, root, args, **kwargs)
 
     monkeypatch.setattr(git_stream.GitLogStream, "__init__", spy)
-    report = collect_developer_report(tmp_path, ["."]).report
+    # Line rework reads its own separate log; this test covers the activity log only.
+    report = collect_developer_report(tmp_path, ["."], rework=False).report
     assert report["totals"]["commits"] == 1 and len(histories) == 1
     args, kwargs = histories[0]
     format_argument = next(arg for arg in args if arg.startswith("--format="))
