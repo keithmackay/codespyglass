@@ -24,6 +24,30 @@ def isolated_user_folders(tmp_path, monkeypatch):
     monkeypatch.setattr("codespyglass.legacy_names.startup", lambda: None)
 
 
+@pytest.fixture
+def real_folder_prompt():
+    """Request this to drive the guided folder tree instead of accepting its defaults."""
+
+
+@pytest.fixture(autouse=True)
+def default_guided_folder_selection(request, monkeypatch):
+    """Guided-flow tests that are not about folders accept the default tree (#161).
+
+    The folder step adds one prompt to the guided flow; tests of other steps keep
+    their scripted answers by taking the defaults silently. Folder tests request
+    ``real_folder_prompt`` to drive the real prompt.
+    """
+    if "real_folder_prompt" in request.fixturenames:
+        return
+    from codespyglass import setup_wizard
+    from codespyglass.folder_selection import FolderChoices, build_folder_selection
+
+    def accept_defaults(root, ask, tell, *, excludes=(), vendored=(), suggestions=None):
+        return FolderChoices(), build_folder_selection(root, excludes=excludes, vendored=vendored)
+
+    monkeypatch.setattr(setup_wizard, "guided_folder_choices", accept_defaults)
+
+
 @pytest.fixture(autouse=True)
 def no_prepared_osv_binary(monkeypatch):
     """Never let a developer's prepared OSV-Scanner make a test hit the network."""

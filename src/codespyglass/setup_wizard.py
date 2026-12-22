@@ -31,9 +31,14 @@ from codespyglass.credential_checks import (
 from codespyglass.discovery import DiscoveredFile, detect_language, discover_files
 from codespyglass.env_file import credential, load_saved_credentials
 from codespyglass.file_classification import classify_file
+from codespyglass.folder_prompt import (
+    FolderSelectionCancelled,
+    guided_folder_choices,
+    remember_guided_folders,
+)
+from codespyglass.folder_selection import FolderSelection
 from codespyglass.insights.enrich import InsightOptions
 from codespyglass.languages.registry import manifest
-from codespyglass.path_globs import matches_glob_subtree
 from codespyglass.project_preferences import (
     ProjectPreferences,
     ProjectPreferencesError,
@@ -254,99 +259,55 @@ def _reporting(
     return ProjectPreferences(cast(ReportLayout, answer), activity)
 
 
-def _folder_patterns(
-    answer: str, rows: Sequence[dict[str, Any]], files: Sequence[DiscoveredFile]
-) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    """Vendored and excluded patterns from one answer; raise ValueError naming a bad entry."""
-    chosen: dict[bool, list[str]] = {False: [], True: []}
-    for part in (text.strip() for text in answer.split(",")):
-        if not part:
-            continue
-        excluded = part.startswith("-")
-        name = part.removeprefix("-").strip()
-        if name.isdecimal() and 1 <= int(name) <= len(rows):
-            pattern = str(rows[int(name) - 1]["pattern"])
-        else:
-            folder = name.replace("\\", "/").removeprefix("./").strip("/")
-            if folder and any(item.relative_path.startswith(folder + "/") for item in files):
-                pattern = suggested_pattern(folder)
-            elif folder and any(
-                matches_glob_subtree(item.relative_path, (folder,)) for item in files
-            ):
-                pattern = folder
-            else:
-                raise ValueError(name or part)
-        chosen[excluded].append(pattern)
-    if both := set(chosen[False]) & set(chosen[True]):
-        raise ValueError(min(both))
-    return tuple(dict.fromkeys(chosen[False])), tuple(dict.fromkeys(chosen[True]))
-
-
-def _choose_upstream_folders(
-    root: Path,
-    files: Sequence[DiscoveredFile],
-    discovery: SubprojectDiscovery,
-    ask: Input,
-    tell: Output,
-) -> tuple[tuple[str, ...], tuple[str, ...], dict[str, str]]:
-    """Show likely upstream copies and ask once; nothing is applied without an answer."""
+def _saved_upstream_folders(root: Path) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Vendored and excluded patterns remembered for this project (none if unreadable)."""
     try:
         saved = load_project_preferences(root)
     except ProjectPreferencesError:
-        saved = None  # _reporting says so
-    vendored, excludes = (saved.vendored, saved.excludes) if saved else ((), ())
-    suggestions = suggest_for_folder(root, files, discovery)
-    rows = suggestions.rows[:_SHOWN_FOLDERS]
-    for note in suggestions.notes:
-        tell(note)
-    if not rows and not vendored and not excludes:
-        return (), (), {}
-    if rows:
-        tell("These folders look like copies of upstream projects (local evidence only):")
-        for index, row in enumerate(rows, 1):
-            share = row["share_of_lines"]
-            tell(
-                f"  {index}. {json.dumps(row['path'], ensure_ascii=False)}: {row['loc']:,} lines"
-                + (f" ({share:.1%})" if share is not None else "")
-                + f", {row['confidence']} confidence: {signal_summary(row)}"
-            )
-        if len(suggestions.rows) > len(rows):
-            tell(
-                f"  … and {len(suggestions.rows) - len(rows)} smaller; "
-                "codespyglass suggest-vendored PATH lists them."
-            )
-    tell(
-        "Vendored folders stay out of the team's results but are still checked for advisories. "
-        "Put - before a folder to leave it out entirely."
-    )
-    shown = ", ".join([*vendored, *(f"-{pattern}" for pattern in excludes)])
-    while True:
-        answer = _answer(
-            ask,
-            "Vendored folders, as numbers or paths separated by commas, or none "
-            f"[{shown or 'none'}]: ",
+        return (), ()  # _reporting says so
+    return (saved.vendored, saved.excludes) if saved else ((), ())
+
+
+def _upstream_notes(rows: Sequence[dict[str, Any]]) -> dict[str, str]:
+    """The tree's remark for each folder that looks like an upstream copy."""
+    return {
+        str(row["path"]): f"{row['confidence']} confidence, {row['loc']:,} lines: "
+        + signal_summary(row)
+        for row in rows
+    }
+
+
+def _upstream_decisions(
+    selection: FolderSelection,
+    rows: Sequence[dict[str, Any]],
+    saved_vendored: Sequence[str],
+) -> tuple[tuple[str, ...], dict[str, str]]:
+    """Vendored patterns from the folder tree: nothing is declared without a choice.
+
+    A suggested folder counts only when it started checked and the person (now, or in a
+    remembered choice) unchecked it. A remembered vendored folder checked again is dropped.
+    """
+    vendored: list[str] = []
+    notes: dict[str, str] = {}
+    for pattern in saved_vendored:
+        state = selection.states.get(pattern.removesuffix("/**"))
+        if state is not None and state.checked:
+            continue
+        vendored.append(pattern)
+        notes[pattern] = "Chosen in guided setup (saved choice kept)."
+    for row in rows:
+        state = selection.states.get(str(row["path"]))
+        if state is None or state.checked or not state.default_checked:
+            continue
+        pattern = suggested_pattern(str(row["path"]))
+        if pattern in notes:
+            continue
+        vendored.append(pattern)
+        notes[pattern] = (
+            "Unchecked in the guided folder tree, where it was suggested as an upstream copy "
+            f"({row['confidence']} confidence: {signal_summary(row)})."
         )
-        if not answer:
-            note = "Chosen in guided setup (saved choice kept)."
-            break
-        note = "Chosen in guided setup."
-        if answer.casefold() in {"none", "no", "n", "skip"}:
-            vendored, excludes = (), ()
-            break
-        try:
-            vendored, excludes = _folder_patterns(answer, rows, files)
-            break
-        except ValueError as exc:
-            tell(f"No scanned folder matches {exc}, or it was given twice. Try again.")
-    notes = {}
-    for pattern in (*vendored, *excludes):
-        found = [
-            signal_summary(row) for row in rows if matches_glob_subtree(row["path"], (pattern,))
-        ]
-        # Excluded folders are not read by the scan, so their evidence is kept here.
-        evidence = f" Evidence found: {'; '.join(found[:3])}." if found else ""
-        notes[pattern] = note + (evidence if pattern in excludes else "")
-    return vendored, excludes, notes
+    return tuple(vendored), notes
 
 
 def _choose_tools(
@@ -486,7 +447,6 @@ def _check_anthropic(key: str) -> CredentialCheck:
     return check_anthropic_api_key(key)
 
 
-_SHOWN_FOLDERS = 15
 _AI_PROVIDERS = {
     "claude-cli": "claude-cli",
     "cli": "claude-cli",
@@ -811,12 +771,22 @@ def run_setup_wizard(
                 + (", …" if len(discovery.projects) > 8 else "")
                 + "."
             )
-        vendored, excludes, folder_notes = _choose_upstream_folders(
-            root, files, discovery, ask, tell
-        )
+        saved_vendored, excludes = _saved_upstream_folders(root)
         if excludes:
             files = discover_files(root, excludes=excludes)
             discovery = discover_subprojects(root, excludes=excludes)
+        suggestions = suggest_for_folder(root, files, discovery, vendored=saved_vendored)
+        for note in suggestions.notes:
+            tell(note)
+        folder_choices, folder_view = guided_folder_choices(
+            root,
+            ask,
+            tell,
+            excludes=excludes,
+            vendored=saved_vendored,
+            suggestions=_upstream_notes(suggestions.rows),
+        )
+        vendored, folder_notes = _upstream_decisions(folder_view, suggestions.rows, saved_vendored)
         reporting = replace(
             _reporting(root, discovery, ask, tell), vendored=vendored, excludes=excludes
         )
@@ -993,6 +963,7 @@ def run_setup_wizard(
             )
         except (SetupPreferencesError, ProjectPreferencesError, AssessmentStoreError):
             tell("Choices could not be saved. This scan can still continue.")
+        remember_guided_folders(root, folder_view, tell)
         output = create_report_directory(root)
         tell(f"Scanning… Reports will be saved in {output}")
         # Caller-owned options; the composed runner accepts exactly these keys and
@@ -1007,6 +978,7 @@ def run_setup_wizard(
             "insight_options": insight_options,
             "vendored": vendored,
             "folder_notes": folder_notes,
+            "folder_choices": folder_choices,
         }
         online_lookups = bool(osv) and bool(metadata_sections)
         if websites:
@@ -1079,6 +1051,7 @@ def run_setup_wizard(
         _Cancelled,
         ContactPromptCancelled,
         SectionSelectionCancelled,
+        FolderSelectionCancelled,
     ):
         tell("CodeSpyglass cancelled.")
         return 0

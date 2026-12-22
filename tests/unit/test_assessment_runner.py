@@ -1092,6 +1092,7 @@ def test_reserved_repository_options_cannot_override_frozen_permissions(tmp_path
 
 
 def _every_option(tmp_path):
+    from codespyglass.folder_selection import FolderChoices
     from codespyglass.insights.enrich import InsightOptions
     from codespyglass.subprojects import SubprojectDiscovery
 
@@ -1120,6 +1121,7 @@ def _every_option(tmp_path):
         "resolve_github_handles": True,
         "external_tool_preparations": ({"tool_id": "ruff", "status": "prepared"},),
         "insight_options": InsightOptions(hosted=("github",), llm_provider="anthropic"),
+        "folder_choices": FolderChoices(include_folders=("FOLDER_SENTINEL",)),
     }
 
 
@@ -1137,6 +1139,7 @@ def test_every_accepted_option_reaches_the_scan_and_none_is_journaled(tmp_path, 
         b"OSV_PATH_SENTINEL",
         b"GIT_SINCE_SENTINEL",
         b"PATH_SENTINEL",
+        b"FOLDER_SENTINEL",
     ):
         assert sentinel not in persisted
     assert b"anthropic" not in persisted.replace(b"claude", b"")  # no provider choice journaled
@@ -1155,6 +1158,7 @@ def test_every_accepted_option_reaches_the_scan_and_none_is_journaled(tmp_path, 
         ("external_tool_preparations", ({"id": "x"}, "y")),
         ("insight_options", {"hosted": ("github",)}),
         ("subproject_discovery", "x"),
+        ("folder_choices", {"include_folders": ("tests",)}),
     ],
 )
 def test_unknown_keys_and_wrongly_typed_values_are_rejected_before_any_work(

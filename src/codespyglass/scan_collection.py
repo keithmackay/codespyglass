@@ -516,6 +516,9 @@ def write_scan_collection(
                 _collection_dispatch=False,
                 _collection_exclude_paths=tuple(dict.fromkeys(extra_paths)),
             )
+            if kwargs.get("folder_choices") is not None:
+                # Folder choices are relative to the overall root; re-root them per project.
+                kwargs["folder_choices"] = kwargs["folder_choices"].rerooted(plan.project.path)
             if plan.project.id == "root":
                 kwargs["_report_label"] = plan.project.name
             scan(plan.root, plan.output, **kwargs)

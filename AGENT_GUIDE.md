@@ -94,13 +94,32 @@ Ask: *"Which folder holds the code? Please give the full path."* Do not look ins
 2. Check it is not the tool folder, unless they really mean it.
 3. Look for repositories with a read-only listing, for example `find TARGET -maxdepth 3 -name .git`. If there are **two or more repositories or package roots** (the tool calls them nested projects), tell the person and ask step 3. The scan prints "Detected N nested project(s)" and, unattended, **refuses to start** without the step 3 flags.
 4. Hidden folders (names starting with `.`) are skipped by default, including lockfiles inside them. Conventional CI configuration is always included without the flag (`.github/workflows`, `.github/actions`, `.github/dependabot.yml`, `.gitlab-ci.yml`, `.gitlab/ci`, `.circleci`, `.buildkite`, `.azure-pipelines`, `.drone.yml`, `.travis.yml`, `.woodpecker`); other hidden files such as `.env` stay out, and `--exclude` still removes CI files. If the person says other important files are in a hidden folder, ask whether to add `--include-hidden`.
-5. **Look for copied upstream projects before building the final command.** Once the target is confirmed, run the quick first pass. It reads local files and Git history only, makes no online lookup, writes nothing and changes no result:
+5. **Look for copied upstream projects** as part of step 2a: the folder tree and the upstream-copy suggestions are one conversation, not two.
+
+### Step 2a. Folders to analyse (always ask; never skip)
+
+Code metrics (composition, complexity, quality, security rules, tests/docs metrics, dependency usage) use only **checked** folders. By default the tool unchecks three kinds of folder: **test files** (`test`, `tests`, `__tests__`, `spec`, `e2e` and language conventions such as `src/test` or `MyApp.Tests`), **build files** (build output, caches, installed dependencies and editor/OS/CI metadata such as `node_modules`, `.venv`, `dist`, `build`, `target`, `.idea`, `.github`) and **vendored files** (`vendor`, `third_party`, `external`, bundled libraries and `--vendored` folders). Dependency manifests and lockfiles, CI workflows and infrastructure files inside unchecked folders are still read by their own checks, and the secret review reads every folder.
+
+1. Before building the command, show the person the folder tree and the plain-words summary. Run the dry listing, which reads only folder names, file sizes and line counts, writes nothing and exits without scanning:
+
+   ```shell
+   codespyglass scan "/path/to/target" --list-folders
+   ```
+
+   Add any `--exclude`, `--vendored` or `--include-hidden` flags already agreed, so the listing matches the scan. Show the person the unchecked folders with their reasons and the files and lines they remove (summarise; do not paste a huge tree).
+
+   Then run the quick upstream-copy pass. It reads local files and Git history only, makes no online lookup, writes nothing and changes no result:
 
    ```shell
    codespyglass suggest-vendored "TARGET" --format json
    ```
 
-   Show the person each folder in `vendored_candidates` with its size (`loc`, `share_of_lines`), `confidence` and signals. These are suggestions, not facts. Then ask: *"Which of these are copies of upstream projects? Should any be left out entirely? Are there any other copied or unwanted folders the list missed?"* Ask the last question even when the list is empty. Pass each copy as `--vendored 'PATTERN'` and each folder to leave out as `--exclude 'PATTERN'`, using the row's `pattern` value (step 8 explains the difference). Never add either flag on your own judgement. Add `--save-project-preferences` if the person wants the answers reused in later runs. If a scan prints that saved folders were reused, tell the person; `--no-saved-folders` ignores them.
+   Mark each folder in `vendored_candidates` that the listing shows **checked** as a *possible upstream copy*, with its size (`loc`, `share_of_lines`), `confidence` and signals. These are suggestions, not facts. A suggested folder the listing already shows unchecked needs no question.
+2. **Ask, and wait for an answer to each:** *"Should test files be included in the code metrics? Should build files (build output, caches, installed dependencies, tool metadata) be included? Should vendored or third-party files be included? Is any folder here misidentified, or is there another folder to leave out? Which of the possible upstream copies are copies, and are there copied folders the list missed?"* Ask the last question even when there are no suggestions. Do not accept the defaults silently, even if the person said "you choose" earlier; say what the defaults are and get a yes.
+3. Turn the answers into flags: `--include-tests` or `--exclude-tests`, `--include-build` or `--exclude-build`, `--include-vendored` or `--exclude-vendored` (pass one of each pair, so the command records the answer), plus `--include-folder PATH` / `--exclude-folder PATH` (repeatable) for individual folders. Pass each folder the person confirms as an upstream copy as `--vendored 'PATTERN'`, using the row's `pattern` value: that unchecks it and stops it counting as the team's code; use `--exclude 'PATTERN'` only for a folder to leave out of every check (step 8 explains the difference). Never add `--vendored` or `--exclude` on your own judgement; add `--save-project-preferences` if the person wants them reused, and if a scan prints that saved folders were reused, tell the person (`--no-saved-folders` ignores them). A folder name without `/` matches that name at any depth; a path with `/` is relative to the target. Precedence: folder flags beat category flags, which beat choices remembered for this target, which beat the defaults. If the answers change the tree, rerun `--list-folders` with the new flags and show the result.
+4. Record the person's three answers (tests, build, vendored) and any folder changes; you must repeat them in the summary after the run (section 6).
+
+Git history (repository activity, contributors, delivery insights, the secret history scan) is not path-scoped by this selection; say so if the person asks why history still covers test folders.
 
 ### Step 3. Layout and activity view (only for nested projects)
 
@@ -168,7 +187,7 @@ Tool ids: `scc`, `gitleaks`, `ruff`, `bandit`, `hadolint`, `osv`. Add `--extra-t
 
 - **Date range**: `--since YYYY-MM-DD`, `--until YYYY-MM-DD` limit Git activity.
 - **Exclusions**: `--exclude 'GLOB'`, repeatable, `**` spans folders. Excludes apply to every file-based check, including the secret and cryptography review, the Git-history secret scan and advisory results (OSV-Scanner reads the folder with its own ignore rules, but its results are limited to the scan scope). They are the only way to leave code out: otherwise vendored and generated code is scanned too, and each secret, cryptography and advisory finding is labelled with its file, starting line and origin.
-- **Vendored copies**: use the folders the person named in step 2. Pass each as `--vendored 'GLOB'` (repeatable, same syntax as `--exclude`). They stop counting as the team's code but their dependencies are still checked for advisories (counted in the totals, listed after the team's) and their secrets and cryptography are still reviewed, labelled vendored.
+- **Vendored copies**: use the folders the person named in step 2a. Pass each as `--vendored 'GLOB'` (repeatable, same syntax as `--exclude`). They stop counting as the team's code but their dependencies are still checked for advisories (counted in the totals, listed after the team's) and their secrets and cryptography are still reviewed, labelled vendored.
 - **Hidden folders**: `--include-hidden` (conventional CI configuration is always included).
 - **Thresholds**: *"Do you have a thresholds file that changes how grades are decided?"* `--thresholds FILE`, a JSON object of threshold id to value. An unknown id stops the run before any analysis. See [Thresholds](docs/EXECUTIVE_BRIEF.md#thresholds).
 - **SQL dialect** (ask when the target has `.sql` files and no dialect is set): *"The project has SQL files. Which database do they target: PostgreSQL, MySQL, MariaDB, SQL Server, Oracle, SQLite, BigQuery, Snowflake, Redshift, Databricks, Spark SQL, Db2 or Teradata?"* Pass `--sql-dialect NAME` (`postgres`, `mysql`, `mariadb`, `tsql`, `oracle`, `sqlite`, `bigquery`, `snowflake`, `redshift`, `databricks`, `sparksql`, `db2`, `teradata`), or `--sql-dialect-for 'GLOB=NAME'` per folder when several are mixed. If the person does not know, leave it out: CodeSpyglass infers a dialect only when drivers, database images or dialect-only syntax clearly point to one, labels it `inferred` with the evidence, and otherwise leaves SQL unparsed and names the candidates and the flag in the report. `.sql` alone never selects a dialect.
@@ -323,6 +342,7 @@ Flags that stop each prompt (an unattended run must never wait):
 |---|---|
 | encryption seed | `--developer-pseudonyms`, `--no-developer-tracking` or `--minimal` |
 | nested-project layout or activity view | `--report-layout` and `--activity-view` (or saved preferences) |
+| folder selection | never prompts in `scan`; pass the step 2a answers as `--include-*`/`--exclude-*` and folder flags |
 | run contact | `--contact-name` and `--contact-email`, or `--use-saved-contact` |
 | a missing credential | nothing prompts; the feature is recorded unavailable, or the scan exits with a message |
 
@@ -334,8 +354,11 @@ Nothing leaves the machine: no advisory lookup, no developer tracking.
 
 ```shell
 codespyglass scan "/path/to/target" --output "$HOME/codespyglass-reports/target-2026-12-18" \
-  --minimal --contact-name "Example Owner" --contact-email owner@example.com
+  --minimal --contact-name "Example Owner" --contact-email owner@example.com \
+  --exclude-tests --exclude-build --exclude-vendored
 ```
+
+The last line records the person's step 2a answers (here: keep tests, build and vendored files out of the code metrics, the defaults).
 
 ### Example (ii): typical, with advisories, GitHub flow and AI review
 
@@ -415,7 +438,7 @@ If `brief.available` is false, the scan ran without insights; summarise from `pr
 
 Tell the person, in this order and in plain language:
 
-1. **What was measured**: the sections run, areas graded out of total, and the profile (full, custom or minimal).
+1. **What was measured**: the sections run, areas graded out of total, and the profile (full, custom or minimal). State the person's step 2a answers (test, build and vendored files included or not, and any folder changes) and the folder summary from `folder_selection.summary` in `results.json` (folders checked, files and lines left out), plus which unchecked folders were still read for purpose-built checks (`folder_selection.kept_inputs`).
 2. **The grade** and the top two or three risks, naming the area and whether each is measured.
 3. **First actions**: the first few `actions` in rank order, with effort.
 4. **What was not covered**, explicitly: every analyzer `skipped` for a reason other than "no supported files here", every `partial` or failed one, each `unmeasured` entry, hosted groups "not collected", and any skipped AI task. Give the tool's stated reason and how to enable it (missing OSV-Scanner, a credential scope, an excluded section, `--include-hidden`).
@@ -461,6 +484,7 @@ Offer next steps: rerun with an added option (advisory lookup, extra tools, host
 |---|---|---|---|
 | 1 | Which sections? | none, or `--section ID` (repeat) | all built-in sections |
 | 2 | Target folder (confirm resolved path) | `PATH` | required |
+| 2a | Show `--list-folders` and `suggest-vendored`; include test, build and vendored files? Which suggested folders are upstream copies? Any folder to change? (always ask, record the answers) | `--vendored PATTERN`, `--include-tests`/`--exclude-tests`, `--include-build`/`--exclude-build`, `--include-vendored`/`--exclude-vendored`, `--include-folder PATH`, `--exclude-folder PATH` | all three left out; ask anyway |
 | 3 | Nested layout and activity view | `--report-layout overall\|subprojects\|both`, `--activity-view separate\|aggregate` | overall, aggregate (nested only) |
 | 4 | Contact | `--contact-name` `--contact-email` [`--contact-phone`], or `--use-saved-contact` | ask; supply in practice |
 | 5 | Contributor mode | `--developer-pseudonyms` / `--no-developer-tracking` / `--encrypt-developer-identities` (person runs it) | pseudonyms |
@@ -483,6 +507,7 @@ Offer next steps: rerun with an added option (advisory lookup, extra tools, host
 - ask for, echo, log or store a token, key or seed, or read a `.env` file
 - enable an online feature the person did not choose, or pick `--pagespeed`, `--llm-excerpts` or `--finding-detail` for them
 - use `--force` or `--include-hidden` without asking
+- accept the default folder selection silently: show `--list-folders` and confirm test, build and vendored files first (step 2a)
 - call a skipped, partial or unavailable check "passed"
 - load `report.md`, `findings.md` or `results.json` whole into your context; read the agent bundle and query `results.json`
 - invent findings, or paste source or evidence into the chat
@@ -495,6 +520,7 @@ This guide mirrors behaviour defined in these files. Recheck it when they change
 - `src/codespyglass/cli.py` and `codespyglass scan --help`: flags, validation messages, prompts, exit codes
 - `src/codespyglass/sections.py`: section ids, labels, defaults, opt-in features
 - `src/codespyglass/setup_wizard.py`: order and wording of guided questions, and what the guided flow forces (pseudonyms, adding `repository` for the hosted flow)
+- `src/codespyglass/folder_selection.py`, `folder_cli.py` and `candidate_exclusions.py`: folder-selection defaults, reasons, flags, precedence and `--list-folders` output
 - `src/codespyglass/credential_prompts.py`, `env_file.py`, `credential_checks.py`: credential commands, locations, precedence, rejection wording
 - `src/codespyglass/integrations/azure_token.py` (`ADO_PAT_SCOPES`) and `github_token.py` (`GITHUB_PERMISSIONS`): token scopes
 - `src/codespyglass/insights/hosted.py` and `insights/llm.py`: hosted providers, token resolution, error wording, AI providers and defaults

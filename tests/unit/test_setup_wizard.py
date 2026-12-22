@@ -775,30 +775,47 @@ def _upstream(root, name):
     (folder / "a.py").write_text("a = 1\n")
 
 
-def test_likely_upstream_folders_are_asked_about_and_remembered(session):
+def test_likely_upstream_folders_are_marked_in_the_folder_tree_and_remembered(
+    session, real_folder_prompt
+):
+    """#7's suggestions live in #181's folder tree: no second prompt, nothing silent."""
     root, calls = session
-    for name in ("libs/one", "libs/two", "other"):
-        _upstream(root, name) if name != "other" else (root / name).mkdir()
+    # #181 already unchecks folders with vendoring metadata, so these carry other evidence.
+    for name in ("libs/one", "libs/two"):
+        (root / name).mkdir(parents=True)
+        (root / name / "LICENSE").write_text(
+            f"MIT License\n\nCopyright (c) 2019 Upstream {name[5:]} Authors\n"
+        )
+        (root / name / "a.py").write_text("a = 1\n")
+    (root / "other").mkdir()
     (root / "other/b.py").write_text("b = 2\n")
-    status, prompts, output, _ = _run(
-        [f'"{root}"', *CONTACT, "9", "other, -2, 1", "n"],
-    )
+    status, prompts, output, _ = _run([f'"{root}"', *CONTACT, "libs/one", "", "n"])
     assert status == 0
-    assert sum(prompt.startswith("Vendored folders") for prompt in prompts) == 2
-    assert any("libs/one" in line and "confidence" in line for line in output)
-    assert any("No scanned folder matches 9" in line for line in output)
-    assert calls[0]["vendored"] == ("other/**", "libs/one")
-    assert calls[0]["excludes"] == ("libs/two",)
-    assert "Evidence found: vendoring metadata" in calls[0]["folder_notes"]["libs/two"]
-    assert load_project_preferences(root) == ProjectPreferences(
-        "overall", "aggregate", ("other/**", "libs/one"), ("libs/two",)
+    assert not any(prompt.startswith("Vendored folders") for prompt in prompts)
+    marked = [line for line in output if "possible upstream copy" in line]
+    assert any("one/" in line and "confidence" in line for line in marked)
+    assert any(
+        "two/" in line and line.lstrip().split(". ", 1)[1].startswith("[x]") for line in marked
     )
-    # Enter keeps the saved choice; "none" clears it.
+    assert not any("other/" in line for line in marked)
+    assert any("suggested" in line for line in output)
+    # Only the folder the person unchecked is declared vendored, with its evidence.
+    assert calls[0]["vendored"] == ("libs/one",)
+    assert calls[0]["excludes"] == ()
+    assert "suggested as an upstream copy" in calls[0]["folder_notes"]["libs/one"]
+    assert "its own licence" in calls[0]["folder_notes"]["libs/one"]
+    assert load_project_preferences(root) == ProjectPreferences(
+        "overall", "aggregate", ("libs/one",), ()
+    )
+    # Enter keeps the remembered choice.
     assert _run(["", "y", "", ""])[0] == 0
-    assert calls[1]["vendored"] == ("other/**", "libs/one")
-    assert _run(["", "y", "none", ""])[0] == 0
-    assert calls[2]["vendored"] == calls[2]["excludes"] == ()
-    assert load_project_preferences(root) == ProjectPreferences("overall", "aggregate")
+    assert calls[1]["vendored"] == ("libs/one",)
+    # "suggested" unchecks every marked folder.
+    assert _run(["", "y", "suggested", "", ""])[0] == 0
+    assert calls[2]["vendored"] == ("libs/one", "libs/two")
+    # Checking a remembered vendored folder again drops the declaration.
+    assert _run(["", "y", "libs/one", "", ""])[0] == 0
+    assert calls[3]["vendored"] == ("libs/two",)
 
 
 def test_no_folder_is_applied_when_the_answer_is_left_blank(session):

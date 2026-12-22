@@ -470,3 +470,28 @@ def test_vendored_child_project_keeps_its_reason_in_the_root_report(project, tmp
     assert rows
     assert all(row["decision"] == "vendored" for row in rows)
     assert all(row["reason"].startswith("Named with --vendored") for row in rows)
+
+
+def test_folders_already_unchecked_are_not_suggested_but_declared_ones_keep_evidence(
+    project, tmp_path
+):
+    """With #181's folder tree, only folders that still feed code metrics need a prompt."""
+    from codespyglass.folder_selection import FolderChoices
+
+    _write(
+        project,
+        {
+            "libs/flags/go.mod": "module github.com/up/flags\n",
+            "libs/flags/code.py": CODE,
+        },
+    )
+    _commit(project, "import")
+    unchecked = _scan(
+        project,
+        tmp_path / "unchecked",
+        folder_choices=FolderChoices(exclude_folders=("libs/flags",)),
+    )
+    assert unchecked["vendored_candidates"] == []
+    declared = _scan(project, tmp_path / "declared", vendored=("libs/flags",))
+    assert [row["decision"] for row in declared["vendored_candidates"]] == ["declared_vendored"]
+    assert declared["folder_selection"]["summary"]["removed"]["folders"] >= 1

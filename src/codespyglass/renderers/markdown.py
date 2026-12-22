@@ -31,6 +31,7 @@ from codespyglass.renderers.composition_formats import (
     group_composition_formats,
 )
 from codespyglass.renderers.developer_rework import render_rework_markdown
+from codespyglass.renderers.folder_selection import markdown_lines as folder_selection_markdown
 from codespyglass.renderers.line_units import LINE_UNITS_NOTE, format_kloc, format_line_prose
 from codespyglass.renderers.markdown_brief import render_markdown_brief
 from codespyglass.renderers.markdown_text import escape_markdown, inline_code
@@ -585,6 +586,7 @@ def render_report(
     insights: Mapping[str, Any] | None = None,
     secrets_crypto: Mapping[str, Any] | None = None,
     vendored_candidates: Sequence[Mapping[str, Any]] = (),
+    folder_selection: Mapping[str, Any] | None = None,
 ) -> str:
     if project_structure is None:
         project_structure = build_project_composition(
@@ -810,6 +812,7 @@ def render_report(
                 else "none"
             ),
             "",
+            *folder_selection_markdown(folder_selection),
             "## Language inventory",
             "",
             "| Language | Files | LOC |",
