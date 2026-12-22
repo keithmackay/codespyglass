@@ -94,20 +94,31 @@ def _action(action: Mapping[str, Any], local_anchors: Mapping[str, str]) -> list
 
 def _path_to_a(area: Mapping[str, Any], path: Mapping[str, Any]) -> list[str]:
     grade = canonical_grade(area.get("grade"))
-    lines = [f"#### {_text(area.get('title'))} (now {_text(grade or 'not graded')})", ""]
+    show = area.get("show_grade", True) is not False
+    suffix = f" (now {_text(grade or 'not graded')})" if show else ""
+    lines = [f"#### {_text(area.get('title'))}{suffix}", ""]
+    if not show and area.get("grade_note"):
+        lines.extend([_text(area["grade_note"]), ""])
     if path.get("measure"):
         lines.extend([f"Measure first: {_text(path['measure'])}", ""])
     steps = path.get("steps") or []
     for step in steps:
         now = f"now {canonical_grade(step['grade'])}" if step.get("grade") else "not measured"
+        tag = "" if step.get("grade") and not show else f" ({_text(now)})"
         lines.extend(
             [
-                f"- **{_text(step.get('title'))}** ({_text(now)}){_basis(step.get('basis'))}",
+                f"- **{_text(step.get('title'))}**{tag}{_basis(step.get('basis'))}",
                 f"  - Now: {_text(step.get('current'))}",
-                f"  - A-level: {_text(step.get('target'))}",
+                f"  - Best practices: {_text(step.get('target'))}",
             ]
         )
     return [*lines, ""] if steps else lines
+
+
+def _table_grade(area: Mapping[str, Any]) -> str:
+    if area.get("show_grade", True) is False:
+        return "—"
+    return _text(canonical_grade(area.get("grade")) or "?")
 
 
 def _overall_path(overall: Mapping[str, Any]) -> list[str]:
@@ -189,8 +200,7 @@ def render_markdown_brief(
     lines.extend(["| Area | Grade | Headline |", "|---|---|---|"])
     for area in areas:
         lines.append(
-            f"| {_text(area.get('title'))} | {_text(canonical_grade(area.get('grade')) or '?')}"
-            f"{markdown_partial(area)} | "
+            f"| {_text(area.get('title'))} | {_table_grade(area)}{markdown_partial(area)} | "
             f"{_text(area.get('headline'))} |"
         )
     lines.append("")
@@ -219,7 +229,7 @@ def render_markdown_brief(
     lines.append("")
     below_a = [area for area in areas if isinstance(area.get("to_reach_a"), Mapping)]
     if below_a:
-        lines.extend(["### To reach A", ""])
+        lines.extend(["### Best practices", ""])
         for area in below_a:
             lines.extend(_path_to_a(area, area["to_reach_a"]))
     missing = [*(brief.get("unmeasured") or []), *brief_limitations(insights)]

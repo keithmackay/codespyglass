@@ -71,6 +71,9 @@ from codespyglass.integrations.gitlab import collect_gitlab
 from codespyglass.integrations.jira import collect_jira_cloud
 from codespyglass.integrations.privacy import protect_integration_identities
 from codespyglass.integrations.youtrack import collect_youtrack
+from codespyglass.integrations.zendesk import ROUTES as ZENDESK_ROUTES
+from codespyglass.integrations.zendesk import collect_zendesk, zendesk_host
+from codespyglass.integrations.zendesk import data_transfer as zendesk_data_transfer
 from codespyglass.languages.registry import PACK_IDS, manifest
 from codespyglass.languages.validation import validate_packs
 from codespyglass.optional_tools import (
@@ -866,7 +869,40 @@ def build_parser() -> argparse.ArgumentParser:
     youtrack.add_argument(
         "--until", type=_iso_date, help="include issues created through this date"
     )
-    for provider_parser in (gitlab, azdo, boards, jira, bitbucket, tfvc, youtrack):
+    zendesk = integrations.add_parser(
+        "zendesk",
+        help="collect read-only Zendesk Support ticket-flow counts and durations",
+        description="Read ticket counts, status groups, first-reply and resolution times and "
+        "backlog age from <subdomain>.zendesk.com with read-only HTTPS GET requests. The API "
+        "token is read from ZENDESK_API_TOKEN (codespyglass credentials set ZENDESK_API_TOKEN), "
+        "never from the command line; no ticket text, ids or identities are kept.",
+    )
+    zendesk.add_argument(
+        "subdomain", help="Zendesk subdomain only, such as acme for acme.zendesk.com"
+    )
+    zendesk.add_argument(
+        "--email",
+        help="email of the Zendesk user the API token is used as (default: ZENDESK_EMAIL)",
+    )
+    zendesk.add_argument(
+        "--route",
+        choices=ZENDESK_ROUTES,
+        default="auto",
+        help="auto (default): Search for windows of at most 1,000 tickets, else the "
+        "incremental export (admins), falling back to sliced Search when it is refused; "
+        "export or search to force one",
+    )
+    zendesk.add_argument(
+        "--output", type=Path, required=True, help="path for separate integration JSON"
+    )
+    zendesk.add_argument(
+        "--since", type=_iso_date, help="include tickets created on or after this date"
+    )
+    zendesk.add_argument(
+        "--until", type=_iso_date, help="include tickets created through this date"
+    )
+    zendesk.set_defaults(encrypt_developer_identities=False)
+    for provider_parser in (github, gitlab, azdo, boards, jira, bitbucket, tfvc, youtrack, zendesk):
         provider_parser.add_argument(
             "--hosted-max-requests",
             dest="max_requests",
@@ -1718,7 +1754,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         until = (
             datetime.combine(date.fromisoformat(args.until), time.max, UTC) if args.until else None
         )
-        result = collect_github(args.repository, since=since, until=until)
+        result = collect_github(
+            args.repository,
+            since=since,
+            until=until,
+            budget=_integration_budget(args, "GitHub"),
+        )
         if not _write_integration_output(args.output, result, integration_seed):
             return 1
         print(f"GitHub integration {result.status}; evidence written to {args.output}")
@@ -1853,6 +1894,32 @@ def main(argv: Sequence[str] | None = None) -> int:
         if not _write_integration_output(args.output, result, integration_seed):
             return 1
         print(f"YouTrack integration {result.status}; evidence written to {args.output}")
+        return 0 if result.status in {"completed", "skipped"} else 1
+    if args.command == "integrate" and args.provider == "zendesk":
+        if args.since and args.until and args.since > args.until:
+            print("codespyglass: --since must be on or before --until", file=sys.stderr)
+            return 2
+        since = (
+            datetime.combine(date.fromisoformat(args.since), time.min, UTC) if args.since else None
+        )
+        until = (
+            datetime.combine(date.fromisoformat(args.until), time.max, UTC) if args.until else None
+        )
+        if zendesk_host(args.subdomain) is not None:
+            print(
+                f"codespyglass: Zendesk: {zendesk_data_transfer(args.subdomain)}", file=sys.stderr
+            )
+        result = collect_zendesk(
+            args.subdomain,
+            since=since,
+            until=until,
+            email=args.email,
+            budget=_integration_budget(args, "Zendesk"),
+            route=args.route,
+        )
+        if not _write_integration_output(args.output, result, integration_seed):
+            return 1
+        print(f"Zendesk integration {result.status}; evidence written to {args.output}")
         return 0 if result.status in {"completed", "skipped"} else 1
     if args.command == "integrate" and args.provider == "azure-devops-tfvc":
         if args.since and args.until and args.since > args.until:

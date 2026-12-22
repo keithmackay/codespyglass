@@ -15,16 +15,20 @@ there, collapsed under **Show the full assessment**.
 overall grade and verdict, the unmeasured-areas caveat, the scorecard as a table, What is good,
 Biggest risks, Fix in this order (why, how, at most five start-here examples and a link to the
 evidence, which is the metric's own section of `report.md` when it has one and `report.html`
-otherwise), each area's **To reach A** steps with Now and A-level lines, and what the scan did not
+otherwise), each area's **Best practices** steps with Now and Best practices lines, and what the scan did not
 measure, including the hosted evidence not collected and why. The interactive parts (team tiles,
 module map, hotspots) stay in `report.html`. When no brief could be built, `report.md` says so.
 
 1. **Overall grade and one-line verdict**, A (healthy) to F (critical). The scale is A, B, C, D, F; there is no E. Results written before 2026-12-18 used E for the lowest grade, and a report re-rendered from such a `results.json` shows it as F.
 2. **Scorecard** for eight areas: security, testing, code health, architecture, delivery process,
    team and knowledge, dependencies, documentation. An area with no evidence shows `?` and is left
-   out of the overall grade; it is never assumed healthy. Each tile below A opens to show
-   **To reach A** (see [Path to A](#path-to-a)). A grade tagged **partial** rests on an analysis
-   that did not cover everything; the tag links to its row in the next table.
+   out of the overall grade; it is never assumed healthy. **Code health** and **Dependencies** show
+   their measured content without a letter grade (in `report.md` the grade column shows a dash)
+   and are listed last; their findings still count toward the overall grade, and the tile says so.
+   Each tile below A carries the small text **Click for details**; opening it (the tile is a
+   keyboard-focusable disclosure, announced as expanded or collapsed) shows **Best practices**
+   (see [Path to A](#path-to-a)). A tile tagged **partial** rests on an analysis that did not cover
+   everything; the tag links to its row in the next table.
    **What was examined** follows: one row per analysis with examined / total, what was skipped and
    why, and the option that would widen it. A total that is not known (a shallow clone) or that a
    host only estimated below what was read is never shown as a total. A shallow or partial clone is
@@ -36,7 +40,7 @@ module map, hotspots) stay in `report.html`. When no brief could be built, `repo
    default branch and merged pull requests without passing checks are one "Require passing checks
    and an approving review before merge" item that lists each finding's numbers, takes the worst
    level and asks only for the parts that are missing. Grades, risks' underlying signals and
-   **To reach A** steps keep each finding separate; **Biggest risks** shows the combined line once.
+   **Best practices** steps keep each finding separate; **Biggest risks** shows the combined line once.
    When lockfile edges allow it, the known-vulnerable-dependencies item (and its risk line) adds
    "N advisory matches trace to M direct dependencies; K are imported by production code", its
    **Start here** examples become the direct dependencies responsible for the most critical and
@@ -197,9 +201,9 @@ WIQL query is a `POST` that does not change work items.
 
 | Call | Purpose | Scope named on Microsoft's reference page |
 |---|---|---|
-| `GET {project}/_apis/git/repositories/{repo}/pullrequests` ([reference](https://learn.microsoft.com/en-us/rest/api/azure/devops/git/pull-requests/get-pull-requests?view=azure-devops-rest-7.1)) | pull-request list, newest 1,000 | `vso.code` |
+| `GET {project}/_apis/git/repositories/{repo}/pullrequests` ([reference](https://learn.microsoft.com/en-us/rest/api/azure/devops/git/pull-requests/get-pull-requests?view=azure-devops-rest-7.1)) | pull-request list over the whole history, newest first, in created-date slices (`searchCriteria.minTime`, `searchCriteria.maxTime`, `searchCriteria.queryTimeRangeType=created`, `$top`/`$skip`) | `vso.code` |
 | `GET .../pullRequests/{id}/threads` ([reference](https://learn.microsoft.com/en-us/rest/api/azure/devops/git/pull-request-threads/list?view=azure-devops-rest-7.1)) | time to first review and who completed the pull request | `vso.code` (the page also lists `vso.threads_full`, which includes write access and is not needed) |
-| `POST {project}/_apis/wit/wiql` ([reference](https://learn.microsoft.com/en-us/rest/api/azure/devops/wit/wiql/query-by-wiql?view=azure-devops-rest-7.1)) | ids of the newest 1,000 work items | `vso.work` |
+| `POST {project}/_apis/wit/wiql` ([reference](https://learn.microsoft.com/en-us/rest/api/azure/devops/wit/wiql/query-by-wiql?view=azure-devops-rest-7.1)) | work-item ids by `[System.CreatedDate]` range (`timePrecision=true`, at most 20,000 a query; a fuller range is halved) | `vso.work` |
 | `POST {project}/_apis/wit/workitemsbatch` ([reference](https://learn.microsoft.com/en-us/rest/api/azure/devops/wit/work-items/get-work-items-batch?view=azure-devops-rest-7.1)) | work-item fields in batches | `vso.work` |
 
 In the PAT scope list choose **Custom defined** and tick the required scopes below. The optional
@@ -307,11 +311,11 @@ policy groups), a retried call included. `--hosted-max-seconds N` (default 900, 
 stops Azure DevOps requests once that many seconds have passed since the hosted stage began (the
 same clock GitHub uses). The response that uses up the request budget is still used. When either
 runs out: pull requests and work items already read are kept and the repository is `partial` with
-the reason ("Stopped by the request budget (2,000 requests, --hosted-max-requests); only the newest
-1,000 pull requests were collected.", "...; only some work items were read."); a repository whose
-first request was refused is `unavailable` with "Not read: the request budget (...) was used up
-before this repository's pull requests and work items were read." (or "the time budget (...) ran
-out"); in the pipeline and policy groups, a list cut short keeps its pages and its group is
+a window-coverage sentence as the reason ("Read 1,000 pull requests over 120 days (2026-08-22 to
+2026-12-19); the provider did not report a total; stopped by the request budget (2,000 requests,
+--hosted-max-requests).", "Read 200 of 300 work items ...; stopped by ..."); a repository whose
+first request was refused is `unavailable` with "No pull requests or work items were read; stopped
+by the request budget (...)." (or the time budget); in the pipeline and policy groups, a list cut short keeps its pages and its group is
 `partial` with "Stopped by the request budget (...)." appended, a group refused after it had
 started is `unavailable` with "Not collected: stopped by ... before this group was read.", and
 groups (and whole projects) not started are `skipped` with "Not collected: stopped by ... before
@@ -320,8 +324,49 @@ groups), `stopped_by` (`budget`, `time`, `rate_limited` or `null`) and `max_seco
 shape as `github.request_budget`; `max_runs`, `rate_limit_reserve` and
 `lowest_rate_limit_remaining` are GitHub's and are `null` here. A progress line naming the project
 and group goes to standard error at most every 30 seconds. `--hosted-max-runs` (workflow runs) is
-GitHub-only. The 1,000 pull-request and 1,000 work-item caps, the 5-page pipeline list cap and the
-50 repository lookups still apply.
+GitHub-only. The budgets are the working limit; the old 1,000 pull-request and work-item caps, the
+5-page pipeline list cap and the 50 repository lookups are gone (see "Large projects" below for the
+safety bounds that remain).
+
+**Large projects.** Pull requests and work items are read over their whole history up to the scan
+(from 2000-01-01), newest first, through the shared date-slice reader
+(`codespyglass.hosted_slicing`), and every list goes through the shared pager
+(`codespyglass.hosted_paging`):
+
+- Pull requests: the window is asked for with `searchCriteria.minTime`/`searchCriteria.maxTime`
+  and `searchCriteria.queryTimeRangeType=created` (Microsoft's [Get Pull
+  Requests](https://learn.microsoft.com/en-us/rest/api/azure/devops/git/pull-requests/get-pull-requests?view=azure-devops-rest-7.1)
+  reference: the bounds filter "pull requests that created/closed after/before this date based on
+  the queryTimeRangeType specified", which "defaults to Created if unset"). The reference does not
+  say whether the bounds are inclusive, so each slice asks one second wider and keeps only rows
+  created inside it; rows are de-duplicated by id. Azure DevOps reports no total, so a slice whose
+  pages reach 1,000 rows, or whose one-row probe at `$skip=1000` returns a row, is halved, newer
+  half first, down to one hour. An hour still above 1,000 keeps 1,000 and is reported as
+  "stopped by the result cap of 1,000 pull requests" (never hidden).
+- Work items: WIQL `[System.CreatedDate] >= 'start' AND [System.CreatedDate] < 'end'` with
+  `timePrecision=true` and `$top=20000` ([Query By
+  Wiql](https://learn.microsoft.com/en-us/rest/api/azure/devops/wit/wiql/query-by-wiql?view=azure-devops-rest-7.1);
+  Microsoft's [object limits](https://learn.microsoft.com/en-us/azure/devops/organizations/settings/work/object-limits)
+  cap query results at 20,000 work items). A range that returns 20,000 ids is halved down to one
+  day; below that the id list is the range's total, so `matched` is the project's real total.
+  Fields are read in `workitemsbatch` batches of 200.
+- Timeouts: a page that gets HTTP 502/503/504, no response within the request timeout, or a
+  dropped connection is asked again at half the size (`$top` 100, 50, 25, 12, 6, 5; batches 200
+  down to 5); at 5 rows the list stops as `timeout`.
+- Throttling: Microsoft asks clients to honour `Retry-After` ([Rate and usage
+  limits](https://learn.microsoft.com/en-us/azure/devops/integrate/concepts/rate-limits?view=azure-devops)).
+  HTTP 429 is retried after its `Retry-After` (or 1, 2 and 4 seconds without one) at most three
+  times; a `Retry-After` on a successful response is waited out before the next request. No wait
+  is longer than 60 seconds or runs past `--hosted-max-seconds`; when Azure DevOps keeps refusing,
+  the list stops as `rate_limited` and keeps what it read. Every retry is a request on the budget.
+- Safety bounds (only to stop a runaway; the budgets normally end first): 200,000 pull requests
+  per repository and 200,000 work items per project, 200 pages per pipeline list, 1,000
+  pipeline-to-repository lookups per project.
+
+The coverage record of each list carries `read`, `matched` (work items; `null` for pull requests,
+which have no total), the span read (`covered_from`/`covered_to`, from the oldest row read to the
+newest) and the stop. This has been tested with fake services only; no live organization with
+more than 1,000 pull requests or work items, and no live throttling, has been checked yet.
 
 ### Pipeline and policy evidence (optional scopes)
 
@@ -371,9 +416,14 @@ never graded or shown as zero.
   green runs is then not judged.
 - Advanced Security "not enabled" (HTTP 400 `AdvSecNotEnabledException`, or `advSecEnabled:
   false`) is its own state, never "0 alerts"; no security grade is given for it.
-- On HTTP 429 or a `Retry-After` header, collection stops and the remaining groups are reported as
-  stopped (`partial`). One transient failure (timeout or 5xx) is retried once; per-repository and
-  per-run lookups skip a failed item and stop after two failures.
+- HTTP 429 and `Retry-After` are waited out as for pull requests (at most three retries, 60
+  seconds a wait, never past the time budget); only when Azure DevOps keeps refusing does
+  collection stop, the list in progress keeping its pages and the remaining groups reported as
+  stopped. A list page that times out or gets HTTP 502/503/504 is asked again at half its `$top`
+  (Analytics pages, whose size the service sets, are asked once more instead); single requests
+  retry one transient failure; per-repository and per-run lookups skip a failed item and stop
+  after two failures. Lists stop after 200 pages and pipelines are mapped for at most 1,000
+  repositories (safety bounds; the budgets are the working limit).
 
 **How it is graded.** Share-of-repositories signals use the scanned Azure DevOps repositories in
 which the local scan found source files, and show that denominator ("1 of 10 scanned Azure DevOps
@@ -405,8 +455,10 @@ Accepted remotes: `https://[user@]dev.azure.com/ORG/PROJECT/_git/REPO`,
 | `Azure DevOps denied access; check the credential's Code (Read) and Work Items (Read) scopes.` | HTTP 401 or 403: wrong or expired token, a scope missing, the PAT is for a different organization, or the account cannot see the project. |
 | `Azure DevOps project or repository was not found or is not accessible.` | HTTP 404: the remote names a project or repository the credential cannot see; check the `origin` URL spelling. |
 | `Azure DevOps returned a non-JSON response; the credential may be invalid or expired.` | Azure DevOps answered with its sign-in page. Create a new PAT or run `az login` again. |
-| `Azure DevOps rate limit was reached` / `asked CodeSpyglass to slow down` | The result is `partial`; only the newest records were collected. Re-run later or lower `--hosted-review-threads`. |
-| `Stopped by the request budget` / `Not read: the request budget ...` / `stopped by the time budget` | Azure DevOps's own request or time budget ran out; what was read is kept. Re-run with a larger `--hosted-max-requests` or `--hosted-max-seconds`, or lower `--hosted-review-threads`. |
+| `stopped by the API rate limit` / `Azure DevOps rate limit was reached` | Azure DevOps kept answering HTTP 429 after three waits, asked for a `Retry-After` longer than 60 seconds, or the wait would have run past `--hosted-max-seconds`. The result is `partial` and its sentence says how many records were read over which days. Re-run later, raise `--hosted-max-seconds`, or lower `--hosted-review-threads`. |
+| `stopped by timeouts at the smallest page size` | Pages kept timing out (or HTTP 502/503/504) even at 5 rows. Re-run later. |
+| `stopped by the result cap of 1,000 pull requests` / `... of 20,000 work items` | One hour held more than 1,000 pull requests, or one day more than 20,000 work items; the newest of them were kept. |
+| `stopped by the request budget` / `No pull requests or work items were read; stopped by ...` / `stopped by the time budget` | Azure DevOps's own request or time budget ran out; what was read is kept. Re-run with a larger `--hosted-max-requests` or `--hosted-max-seconds`, or lower `--hosted-review-threads`. |
 | `Not requested; add --hosted azure-devops to collect it.` | The remote is Azure DevOps but the flag was not given. |
 | `The azure-devops remote address is not in a supported form.` | Use one of the accepted remote forms above. Azure DevOps Server is not accepted. |
 | `Not collected: the credential does not grant Analytics (Read) ...` (or Build, Test Management, Advanced Security) | Code (Read) worked but that optional scope is missing. Add it to the token, or leave it out and accept the gap; `--hosted-signals` stops CodeSpyglass from asking. |
@@ -512,25 +564,35 @@ most 1,000 runs when the query is filtered by `actor`, `branch`, `check_suite_id
 `event`, `head_sha` or `status`; paging ends there without an error, while `total_count` still
 gives the number that matched. A real scan of a busy repository once read exactly 1,000 runs, one
 day of a 365-day window, and reported it as the year. The pipelines group therefore reads the run
-window in `created=A..B` date slices: the whole window first (one request for most repositories),
-and any slice whose `total_count` is above 1,000 is halved after its first page, the newer half
-first, down to one day. Runs are deduplicated by id. A day that alone has more than 1,000 runs keeps
-its newest 1,000 and is listed in `window.truncated_days` (`day`, `runs_read`, `runs_total`); the
-group is `partial` with a reason naming those days, and the default branch's own runs
-(`branch=<default>`, sliced the same way) are read for the covered span so default-branch health
-counts the runs the busy day hid. A list without a `total_count` that ends at exactly 1,000 rows is
-treated as cut there. Every slice draws from the request budget. When the budget, the reserve, a
-timeout or the safety bound stops the reading, the days after the oldest run of the interrupted
-slice were read in full (the list is newest first); every statistic (default-branch health, events,
+window in `created=A..B` slices: the whole window first (one request for most repositories), and
+any slice whose `total_count` is above 1,000 is halved after its first page, the newer half first,
+by whole days (`created=2026-12-01..2026-12-15`), then a busy day by whole hours and an hour by
+minutes, down to one minute. Parts of a day use UTC timestamps,
+`created=2026-12-15T13:00:00Z..2026-12-15T13:59:59Z`: GitHub's
+[search date syntax](https://docs.github.com/en/search-github/getting-started-with-searching-on-github/understanding-the-search-syntax#query-for-dates)
+accepts `THH:MM:SS` times with `Z` and both ends of a range are inclusive, so each range ends on
+its slice's last second; run times have one-second resolution, so neighbouring slices share no run
+and leave none out. Runs are deduplicated by id. A minute that alone has more than 1,000 runs keeps
+its newest 1,000 and is listed in `window.truncated_days` (`day`, `from`, `to`, `runs_read`,
+`runs_total`); the group is `partial` with a reason naming those minutes, and the default branch's
+own runs (`branch=<default>`, sliced the same way) are read for the covered span so default-branch
+health counts the runs the busy minute hid. A list without a `total_count` that ends at exactly
+1,000 rows is treated as cut there, and so is a slice whose `total_count` is below the rows it
+returned (GitHub's count is then not trusted). Every slice draws from the request budget. When the
+budget, the reserve, a timeout or the safety bound stops the reading, the minutes after the oldest
+run of the interrupted slice were read in full (the list is newest first); statistics use whole
+days, so the span starts at the next midnight, and every statistic (default-branch health, events,
 queue and run seconds, reruns) is computed on that newest contiguous span only, and the reason says
 so, for example "Workflow runs created from 2026-11-17 to 2026-12-17 were read in full (31 of the
 365-day window; 296 runs of the 2,500 GitHub reported for the window); stopped by the request
 budget (9 requests, --hosted-max-requests). Run statistics and default-branch health cover
 2026-11-17 to 2026-12-17 only." The `window` block records `from` (the start of the span read in
 full; the oldest run when the whole window was read), `to`, `requested_days`, `covered_days`,
-`complete` (false when a stop, a truncated day or a `total_count` above the runs read left runs
-out), `runs_total` (GitHub's `total_count` for the window), `runs_read` (the runs the statistics
-use), `truncated_days` and `long_window`, which is true only when `covered_days` is at least 90.
+`complete` (false when a stop, a truncated minute or a `total_count` above the runs read left runs
+out), `runs_total` (the sum of GitHub's `total_count` over the slices read, never below
+`runs_read`; a slice a stop left unread counts through its parent's `total_count`; `null` when
+unknown, with `runs_total_reason`), `runs_read` (the runs the statistics use), `truncated_days`
+and `long_window`, which is true only when `covered_days` is at least 90.
 
 **Run cap.** `--hosted-max-runs N` (default 5,000, at most 1,000,000) caps the workflow runs read
 for pipeline statistics. Slices and pages are read newest first, so once N runs are kept no older
@@ -581,7 +643,7 @@ retried, since a smaller page cannot help. Other errors (any 4xx, and 500) are n
 | Group (`--hosted-signals`) | Permission (fine-grained) | Calls | Stored | In the brief |
 |---|---|---|---|---|
 | `branch-policies` | Metadata (Read); Administration (Read) adds classic details | `GET /branches/{default}`, `GET /rules/branches/{default}`, `GET /branches/{default}/protection` only when the branch is protected | required status checks, required approving reviews and count, code-owner review, conversation resolution, signed commits, linear history, force pushes, admin enforcement (classic only), active rule count | Merge-gate signal (shared); Merge gates tile |
-| `pipelines` | Actions (Read) | `GET /actions/workflows`, `GET /actions/runs?created=A..B` in date slices (the whole 365-day window, then halves of any slice over GitHub's 1,000-result limit, down to one day; Link pages within each slice), the default-branch runs by `branch=` (sliced the same way) only when a day was over the limit, `GET /actions/workflows/{id}/runs?per_page=1` for every quiet workflow, log retention (admin, optional) | workflows active, disabled, GitHub-managed; last-run buckets; runs by event; default-branch runs, failed and canceled shares, failure-to-next-success time; queue and run time median and p90 | CI coverage, silent pipelines, default-branch health and recovery (shared); CI workflows and Default branch health tiles |
+| `pipelines` | Actions (Read) | `GET /actions/workflows`, `GET /actions/runs?created=A..B` in slices (the whole 365-day window, then halves of any slice over GitHub's 1,000-result limit by days, then hours, then minutes with UTC timestamp ranges, down to one minute; Link pages within each slice), the default-branch runs by `branch=` (sliced the same way) only when a minute was over the limit, `GET /actions/workflows/{id}/runs?per_page=1` for every quiet workflow, log retention (admin, optional) | workflows active, disabled, GitHub-managed; last-run buckets; runs by event; default-branch runs, failed and canceled shares, failure-to-next-success time; queue and run time median and p90 | CI coverage, silent pipelines, default-branch health and recovery (shared); CI workflows and Default branch health tiles |
 | `pr-checks` | Pull requests, Checks and Commit statuses (Read) | one GraphQL query of merged pull requests (50 per page, newest first, paged back to the start of the `pr_checks.window_days` window) with `commits(last:1){statusCheckRollup}`, reviews and review threads | per merged pull request into the default branch: passed, failing, no checks or not finished at merge; fork count; check-app slugs that are product names | "Pull requests merge without passing checks"; Checks at merge tile |
 | `reviews` | Pull requests (Read) | the same query | changes requested at merge, unresolved threads, approval-to-merge time, first-time contributor share | "Pull requests merge with open review concerns" |
 | `tests` | Checks (Read), Actions (Read) | GraphQL default-branch history of the window (all commits, 100 per page) with check rollups; `GET /actions/artifacts` (newest 100) | test-like checks from non-pull-request runs and their failures; merged pull requests that passed a test-like check before merge; coverage apps; report-like artifact count | Test evidence tile only (heuristic) |
@@ -753,12 +815,12 @@ With `--hosted azure-devops` the same reducers run on normalized Azure DevOps re
 | Time to first review | partial, heuristic | earliest event before completion by someone other than the author: a non-zero vote (`VoteUpdate` system thread) or a `text` comment from a non-service identity, from the threads of at most `--hosted-review-threads` newest merged pull requests. When more merged pull requests exist than the limit, the repository is `partial`. One failed thread read is skipped; three stop the reads |
 | Pull-request size and the large pull-request signal | unavailable | the API has no line counts. Stored as `null` with a reason under `pull_requests.unavailable`, never as zero; the size tile reads "N/A - ADO does not report lines changed per PR." and the large pull-request signal cannot fire |
 | Linked issues, bot-authored count | unavailable | not collected; stored as `null` with a reason |
-| Work-item resolution, backlog age, stale share, reply share | measured | WIQL ids (newest 1,000 by creation date, excluding the `Removed` state and test-management and review-request types) then `workitemsbatch` with only type, created, changed, closed date and comment count. Closed means `Microsoft.VSTS.Common.ClosedDate` is set, which happens in the `Closed` state; a `Resolved` item not yet closed counts as open |
+| Work-item resolution, backlog age, stale share, reply share | measured | WIQL ids by creation-date range over the whole history, newest first (excluding the `Removed` state and test-management and review-request types) then `workitemsbatch` with only type, created, changed, closed date and comment count. Closed means `Microsoft.VSTS.Common.ClosedDate` is set, which happens in the `Closed` state; a `Resolved` item not yet closed counts as open |
 | Bug/feature mix | measured | from the work-item type name, not labels: Bug is a bug; User Story, Product Backlog Item, Requirement, Feature and Epic are features; other types (in the Agile process, Task and Issue) are other. Work items are project-wide, so repositories in one project share them |
 
-Azure DevOps collection reads at most 1,000 pull requests (10 pages of 100) and 1,000 work items.
-On HTTP 429, or a `Retry-After` header on a successful response, it stops and reports `partial`
-instead of waiting. Accepted remotes are `https://[user@]dev.azure.com/ORG/PROJECT/_git/REPO`,
+Azure DevOps collection reads pull requests and work items over their whole history in
+created-date slices, bounded by the request and time budgets (see "Large projects" above). HTTP
+429 and `Retry-After` are waited out (bounded) before it stops and reports `partial`. Accepted remotes are `https://[user@]dev.azure.com/ORG/PROJECT/_git/REPO`,
 `https://ORG.visualstudio.com/[DefaultCollection/]PROJECT/_git/REPO` and
 `git@ssh.dev.azure.com:v3/ORG/PROJECT/REPO`. The legacy `vs-ssh.visualstudio.com` SSH form, the
 `/ORG/_git/REPO` short form and Azure DevOps Server are not accepted.
@@ -907,7 +969,7 @@ The model always supplements deterministic output; it never replaces a measured 
 
 Every area graded below A, and the overall grade when it is below A, says what would have to
 change to reach A. Open an area tile in the scorecard to see each signal below best practice, its
-current state and the A-level target.
+current state and the best-practice target.
 
 - Signals from rated metrics use the metric's level-5 criterion as the target, the same text
   shown in the metric's criteria in the full assessment.

@@ -477,7 +477,7 @@ def _partial_span(result: Mapping[str, Any]) -> str:
         return ""
     truncated = window.get("truncated_days") or []
     hidden = (
-        f"; on {len(truncated)} day(s) GitHub returned only the newest 1,000 runs"
+        f"; in {len(truncated)} minute(s) GitHub returned only the newest 1,000 runs"
         if truncated
         else ""
     )

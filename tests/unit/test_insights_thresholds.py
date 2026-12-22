@@ -251,7 +251,8 @@ def test_scorecard_and_thresholds_render_collapsed_and_escaped(tmp_path):
 
     assert "<script>alert" not in rendered + closing
     assert "&lt;script&gt;alert(1)&lt;/script&gt; best" in rendered
-    assert '<span class="lbl-closed">To reach A</span>' in rendered
+    assert '<span class="lbl-closed">Click for details</span>' in rendered
+    assert "To reach A</span>" not in rendered
     assert "<details open" not in rendered
     assert "To reach A overall" in rendered
     assert "Measure first:" in rendered
@@ -267,39 +268,94 @@ def test_scorecard_tiles_center_grade_and_swap_toggle_label():
 
     brief = build_brief(PRIORITIES, hosted=HOSTED)
     rendered = render_brief({"brief": brief})
-    tiles = re.findall(
-        r"<li>(.*?)</li>(?=<li>|</ol>)", rendered.split('class="scorecard"')[1], re.DOTALL
-    )
-    assert tiles
     for area in brief["areas"]:
         title = area["title"].replace("&", "&amp;")
+        if area["id"] in ("code", "dependencies"):
+            assert f'aria-label="{title}:' not in rendered
+            continue
         assert re.search(
             rf'<span class="score-letter [^"]*" role="img" aria-label="{re.escape(title)}: '
             r'(grade [A-F]|not graded)">',
             rendered,
         )
-    # grade square and text share the summary row; the disclosure body is a sibling of it
+    # the toggle label sits in a summary of its own, below the row, not inside the text column
     assert re.search(
-        r'<details><summary class="score-row"><span class="score-letter.*?</span>'
-        r'<span class="score-text">.*?</span></span></summary><div class="to-reach-a">',
+        r'<details><summary><span class="score-row"><span class="score-letter.*?</span>'
+        r'<span class="score-text">.*?</span></span><span class="score-more">'
+        r'<span><span class="lbl-closed">Click for details</span>'
+        r'<span class="lbl-open">Collapse section</span></span></span></summary>'
+        r'<div class="to-reach-a">',
         rendered,
         re.DOTALL,
     )
-    both = (
-        '<span class="lbl-closed">To reach A</span><span class="lbl-open">Collapse section</span>'
-    )
-    assert both in rendered
     if '<details class="to-a-overall">' in rendered:
         assert (
             '<span class="lbl-closed">To reach A overall</span>'
             '<span class="lbl-open">Collapse section</span>'
         ) in rendered
     assert ".brief details[open]>summary .lbl-closed{display:none}" in BRIEF_STYLE
-    assert (
-        ".brief summary .lbl-open" in BRIEF_STYLE
-        and "display:flex;flex-direction:column" in BRIEF_STYLE
-    )
+    assert ".brief summary .lbl-open" in BRIEF_STYLE
+    assert ".scorecard summary{display:flex;flex-direction:column" in BRIEF_STYLE
+    assert "font-size:.7rem" in BRIEF_STYLE.split(".scorecard .score-more")[1].split("}")[0]
+    assert ".scorecard summary:focus-visible" in BRIEF_STYLE
     HTMLParser().feed(rendered)
+
+
+def _tiles(scorecard):
+    return re.split(
+        r'<li(?: class="tile-nograde")?>(?=<details>|<div class="score-row-wrap">)', scorecard
+    )[1:]
+
+
+ALL_AREAS = [
+    _priority("security.secret_files", 2, "Secrets"),
+    _priority("testing.coverage", 2, "Tests"),
+    _priority("maintainability.branching", 2, "Complicated functions"),
+    _priority("dependencies.known_advisories", 2, "Known vulnerabilities"),
+    _priority("documentation.entry_points", 2, "Docs"),
+]
+
+
+def test_code_health_and_dependencies_tiles_list_last_without_grades():
+    brief = build_brief(ALL_AREAS, hosted=HOSTED)
+    ids = [area["id"] for area in brief["areas"]]
+    assert ids[-2:] == ["code", "dependencies"]
+    assert len(ids) == 8
+    by_id = {area["id"]: area for area in brief["areas"]}
+    for key in ("code", "dependencies"):
+        assert by_id[key]["show_grade"] is False and by_id[key]["grade"]  # still graded
+        assert "overall grade" in by_id[key]["grade_note"]
+    assert all(by_id[key]["show_grade"] for key in ids[:-2])
+
+    rendered = render_brief({"brief": brief})
+    scorecard = rendered.split('class="scorecard"')[1].split("</ol>")[0]
+    tiles = _tiles(scorecard)
+    assert len(tiles) == 8
+    titles = [re.search(r"<strong>(.*?)</strong>", tile).group(1) for tile in tiles]
+    assert titles[-2:] == ["Code health", "Dependencies"]
+    for tile in tiles[-2:]:
+        assert "score-letter" not in tile and 'role="img"' not in tile
+        assert "still count toward the overall grade" in tile
+    for tile in tiles[:-2]:
+        assert "score-letter" in tile
+
+
+def test_every_expandable_tile_says_click_for_details_and_expands_as_best_practices():
+    brief = build_brief(ALL_AREAS, hosted=HOSTED)
+    rendered = render_brief({"brief": brief})
+    scorecard = rendered.split('class="scorecard"')[1].split("</ol>")[0]
+    tiles = _tiles(scorecard)
+    expandable = [tile for tile in tiles if "<details>" in tile]
+    assert len(expandable) == len([a for a in brief["areas"] if a["to_reach_a"]]) >= 6
+    for tile in expandable:
+        # real text inside the focusable, native summary toggle
+        assert re.search(r"<summary>.*Click for details.*</summary>", tile, re.DOTALL)
+        assert "To reach A" not in tile and "A-level" not in tile
+        assert "<p><strong>Best practices</strong></p>" in tile
+        assert "Best practices: " in tile or "<li>" not in tile
+    # no grade tag on the steps of the ungraded tiles
+    for tile in tiles[-2:]:
+        assert "Now " not in tile.split("<details>")[1].replace("Now: ", "")
 
 
 def test_insights_and_report_carry_effective_thresholds(tmp_path):
