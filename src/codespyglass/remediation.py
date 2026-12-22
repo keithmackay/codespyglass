@@ -308,6 +308,148 @@ def _usage_actions(guidance: Mapping[str, Any], package: str) -> list[str]:
     return actions
 
 
+_LIVE_ACTIONS = (
+    "Privately check whether this is a credential or a harmless example.",
+    "If genuine, revoke or rotate it before removing it from source and generated files. Check access logs and use managed secret storage.",
+)
+_LIVE_VALIDATION = (
+    "Confirm old credentials are revoked without recording their values in the report, then rescan source and generated copies.",
+)
+_CREDENTIAL_TEXT: dict[str, dict[str, Any]] = {
+    "live_looking": {
+        "title": "Review a possible exposed credential",
+        "priority": "now",
+        "rationale": "A secret pattern matched a value not marked as a test, example or placeholder. The value is deliberately absent from this report; validity, copies and placeholders need private review.",
+        "actions": _LIVE_ACTIONS,
+        "validation": _LIVE_VALIDATION,
+    },
+    "test_example_or_placeholder": {
+        "title": "Confirm a marked test or placeholder credential pattern",
+        "priority": "scheduled",
+        "rationale": "A secret pattern matched a value or path marked as a test, example or placeholder. The marking is a heuristic; the value is deliberately absent from this report.",
+        "actions": [
+            "Privately confirm the marking. If the value is real, treat it as live: revoke or rotate it, then remove it from source and generated files.",
+        ],
+        "validation": [
+            "Confirm the value is a placeholder, or that any real credential is revoked, without recording the value in the report; then rescan."
+        ],
+    },
+    "not_rated": {
+        "title": "Review a possible exposed credential",
+        "priority": "now",
+        "rationale": "A secret pattern matched. The value is deliberately absent from this report; validity, copies and placeholders need private review.",
+        "actions": _LIVE_ACTIONS,
+        "validation": _LIVE_VALIDATION,
+    },
+}
+
+
+def _secret_rows(payload: Mapping[str, Any]) -> tuple[list[Mapping[str, Any]], int]:
+    """Built-in secret rows (working tree and history) and how many matches were not listed."""
+    review = payload.get("secrets_crypto_review")
+    part = review.get("secrets") if isinstance(review, Mapping) else None
+    if not isinstance(part, Mapping):
+        return [], 0
+    rows = part.get("findings")
+    omitted = part.get("findings_truncated")
+    return (
+        [row for row in rows if isinstance(row, Mapping)] if isinstance(rows, list) else [],
+        omitted if type(omitted) is int and omitted > 0 else 0,
+    )
+
+
+def _location(row: Mapping[str, Any]) -> tuple[str, int | None]:
+    line = row.get("line")
+    return str(row.get("path") or ""), line if type(line) is int else None
+
+
+def _add_credential(
+    candidates: dict[str, dict[str, Any]],
+    by_location: dict[tuple[str, int | None], str],
+    projects: list[dict[str, Any]],
+    evidence: dict[str, Any],
+    row: Mapping[str, Any],
+    assessment: str,
+    description: str,
+) -> None:
+    key = _identity("credential", evidence)
+    by_location.setdefault(_location(row), key)
+    if key in candidates:
+        candidates[key]["match_count"] += 1
+        return
+    path = str(row.get("path") or "")
+    text = _CREDENTIAL_TEXT[assessment]
+    candidates[key] = {
+        "id": key,
+        "kind": "credential",
+        "evidence": evidence,
+        "match_count": 1,
+        "projects": [_project(path, projects)],
+        "title": text["title"],
+        "priority": text["priority"],
+        "disposition": "needs_review",
+        "confidence": "unreviewed",
+        "credential_assessment": assessment,
+        "original_severity": row.get("severity", "not_supplied"),
+        "cve_ids": [],
+        "rationale": text["rationale"],
+        "source_evidence": [
+            {"path": path, "line": row.get("line"), "description": description}
+        ],
+        "reported_fixed_versions": [],
+        "verified_fix": None,
+        "references": [],
+        "actions": list(text["actions"]),
+        "validation": list(text["validation"]),
+    }
+
+
+def _credential_candidates(
+    payload: Mapping[str, Any], projects: list[dict[str, Any]]
+) -> tuple[list[dict[str, Any]], int]:
+    """One candidate per evidence location; gitleaks rows merge into a location found by the built-in scan."""
+    rows, not_listed = _secret_rows(payload)
+    candidates: dict[str, dict[str, Any]] = {}
+    by_location: dict[tuple[str, int | None], str] = {}
+    for row in rows:
+        assessment = (
+            "live_looking" if row.get("live_looking") is True else "test_example_or_placeholder"
+        )
+        where = (
+            "Built-in scan location in Git history"
+            if row.get("source") == "history"
+            else "Built-in scan location in the working tree"
+        )
+        _add_credential(
+            candidates,
+            by_location,
+            projects,
+            {key: row.get(key) for key in ("rule_id", "path", "line", "source", "commit")},
+            row,
+            assessment,
+            f"{where}; no credential value is included.",
+        )
+    for run in payload.get("external_tool_runs", []):
+        if not isinstance(run, Mapping) or run.get("tool_id") != "gitleaks":
+            continue
+        for row in run.get("findings", []):
+            if not isinstance(row, Mapping):
+                continue
+            if (existing := by_location.get(_location(row))) is not None:
+                candidates[existing]["match_count"] += 1
+                continue
+            _add_credential(
+                candidates,
+                by_location,
+                projects,
+                {key: row.get(key) for key in ("rule_id", "path", "line")},
+                row,
+                "not_rated",
+                "Scanner location; no credential value is included.",
+            )
+    return list(candidates.values()), not_listed
+
+
 def build_remediation_plan(payload: Mapping[str, Any]) -> dict[str, Any] | None:
     """Create a conservative default plan only when critical advisory matches exist."""
     critical = [
@@ -379,51 +521,9 @@ def build_remediation_plan(payload: Mapping[str, Any]) -> dict[str, Any] | None:
                 }
                 for item in guidance["importing_files"]["files"]
             )
-    candidates: dict[str, dict[str, Any]] = {}
-    candidate_count = 0
-    for run in payload.get("external_tool_runs", []):
-        if run.get("tool_id") != "gitleaks":
-            continue
-        for row in run.get("findings", []):
-            evidence = {key: row.get(key) for key in ("rule_id", "path", "line")}
-            key = _identity("credential", evidence)
-            candidate_count += 1
-            if key in candidates:
-                candidates[key]["match_count"] += 1
-                continue
-            path = str(row.get("path") or "")
-            candidates[key] = {
-                "id": key,
-                "kind": "credential",
-                "evidence": evidence,
-                "match_count": 1,
-                "projects": [_project(path, projects)],
-                "title": "Review a possible exposed credential",
-                "priority": "now",
-                "disposition": "needs_review",
-                "confidence": "unreviewed",
-                "original_severity": row.get("severity", "not_supplied"),
-                "cve_ids": [],
-                "rationale": "A secret pattern matched. The value is deliberately absent from this report; validity, copies and placeholders need private review.",
-                "source_evidence": [
-                    {
-                        "path": path,
-                        "line": row.get("line"),
-                        "description": "Scanner location; no credential value is included.",
-                    }
-                ],
-                "reported_fixed_versions": [],
-                "verified_fix": None,
-                "references": [],
-                "actions": [
-                    "Privately check whether this is a credential or a harmless example.",
-                    "If genuine, revoke or rotate it before removing it from source and generated files. Check access logs and use managed secret storage.",
-                ],
-                "validation": [
-                    "Confirm old credentials are revoked without recording their values in the report, then rescan source and generated copies."
-                ],
-            }
-    findings.extend(candidates.values())
+    credentials, not_listed = _credential_candidates(payload, projects)
+    findings.extend(credentials)
+    assessments = [item["credential_assessment"] for item in credentials]
     return {
         "contract_version": CONTRACT_VERSION,
         "scan_id": payload.get("scan_id"),
@@ -434,7 +534,11 @@ def build_remediation_plan(payload: Mapping[str, Any]) -> dict[str, Any] | None:
         "review_method": "Automatic evidence grouping; exposure and false matches require review.",
         "summary": {
             "critical_advisory_matches": len(critical),
-            "credential_candidates": candidate_count,
+            "credential_candidates": len(credentials),
+            "credential_live_looking": assessments.count("live_looking"),
+            "credential_test_or_placeholder": assessments.count("test_example_or_placeholder"),
+            "credential_not_rated": assessments.count("not_rated"),
+            "credential_not_listed": not_listed,
         },
         "findings": sorted(findings, key=lambda item: (item["kind"], item["id"])),
         "project_actions": [],
@@ -443,6 +547,23 @@ def build_remediation_plan(payload: Mapping[str, Any]) -> dict[str, Any] | None:
             "Development-only and repeated matches are not automatically false positives.",
             "Reported patch versions can cover multiple packages or branches; verify the publisher's guidance before upgrading.",
             "Credential validity and deployed configuration are not tested by CodeSpyglass.",
+            *(
+                [
+                    "Credential candidates are pattern matches from the built-in secret scan and any "
+                    "gitleaks run. Test, example and placeholder ratings are heuristics, and no "
+                    "candidate is proof that a credential is live."
+                ]
+                if credentials
+                else []
+            ),
+            *(
+                [
+                    f"{not_listed} further secret match(es) were omitted from this plan's list; "
+                    "the secrets section of report.md and results.json holds the scan's counts."
+                ]
+                if not_listed
+                else []
+            ),
             *(
                 [
                     (
