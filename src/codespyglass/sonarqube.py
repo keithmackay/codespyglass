@@ -404,7 +404,7 @@ class Hooks:
 def _kill_tree(process: subprocess.Popen[bytes]) -> None:
     if process.poll() is not None:
         return
-    if os.name == "nt":
+    if sys.platform == "win32":
         taskkill = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "taskkill.exe"
         if taskkill.is_file():
             subprocess.run(
@@ -433,7 +433,7 @@ def _popen_options(cwd: Path, env: Mapping[str, str]) -> dict[str, Any]:
         "shell": False,
         "stdin": subprocess.DEVNULL,
     }
-    if os.name == "nt":
+    if sys.platform == "win32":
         options["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
     else:
         options["start_new_session"] = True
@@ -484,7 +484,7 @@ class _ServerProcess:
     def stop(self, timeout: float) -> bool:
         try:
             if self._process.poll() is None:
-                if os.name == "nt":
+                if sys.platform == "win32":
                     _kill_tree(self._process)
                 else:
                     try:
@@ -497,7 +497,7 @@ class _ServerProcess:
                     _kill_tree(self._process)
                     self._process.wait(timeout=30)
         finally:
-            if os.name != "nt":
+            if sys.platform != "win32":
                 # The launcher has exited; make sure no child JVM in its group outlives it.
                 try:
                     os.killpg(self._process.pid, signal.SIGKILL)
@@ -844,7 +844,7 @@ def verified_installation(cache: Path, pin: Mapping[str, Any] | None = None) -> 
 
 
 def _java_executable_in(directory: Path) -> Path | None:
-    name = "java.exe" if os.name == "nt" else "java"
+    name = "java.exe" if sys.platform == "win32" else "java"
     for candidate in (directory / "bin" / name, directory / "Contents" / "Home" / "bin" / name):
         if candidate.is_file() and not candidate.is_symlink():
             return candidate
@@ -873,7 +873,7 @@ def _java_env(workspace: Path, java: Path) -> dict[str, str]:
     java_home = java.parent.parent
     system_path = (
         str(Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32")
-        if os.name == "nt"
+        if sys.platform == "win32"
         else "/usr/bin:/bin"
     )
     env = {
@@ -889,7 +889,7 @@ def _java_env(workspace: Path, java: Path) -> dict[str, str]:
         "LANG": "C.UTF-8",
         "NO_COLOR": "1",
     }
-    if os.name == "nt":
+    if sys.platform == "win32":
         for key in ("SystemRoot", "WINDIR", "SystemDrive", "ProgramData", "LOCALAPPDATA"):
             if key in os.environ:
                 env[key] = os.environ[key]
@@ -916,7 +916,7 @@ def find_java(installation: Installation | None, hooks: Hooks, workspace: Path) 
         candidates.append(("bundled", installation.bundled_java))
     java_home = hooks.environ.get("JAVA_HOME")
     if java_home:
-        executable = Path(java_home) / "bin" / ("java.exe" if os.name == "nt" else "java")
+        executable = Path(java_home) / "bin" / ("java.exe" if sys.platform == "win32" else "java")
         candidates.append(("JAVA_HOME", executable))
     on_path = hooks.which("java")
     if on_path:
