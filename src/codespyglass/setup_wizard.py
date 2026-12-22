@@ -329,6 +329,7 @@ def _choose_tools(
     for field, label, fallback in (
         ("install_hint", "Setup", "Download once; reuse on later scans."),
         ("network", "Network", ""),
+        ("resources", "Resources", ""),
     ):
         notes: dict[str, list[str]] = {}
         for tool_id, item in tools.items():
@@ -338,10 +339,18 @@ def _choose_tools(
         for note, tool_ids in notes.items():
             scope = f" ({', '.join(tool_ids)})" if len(notes) > 1 else ""
             tell(f"  {label}{scope}: {note}")
+    opt_in = {tool_id for tool_id, item in tools.items() if item.get("opt_in") is True}
+    if opt_in:
+        tell(
+            "  Opt-in only (name the ID to include it): "
+            + ", ".join(sorted(opt_in))
+            + ". It is never selected by yes or by default."
+        )
     default = tuple(
         tool_id
         for tool_id in tools
-        if saved.selected_tools is None or tool_id in saved.selected_tools
+        if (saved.selected_tools is None and tool_id not in opt_in)
+        or (saved.selected_tools is not None and tool_id in saved.selected_tools)
     )
     shown = ", ".join(default) or "skip"
     while True:
@@ -351,7 +360,7 @@ def _choose_tools(
         if not answer:
             return default
         if answer in {"y", "yes", "all", "recommended"}:
-            return tuple(tools)
+            return tuple(tool_id for tool_id in tools if tool_id not in opt_in)
         if answer in {"n", "no", "none", "skip"}:
             return ()
         selected = tuple(dict.fromkeys(part.strip() for part in answer.split(",") if part.strip()))

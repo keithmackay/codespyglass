@@ -181,7 +181,9 @@ codespyglass tools available TARGET          # reviewed tools that match this fo
 codespyglass tools prepare gitleaks scc      # explicit download of pinned tools; ask first
 ```
 
-Tool ids: `scc`, `gitleaks`, `ruff`, `bandit`, `hadolint`, `osv`. Add `--extra-tool ID` per chosen tool (repeatable) and, if `--section` is used, `--section extras`. A scan never downloads a missing tool; an unprepared one shows as unavailable. Each tool reads a capped copy of the files, first-party code first (defaults 50,000 files and 512 MiB); if a run reports first-party files omitted by snapshot limits, rerun with a higher `--tool-max-files N` or `--tool-max-bytes SIZE`. Details: [Native tools](docs/NATIVE_TOOLS.md).
+Tool ids: `scc`, `gitleaks`, `ruff`, `bandit`, `hadolint`, `osv`, `sonarqube`. Add `--extra-tool ID` per chosen tool (repeatable) and, if `--section` is used, `--section extras`. A scan never downloads a missing tool; an unprepared one shows as unavailable. Each tool reads a capped copy of the files, first-party code first (defaults 50,000 files and 512 MiB); if a run reports first-party files omitted by snapshot limits, rerun with a higher `--tool-max-files N` or `--tool-max-bytes SIZE`. Details: [Native tools](docs/NATIVE_TOOLS.md).
+
+`sonarqube` is opt-in only; offer it only if the person asks for SonarQube metrics or a deeper code-quality cross-check. Explain the cost before preparing it: a one-time download of about 0.9 GB from SonarSource, Java 21 (bundled for macOS, Linux x64/arm64 and Windows x64), about 4 GB of free memory and several minutes per scan. It runs a throw-away SonarQube server on 127.0.0.1 with telemetry off, never runs the project's build, deletes the server data afterwards and adds a separate SonarQube section whose A to E ratings are not CodeSpyglass grades. If the report says "SonarQube not run: Java 21 or newer not found", tell the person; do not install Java yourself.
 
 ### Step 8. Other options (ask only if relevant)
 

@@ -25,9 +25,17 @@ def no_effects(monkeypatch):
 
 def test_registry_has_fixed_reviewed_component_ids_and_explicit_pins():
     registry = {item.id: item for item in components.component_registry()}
-    assert {"core", "node", "website-tools", "chromium", "git", *optional_tools._METADATA} == set(
-        registry
-    )
+    assert {
+        "core",
+        "node",
+        "website-tools",
+        "chromium",
+        "git",
+        "sonarqube",
+        *optional_tools._METADATA,
+    } == set(registry)
+    assert dict(registry["sonarqube"].pins)["version"] == "26.12.0.136340"
+    assert dict(registry["sonarqube"].pins)["scanner_version"] == "8.3.1.16491"
     assert dict(registry["node"].pins)["minimum_version"] == "22.19.0"
     assert dict(registry["chromium"].pins)["revision"] == "1255"
     assert all(item.release_acceptance == "not_established" for item in registry.values())
