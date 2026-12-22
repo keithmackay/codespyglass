@@ -902,7 +902,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--until", type=_iso_date, help="include tickets created through this date"
     )
     zendesk.set_defaults(encrypt_developer_identities=False)
-    for provider_parser in (gitlab, azdo, boards, jira, bitbucket, tfvc, youtrack, zendesk):
+    for provider_parser in (github, gitlab, azdo, boards, jira, bitbucket, tfvc, youtrack, zendesk):
         provider_parser.add_argument(
             "--hosted-max-requests",
             dest="max_requests",
@@ -1754,7 +1754,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         until = (
             datetime.combine(date.fromisoformat(args.until), time.max, UTC) if args.until else None
         )
-        result = collect_github(args.repository, since=since, until=until)
+        result = collect_github(
+            args.repository,
+            since=since,
+            until=until,
+            budget=_integration_budget(args, "GitHub"),
+        )
         if not _write_integration_output(args.output, result, integration_seed):
             return 1
         print(f"GitHub integration {result.status}; evidence written to {args.output}")
