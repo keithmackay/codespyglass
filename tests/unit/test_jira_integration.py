@@ -29,8 +29,12 @@ def test_jira_is_opt_in_and_requires_explicit_cloud_site_and_project():
 def test_jira_collects_selected_issue_fields_and_follows_continuation(monkeypatch):
     adapter = JiraCloudAdapter("https://example.atlassian.net")
     requests = []
+    counts = []
 
-    def get_json(url, email, token):
+    def get_json(url, email, token, body=None):
+        if body is not None:  # the approximate count asked before the slice is read
+            counts.append(body["jql"])
+            return {"count": 2}, "completed", None
         requests.append(url)
         if len(requests) == 1:
             return (
@@ -95,8 +99,12 @@ def test_jira_collects_selected_issue_fields_and_follows_continuation(monkeypatc
     first_query = requests[0].split("?", 1)[1]
     query = __import__("urllib.parse", fromlist=["parse_qs"]).parse_qs(first_query)
     assert 'project = "PROJ"' in query["jql"][0]
-    assert 'created >= "2026-01-01 00:00:00"' in query["jql"][0]
-    assert 'created <= "2026-01-01 23:59:59"' in query["jql"][0]
+    # The window's bounds as epoch milliseconds (exact and time-zone free): 2026-01-01
+    # 00:00:00 UTC up to and including 23:59:59 UTC (to 23:59:59.001, excluded).
+    assert "created >= 1767225600000" in query["jql"][0]
+    assert "created < 1767311999001" in query["jql"][0]
+    assert query["jql"][0].endswith(" ORDER BY created DESC")
+    assert counts == [query["jql"][0].removesuffix(" ORDER BY created DESC")]
     assert query["fields"] == ["created,updated,status,issuetype"]
     assert "page-token-2" in requests[1]
     assert "never-output-this-token" not in json.dumps(result.to_dict())
@@ -112,7 +120,9 @@ def test_jira_marks_api_failures_and_page_limit_partial(monkeypatch):
     )
     result = adapter.collect("PROJ", "email", "secret", IntegrationConfig("PROJ"))
     assert result.status == "partial"
-    assert "20-page limit" in result.message
+    # The message names the cap in force (patched to one page here), not a fixed "20".
+    assert result.message == "No Jira issues were read; stopped by the configured 1-page limit."
+    assert result.coverage[0]["stop"] == "page_cap" and result.coverage[0]["limit"] == 1
 
     def urlopen(*_args, **_kwargs):
         raise urllib.error.HTTPError(

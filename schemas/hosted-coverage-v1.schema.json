@@ -1,0 +1,70 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:codespyglass:schema:hosted-coverage:1.0",
+  "title": "CodeSpyglass hosted window coverage v1",
+  "description": "The `coverage` array that hosted results carry: in results.json on each insights.hosted repository entry, on the pipelines group of each insights.hosted.github repository and insights.hosted.azure_devops project, and in every `codespyglass integrate` output. One record per list read. `coverage` is additive: results written before it have no such key and still read as before. States stay distinct and none of them means zero: `complete`, `partial`, `not_read` (a stop or a refusal before any row was read) and `unavailable` (the provider could not be read at all). The sentence holds only numbers, dates, the record's noun and fixed phrases.",
+  "type": "array",
+  "items": { "$ref": "#/$defs/record" },
+  "$defs": {
+    "date": {
+      "type": ["string", "null"],
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+    },
+    "count": {
+      "type": ["integer", "null"],
+      "minimum": 0
+    },
+    "window": {
+      "type": ["object", "null"],
+      "required": ["from", "to", "days"],
+      "additionalProperties": false,
+      "properties": {
+        "from": { "$ref": "#/$defs/date" },
+        "to": { "$ref": "#/$defs/date" },
+        "days": { "type": ["integer", "null"], "minimum": 1 }
+      }
+    },
+    "record": {
+      "type": "object",
+      "required": [
+        "noun",
+        "state",
+        "window",
+        "matched",
+        "read",
+        "covered_from",
+        "covered_to",
+        "covered_days",
+        "stop",
+        "limit",
+        "sentence"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "noun": { "type": "string", "maxLength": 80 },
+        "state": { "enum": ["complete", "partial", "not_read", "unavailable"] },
+        "window": { "$ref": "#/$defs/window" },
+        "matched": { "$ref": "#/$defs/count" },
+        "read": { "type": "integer", "minimum": 0 },
+        "covered_from": { "$ref": "#/$defs/date" },
+        "covered_to": { "$ref": "#/$defs/date" },
+        "covered_days": { "type": ["integer", "null"], "minimum": 1 },
+        "stop": {
+          "enum": [
+            null,
+            "budget",
+            "time",
+            "rate_limited",
+            "reserve",
+            "page_cap",
+            "timeout",
+            "error",
+            "row_limit"
+          ]
+        },
+        "limit": { "type": ["integer", "null"], "minimum": 1 },
+        "sentence": { "type": "string", "maxLength": 600 }
+      }
+    }
+  }
+}

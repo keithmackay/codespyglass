@@ -38,6 +38,12 @@ OSV-Scanner vulnerability scanning and deps.dev package-license lookup are enabl
 
 Recorded advisory exceptions are read locally. The advisory IDs, package, reason and re-check date of each exception are copied into the reports, because the reason is what a reader needs to check; reasons are cut to 300 characters. E-mail addresses, local file paths and likely credentials are masked in all of these fields. Other table columns, such as an approver's name, are not copied. An `osv-scanner.toml` with `IgnoredVulns` causes a second advisory lookup that sends the same package data to the same service.
 
+## Zendesk Support ticket flow (opt-in)
+
+`codespyglass integrate zendesk SUBDOMAIN` runs only when invoked. It sends read-only HTTPS GET requests to `<subdomain>.zendesk.com` only (the subdomain must be a single host label, so no other host can be named), carrying the account email and API token (HTTP Basic), the created-date window and fixed query parameters. Nothing from the scanned project is sent. The token is read from `ZENDESK_API_TOKEN` (environment or the owner-only saved credentials file, entered with `codespyglass credentials set ZENDESK_API_TOKEN`) and never accepted on the command line; neither it nor the email is written to the output, messages or logs.
+
+Read: ticket creation time, status, and the ticket-metrics sideload (first-reply time, first and full resolution time, reopen count, solved time). Zendesk returns other ticket fields in the same responses; they are discarded while parsing. Ticket ids are used only to join a ticket to its metrics and to request metrics, and are de-duplicated in memory as a per-run salted hash. Stored in the integration JSON: counts, rates, status-group counts, duration statistics (median and 90th percentile, calendar minutes), backlog age buckets and the shared coverage record. Never stored: ticket ids, subjects, descriptions, comments, tags, custom field values, requester, assignee, agent or organisation names or emails. Error messages are fixed text and never contain response bodies.
+
 ## Secrets and cryptography review
 
 The secret and cryptography review runs locally whenever the security section is selected; it makes no network request and never tests whether a credential works.
