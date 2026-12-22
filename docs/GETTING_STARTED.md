@@ -30,7 +30,10 @@ Documentation, Architecture and operations, Repository activity, Contributors,
 Website experience, Additional static checks, and two opt-in online features,
 Hosted pull-request flow (`hosted-flow`) and AI review (`ai-review`). Press Enter for the recommended
 code assessment, enter section IDs separated by commas, or enter **all**.
-Unselected repository analysis does not run. For Website experience, the wizard
+Unselected repository analysis does not run. Repository activity includes a
+[Declared AI authorship](AI_ATTRIBUTION.md) range (commits, surviving lines and,
+with the hosted flow, pull requests that declare AI assistance); it is local
+only and stores no commit text or identities. For Website experience, the wizard
 asks for a public URL, whether to use Google PageSpeed (which shares the URL with
 Google), and whether CodeSpyglass may download the pinned local browser tools. You
 can select website checks alone or combine them with repository sections; their
@@ -87,6 +90,15 @@ CodeSpyglass never installs the target project’s packages or runs its tests/bu
 | Bandit | Python | Static Python security review candidates |
 | Hadolint | Dockerfiles | Dockerfile and supported shell-rule findings |
 | OSV-Scanner | Dependency manifests | Known advisory matches and package-license metadata through existing CodeSpyglass adapters |
+| SonarQube Community Build (opt-in) | Python, JavaScript, TypeScript, Java, Go, PHP, Kotlin, web and IaC files | A separate SonarQube section: quality gate, A to E ratings, bugs, vulnerabilities, hotspots, code smells, debt, duplication, complexity and top issues by rule and location |
+
+SonarQube is never pre-selected; type `sonarqube` to include it. It is heavy: a
+one-time download of about 0.9 GB, Java 21 (bundled for macOS, Linux x64/arm64 and
+Windows x64, otherwise set `JAVA_HOME`), about 4 GB of free memory and several
+minutes per scan. It runs a throw-away SonarQube server on 127.0.0.1 with
+telemetry off, never builds the project, and deletes the server's data afterwards.
+Its ratings are SonarQube's and stay separate from CodeSpyglass's. Details:
+[SonarQube in native tools](NATIVE_TOOLS.md#sonarqube-community-build-opt-in).
 
 CodeSpyglass’s built-in language packs still handle JavaScript, TypeScript, Java,
 C#, PHP and the other supported languages. Not every language has a dedicated

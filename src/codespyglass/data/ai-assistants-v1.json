@@ -1,0 +1,113 @@
+{
+  "id": "codespyglass.ai-assistants",
+  "version": "1.0",
+  "reviewed": "2026-12-21",
+  "description": "AI coding assistants and agents recognised by explicit attribution only: recorded author accounts, Co-authored-by / Assisted-by trailers, 'Generated with' footers and agent branch names. Patterns are Python regular expressions, matched case-insensitively against the whole value (fullmatch) unless noted. Names that are also common personal names (Claude, Devin, Jules) only match with a product qualifier, a bot account or a published address. See docs/AI_ATTRIBUTION.md for how to review and extend this table.",
+  "generic_labels": [
+    "ai[-_ ]?(?:generated|assisted|authored|agent|written)",
+    "generated[-_ ]by[-_ ]ai",
+    "llm[-_ ]generated",
+    "ai[-_ ]?pr"
+  ],
+  "assistants": [
+    {
+      "id": "claude",
+      "label": "Claude (Anthropic)",
+      "emails": ["noreply@anthropic\\.com", "claude@anthropic\\.com"],
+      "logins": ["claude", "claude-code", "anthropic-claude"],
+      "names": ["claude code", "claude (?:opus|sonnet|haiku)(?: [0-9.]+)?(?: \\(.*\\))?", "claude [0-9.]+ (?:opus|sonnet|haiku)"],
+      "footers": ["(?:🤖 *)?generated (?:with|by) \\[?claude(?: code)?\\]?.*"],
+      "branch_prefixes": ["claude/"]
+    },
+    {
+      "id": "copilot",
+      "label": "GitHub Copilot",
+      "emails": ["copilot@github\\.com", "[0-9]+\\+copilot@users\\.noreply\\.github\\.com"],
+      "logins": ["copilot", "copilot-swe-agent", "github-copilot", "copilot-pull-request-reviewer"],
+      "names": ["copilot", "github copilot", "copilot swe agent", "copilot-swe-agent"],
+      "footers": ["(?:🤖 *)?generated (?:with|by) \\[?(?:github )?copilot\\b.*"],
+      "branch_prefixes": ["copilot/"]
+    },
+    {
+      "id": "codex",
+      "label": "OpenAI Codex / ChatGPT",
+      "emails": ["noreply@openai\\.com", "codex@openai\\.com"],
+      "logins": ["chatgpt-codex-connector", "codex", "openai-codex"],
+      "names": ["codex", "openai codex", "chatgpt", "chatgpt codex connector"],
+      "footers": ["(?:🤖 *)?generated (?:with|by) \\[?(?:openai )?(?:codex|chatgpt)\\b.*"],
+      "branch_prefixes": ["codex/"]
+    },
+    {
+      "id": "cursor",
+      "label": "Cursor",
+      "emails": ["cursoragent@cursor\\.com", "agent@cursor\\.com"],
+      "logins": ["cursor", "cursor-agent"],
+      "names": ["cursor agent", "cursoragent", "cursor"],
+      "footers": ["(?:🤖 *)?generated (?:with|by) \\[?cursor\\b.*"],
+      "branch_prefixes": ["cursor/"]
+    },
+    {
+      "id": "gemini",
+      "label": "Google Gemini / Jules",
+      "emails": ["gemini-cli@google\\.com", "jules@google\\.com"],
+      "logins": ["gemini-code-assist", "gemini-cli", "google-labs-jules"],
+      "names": ["gemini", "gemini code assist", "gemini cli", "google-labs-jules", "jules \\(google\\)"],
+      "footers": ["(?:🤖 *)?generated (?:with|by) \\[?(?:google )?(?:gemini|jules)\\b.*"],
+      "branch_prefixes": ["gemini/", "jules/"]
+    },
+    {
+      "id": "devin",
+      "label": "Devin (Cognition)",
+      "emails": ["devin-ai-integration@cognition\\.ai", "devin@cognition\\.ai", "devin@cognition-labs\\.com"],
+      "logins": ["devin-ai-integration", "devin-ai"],
+      "names": ["devin ai", "devin-ai-integration"],
+      "footers": ["(?:🤖 *)?generated (?:with|by) \\[?devin(?: ai)?\\b.*"],
+      "branch_prefixes": ["devin/"]
+    },
+    {
+      "id": "aider",
+      "label": "Aider",
+      "emails": ["noreply@aider\\.chat"],
+      "logins": [],
+      "names": ["aider(?: \\(.*\\))?", ".+ \\(aider\\)"],
+      "footers": ["aider: .*", "(?:🤖 *)?generated (?:with|by) \\[?aider\\b.*"],
+      "branch_prefixes": ["aider/"]
+    },
+    {
+      "id": "amazon-q",
+      "label": "Amazon Q Developer",
+      "emails": [],
+      "logins": ["amazon-q-developer", "amazonq"],
+      "names": ["amazon q", "amazon q developer"],
+      "footers": ["(?:🤖 *)?generated (?:with|by) \\[?amazon q\\b.*"],
+      "branch_prefixes": ["amazon-q/", "amazonq/"]
+    },
+    {
+      "id": "openhands",
+      "label": "OpenHands",
+      "emails": ["openhands@all-hands\\.dev"],
+      "logins": ["openhands-agent", "openhands", "openhands-ai"],
+      "names": ["openhands", "openhands-agent", "openhands agent"],
+      "footers": ["(?:🤖 *)?generated (?:with|by) \\[?openhands\\b.*"],
+      "branch_prefixes": ["openhands/", "openhands-"]
+    },
+    {
+      "id": "windsurf",
+      "label": "Windsurf (Codeium)",
+      "emails": [],
+      "logins": ["windsurf", "codeium"],
+      "names": ["windsurf", "windsurf cascade", "codeium"],
+      "footers": ["(?:🤖 *)?generated (?:with|by) \\[?(?:windsurf|codeium)\\b.*"],
+      "branch_prefixes": ["windsurf/"]
+    },
+    {
+      "id": "sweep",
+      "label": "Sweep",
+      "emails": [],
+      "logins": ["sweep-ai", "sweep-nightly"],
+      "names": ["sweep ai", "sweep-ai"],
+      "footers": [],
+      "branch_prefixes": ["sweep/"]
+    }
+  ]
+}

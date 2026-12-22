@@ -139,7 +139,19 @@ def test_recommendations_match_assets_without_commands_or_downloads(monkeypatch,
         tools, "_process", lambda *_a, **_k: pytest.fail("recommend executed a tool")
     )
     rows = tools.recommend_tools(tmp_path)
-    assert {row["id"] for row in rows} == {"osv", "gitleaks", "scc", "ruff", "bandit", "hadolint"}
+    assert {row["id"] for row in rows} == {
+        "osv",
+        "gitleaks",
+        "scc",
+        "ruff",
+        "bandit",
+        "hadolint",
+        "sonarqube",
+    }
+    # SonarQube is offered only as an explicit opt-in with its resource cost stated.
+    sonar = next(row for row in rows if row["id"] == "sonarqube")
+    assert sonar["opt_in"] is True and sonar["prepared"] is False
+    assert "Java 21" in sonar["resources"] and "4 GB" in sonar["resources"]
     assert all(row["prepared"] is False for row in rows)
     assert next(row for row in rows if row["id"] == "ruff")["matching_files"] == 1
 

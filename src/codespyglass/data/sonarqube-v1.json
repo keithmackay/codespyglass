@@ -1,0 +1,57 @@
+{
+  "schema_version": "1.0",
+  "verified": "2026-12-21: SHA-256 digests copied from SonarSource's published .sha256 files next to each archive on binaries.sonarsource.com; sizes from the same listing. The archives themselves were not downloaded to compute these digests.",
+  "server": {
+    "product": "SonarQube Community Build",
+    "version": "26.12.0.136340",
+    "url": "https://binaries.sonarsource.com/Distribution/sonarqube/sonarqube-26.12.0.136340.zip",
+    "checksum_url": "https://binaries.sonarsource.com/Distribution/sonarqube/sonarqube-26.12.0.136340.zip.sha256",
+    "sha256": "a434efb0be39926f8a50d0c06180e9746eb532f48a3e1077434ed0564b8a92ce",
+    "size_bytes": 880082796,
+    "unpacked_bytes": 947653737,
+    "root": "sonarqube-26.12.0.136340",
+    "application_jar": "lib/sonar-application-26.12.0.136340.jar",
+    "license": "LGPL-3.0-only",
+    "analyzer_license": "SONAR Source-Available License v1.0 (bundled language analyzers)",
+    "homepage": "https://www.sonarsource.com/open-source-editions/sonarqube-community-edition/",
+    "bundled_jres": {
+      "darwin-arm64": {
+        "member": "jres/OpenJDK21U-jre_aarch64_mac_hotspot_21.0.13.1_2.tar.gz",
+        "archive": "tar.gz"
+      },
+      "darwin-x86_64": {
+        "member": "jres/OpenJDK21U-jre_x64_mac_hotspot_21.0.13.1_2.tar.gz",
+        "archive": "tar.gz"
+      },
+      "linux-arm64": {
+        "member": "jres/OpenJDK21U-jre_aarch64_linux_hotspot_21.0.13.1_2.tar.gz",
+        "archive": "tar.gz"
+      },
+      "linux-x86_64": {
+        "member": "jres/OpenJDK21U-jre_x64_linux_hotspot_21.0.13.1_2.tar.gz",
+        "archive": "tar.gz"
+      },
+      "windows-x86_64": {
+        "member": "jres/OpenJDK21U-jre_x64_windows_hotspot_21.0.13.1_2.zip",
+        "archive": "zip"
+      }
+    }
+  },
+  "scanner": {
+    "product": "SonarScanner CLI",
+    "version": "8.3.1.16491",
+    "url": "https://binaries.sonarsource.com/Distribution/sonar-scanner-cli/sonar-scanner-cli-8.3.1.16491.zip",
+    "checksum_url": "https://binaries.sonarsource.com/Distribution/sonar-scanner-cli/sonar-scanner-cli-8.3.1.16491.zip.sha256",
+    "sha256": "44d41d24aef3cc996b8f959a8482e4f6167a001257f5fc3ff0ab4dcb9db489ce",
+    "size_bytes": 10247193,
+    "unpacked_bytes": 12050252,
+    "root": "sonar-scanner-8.3.1.16491",
+    "jar": "lib/sonar-scanner-cli-8.3.1.16491.jar",
+    "license": "LGPL-3.0-only",
+    "homepage": "https://docs.sonarsource.com/sonarqube-community-build/analyzing-source-code/scanners/sonarscanner/"
+  },
+  "java": {
+    "minimum_major": 21,
+    "supported_majors": [21, 25]
+  }
+}
