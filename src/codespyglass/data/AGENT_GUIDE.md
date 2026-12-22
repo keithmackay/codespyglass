@@ -373,7 +373,7 @@ Output folder contents (overall layout):
 |---|---|
 | `report.html` | Start here. Offline report: graded brief, composition, analysis, what is missing. |
 | `evidence.html` | Searchable complete evidence, including every dependency advisory by severity. Keep it beside `report.html`. |
-| `report.md` | The assessment as text, starting with the same graded brief (grade, scorecard, fix order, To reach A): a summary with at most 20 examples per finding. |
+| `report.md` | The assessment as text, starting with the same graded brief (grade, scorecard, fix order, Best practices): a summary with at most 20 examples per finding. |
 | `findings.md` | Every finding with its complete evidence list. Can be very large; do not load it whole. |
 | `files.csv` | File inventory: relative paths, languages, line counts. |
 | `results.json` | Full normalized results. Can be hundreds of megabytes on a large repository; query it, do not load it whole. |

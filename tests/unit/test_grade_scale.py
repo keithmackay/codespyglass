@@ -43,7 +43,10 @@ def test_a_level_one_scan_never_emits_e_anywhere():
     assert not re.search(r'"grade": "E"', payload)
 
     html = render_brief({"brief": brief})
-    assert 'class="score-letter g-F"' in html
+    # The Code health tile (the only F here) shows no letter since #162; a graded tile does.
+    assert 'aria-label="Code health' not in html
+    graded = render_brief({"brief": build_brief([*LOW[:2], _priority("security.secret_files", 1)])})
+    assert 'class="score-letter g-F"' in graded
     assert "g-E" not in html
     assert "Overall grade E" not in html
     assert not re.search(r"Now E\b|now E\b|>E<", html)

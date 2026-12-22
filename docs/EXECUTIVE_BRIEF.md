@@ -15,15 +15,19 @@ there, collapsed under **Show the full assessment**.
 overall grade and verdict, the unmeasured-areas caveat, the scorecard as a table, What is good,
 Biggest risks, Fix in this order (why, how, at most five start-here examples and a link to the
 evidence, which is the metric's own section of `report.md` when it has one and `report.html`
-otherwise), each area's **To reach A** steps with Now and A-level lines, and what the scan did not
+otherwise), each area's **Best practices** steps with Now and Best practices lines, and what the scan did not
 measure, including the hosted evidence not collected and why. The interactive parts (team tiles,
 module map, hotspots) stay in `report.html`. When no brief could be built, `report.md` says so.
 
 1. **Overall grade and one-line verdict**, A (healthy) to F (critical). The scale is A, B, C, D, F; there is no E. Results written before 2026-12-18 used E for the lowest grade, and a report re-rendered from such a `results.json` shows it as F.
 2. **Scorecard** for eight areas: security, testing, code health, architecture, delivery process,
    team and knowledge, dependencies, documentation. An area with no evidence shows `?` and is left
-   out of the overall grade; it is never assumed healthy. Each tile below A opens to show
-   **To reach A** (see [Path to A](#path-to-a)).
+   out of the overall grade; it is never assumed healthy. **Code health** and **Dependencies** show
+   their measured content without a letter grade (in `report.md` the grade column shows a dash)
+   and are listed last; their findings still count toward the overall grade, and the tile says so.
+   Each tile below A carries the small text **Click for details**; opening it (the tile is a
+   keyboard-focusable disclosure, announced as expanded or collapsed) shows **Best practices**
+   (see [Path to A](#path-to-a)).
 3. **What is good** and **Biggest risks**.
 4. **Fix in this order**: a numbered list ordered by severity, then area. Each item opens to show
    why it matters, how to fix it, where to start and a link to the evidence. Findings that ask for
@@ -31,7 +35,7 @@ module map, hotspots) stay in `report.html`. When no brief could be built, `repo
    default branch and merged pull requests without passing checks are one "Require passing checks
    and an approving review before merge" item that lists each finding's numbers, takes the worst
    level and asks only for the parts that are missing. Grades, risks' underlying signals and
-   **To reach A** steps keep each finding separate; **Biggest risks** shows the combined line once.
+   **Best practices** steps keep each finding separate; **Biggest risks** shows the combined line once.
    When lockfile edges allow it, the known-vulnerable-dependencies item (and its risk line) adds
    "N advisory matches trace to M direct dependencies; K are imported by production code", its
    **Start here** examples become the direct dependencies responsible for the most critical and
@@ -955,7 +959,7 @@ The model always supplements deterministic output; it never replaces a measured 
 
 Every area graded below A, and the overall grade when it is below A, says what would have to
 change to reach A. Open an area tile in the scorecard to see each signal below best practice, its
-current state and the A-level target.
+current state and the best-practice target.
 
 - Signals from rated metrics use the metric's level-5 criterion as the target, the same text
   shown in the metric's criteria in the full assessment.
