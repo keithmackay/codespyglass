@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Protocol
 
 from codespyglass.languages.registry import PACK_IDS, language_for_suffix, manifest
 from codespyglass.legacy_names import LEGACY_OUTPUT_FOLDER
@@ -99,6 +103,44 @@ def _hidden_path_admitted(relative_path: str, *, directory: bool) -> bool:
     if not any(_hidden(part) for part in parts):
         return True
     return _convention_match(parts, directory=directory)
+
+
+class FolderFilter(Protocol):
+    """Folder selection applied to discovery for code-metric analyzers (issue #161).
+
+    ``directory`` returns ``False`` to skip a folder and its subtree, ``True`` to walk it
+    even when a default rule (ignored or hidden folder) would skip it, because the
+    user checked it, or ``None`` to apply the ordinary rules. ``file`` says whether a
+    discovered file is kept. User ``--exclude`` globs, symbolic links, version-control
+    metadata and the scan's own output are never re-admitted.
+    """
+
+    def directory(self, relative_path: str) -> bool | None: ...
+
+    def file(self, relative_path: str) -> bool: ...
+
+
+_FOLDER_FILTER: ContextVar[FolderFilter | None] = ContextVar(
+    "codespyglass_folder_filter", default=None
+)
+
+
+@contextmanager
+def folder_filter(selected: FolderFilter | None) -> Iterator[FolderFilter | None]:
+    """Apply a folder selection to every ``discover_files`` call inside the block."""
+    token = _FOLDER_FILTER.set(selected)
+    try:
+        yield selected
+    finally:
+        _FOLDER_FILTER.reset(token)
+
+
+def active_folder_filter() -> FolderFilter | None:
+    """The folder selection in force for the analyzer that is running, if any."""
+    return _FOLDER_FILTER.get()
+
+
+_NEVER_ADMITTED = frozenset({".git", ".hg", ".svn"})
 
 
 class DiscoveryLimitExceeded(ValueError):
@@ -240,43 +282,53 @@ def discover_files(
             continue
     found: list[DiscoveredFile] = []
     normalized_excludes = tuple(pattern for pattern in excludes if pattern)
+    selection = _FOLDER_FILTER.get()
+    forced: set[str] = set()
+
+    def keep_directory(current_path: Path, current_relative: str, name: str) -> bool:
+        relative = name if current_relative == "." else f"{current_relative}/{name}"
+        if (current_path / name).is_symlink():
+            return False
+        if any(_matches_exclude(relative, pattern) for pattern in normalized_excludes):
+            return False
+        if any(
+            excluded == relative or relative.startswith(excluded + "/")
+            for excluded in excluded_relative_paths
+        ):
+            return False
+        opinion = selection.directory(relative) if selection is not None else None
+        if opinion is False:
+            return False
+        admitted = (
+            name not in IGNORED_DIRECTORIES
+            and not name.endswith(".egg-info")
+            and (include_hidden or _hidden_path_admitted(relative, directory=True))
+        )
+        if (
+            not admitted
+            and opinion is True
+            and name not in _NEVER_ADMITTED
+            and name not in OWN_OUTPUT_DIRECTORIES
+        ):
+            # A folder the user checked although a default rule skips it.
+            forced.add(relative)
+            return True
+        return admitted
+
     for current, directories, filenames in os.walk(root, topdown=True, followlinks=False):
         current_path = Path(current)
         current_relative = current_path.relative_to(root).as_posix()
         directories[:] = sorted(
-            name
-            for name in directories
-            if (
-                name not in IGNORED_DIRECTORIES
-                and not name.endswith(".egg-info")
-                and (
-                    include_hidden
-                    or _hidden_path_admitted(
-                        name if current_relative == "." else f"{current_relative}/{name}",
-                        directory=True,
-                    )
-                )
-                and not (current_path / name).is_symlink()
-                and not any(
-                    _matches_exclude(
-                        name if current_relative == "." else f"{current_relative}/{name}",
-                        pattern,
-                    )
-                    for pattern in normalized_excludes
-                )
-                and not any(
-                    excluded == (name if current_relative == "." else f"{current_relative}/{name}")
-                    or (
-                        name if current_relative == "." else f"{current_relative}/{name}"
-                    ).startswith(excluded + "/")
-                    for excluded in excluded_relative_paths
-                )
-            )
+            name for name in directories if keep_directory(current_path, current_relative, name)
         )
         for filename in sorted(filenames):
             path = current_path / filename
             relative = path.relative_to(root).as_posix()
-            if not include_hidden and not _hidden_path_admitted(relative, directory=False):
+            if current_relative in forced:
+                # Inside a checked folder a default rule skips: the file's own name is judged.
+                if not include_hidden and _hidden(filename):
+                    continue
+            elif not include_hidden and not _hidden_path_admitted(relative, directory=False):
                 continue
             if is_excluded_path(relative, normalized_excludes):
                 continue
@@ -284,6 +336,8 @@ def discover_files(
                 relative == excluded or relative.startswith(excluded + "/")
                 for excluded in excluded_relative_paths
             ):
+                continue
+            if selection is not None and not selection.file(relative):
                 continue
             if path.is_symlink() or not path.is_file():
                 continue

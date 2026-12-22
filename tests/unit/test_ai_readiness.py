@@ -271,3 +271,28 @@ def test_full_scan_feeds_parsed_functions_to_the_signal(tmp_path):
     function_size = _signals(data["ai_readiness"])["function_size"]
     assert function_size["status"] == "met"
     assert function_size["measurement"].startswith("0 of ")
+
+
+def test_unchecked_folders_do_not_feed_the_signals(tmp_path):
+    from codespyglass.folder_selection import FolderChoices
+
+    root = tmp_path / "source"
+    _good_repo(root)
+    tangled = "def tangled(value):\n" + "    value += 1\n" * 120 + "    return value\n"
+    _write(root, "src/legacy/old.py", tangled)
+
+    def function_size(**kwargs):
+        output = tmp_path / f"report-{len(kwargs)}"
+        write_scan(
+            root,
+            output,
+            report_sections=("quality", "ai-readiness"),
+            vulnerability_mode=None,
+            **kwargs,
+        )
+        data = json.loads((output / "results.json").read_text())
+        return _signals(data["ai_readiness"])["function_size"]["measurement"]
+
+    assert function_size().startswith("1 of ")
+    unchecked = function_size(folder_choices=FolderChoices(exclude_folders=("src/legacy",)))
+    assert unchecked.startswith("0 of ")

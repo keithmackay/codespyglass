@@ -291,9 +291,9 @@ _CONTROLLER = r"""
     'maintainability.function_length': ['physical_lines',50],
     'maintainability.nesting': ['nested_levels',3]
   };
-  const sectionAliases = {language_analysis:'source',package_licenses:'licenses',priority_assessments:'priorities',files:'inventory',analyzer_statuses:'analyzers',security_patterns:'security',subprojects:'projects',project_structure:'projects',repository_activity:'repositories',secrets_crypto_review:'secrets',cryptography:'crypto'};
+  const sectionAliases = {folder_selection:'folders',language_analysis:'source',package_licenses:'licenses',priority_assessments:'priorities',files:'inventory',analyzer_statuses:'analyzers',security_patterns:'security',subprojects:'projects',project_structure:'projects',repository_activity:'repositories',secrets_crypto_review:'secrets',cryptography:'crypto'};
   const sections = [
-    ['projects','Project / application composition'],['language_metrics','Overall metrics by language'],['repositories','Repository activity'],['vulnerabilities','Known dependency advisories'],['secrets','Secrets in code and history'],['crypto','Cryptography at risk'],['priorities','Metric ratings and actions'],['functions','Functions to review'],['security','Source security review candidates'],['findings','Findings and review evidence'],['licenses','Package license identifiers'],['declarations','Project license declarations'],['source','Source checks by file'],['inventory','Complete file inventory'],['dependencies','Dependency versions'],['analyzers','Analyzer results'],['layers','Application-layer clues'],['other','Scan metadata and other evidence']
+    ['projects','Project / application composition'],['language_metrics','Overall metrics by language'],['repositories','Repository activity'],['vulnerabilities','Known dependency advisories'],['secrets','Secrets in code and history'],['crypto','Cryptography at risk'],['priorities','Metric ratings and actions'],['functions','Functions to review'],['security','Source security review candidates'],['findings','Findings and review evidence'],['licenses','Package license identifiers'],['declarations','Project license declarations'],['source','Source checks by file'],['inventory','Complete file inventory'],['dependencies','Dependency versions'],['analyzers','Analyzer results'],['layers','Application-layer clues'],['folders','Folder selection tree'],['other','Scan metadata and other evidence']
   ];
   const sectionTitle = key => (sections.find(item => item[0] === key) || [key,key])[1];
   const error = message => { const node = byId('evx-error'); node.textContent = message || ''; node.hidden = !message; };
@@ -342,6 +342,7 @@ _CONTROLLER = r"""
       }
       case 'declarations': records = arr(data.declared_package_licenses); break;
       case 'layers': records = arr(data.application_layers); break;
+      case 'folders': records = arr(data.folder_selection && data.folder_selection.entries).filter(obj); break;
       case 'functions': records = sourceFiles().flatMap(source => arr(source.functions).filter(obj).map(fn => ({path:source.path,language:source.language,source_origin:origin(source),status:source.status,line:fn.line,end_line:fn.end_line,physical_lines:Number.isFinite(fn.end_line) && Number.isFinite(fn.line) ? fn.end_line-fn.line+1 : null,decision_score:fn.cyclomatic,nested_levels:fn.nesting}))); break;
       case 'security': {
         const findings = new Map(arr(data.findings).map(finding => [finding.id,finding]));
@@ -350,7 +351,7 @@ _CONTROLLER = r"""
       }
       case 'other': {
         const covered = new Set(['vulnerabilities','priority_assessments','findings','package_licenses','declared_package_licenses','files','dependencies','analyzers','application_layers']);
-        records = Object.entries(data).filter(([key]) => !covered.has(key)).map(([key,value]) => ({field:key,value:key === 'language_analysis' && obj(value) ? Object.fromEntries(Object.entries(value).filter(([child]) => child !== 'files')) : value}));
+        records = Object.entries(data).filter(([key]) => !covered.has(key)).map(([key,value]) => ({field:key,value:key === 'language_analysis' && obj(value) ? Object.fromEntries(Object.entries(value).filter(([child]) => child !== 'files')) : key === 'folder_selection' && obj(value) ? Object.fromEntries(Object.entries(value).filter(([child]) => child !== 'entries')) : value}));
         break;
       }
       default: records = arr(data[key]);

@@ -23,7 +23,7 @@ from codespyglass.integrations.azure_devops_tfvc import AzureDevOpsTfvcAdapter
 from codespyglass.integrations.base import IntegrationConfig, IntegrationResult
 from codespyglass.integrations.bitbucket import BitbucketCloudAdapter
 from codespyglass.integrations.github import GitHubAdapter
-from codespyglass.integrations.gitlab import GitLabAdapter
+from codespyglass.integrations.gitlab import GitLabAdapter, _ApiFailure
 from codespyglass.integrations.jira import JiraCloudAdapter
 from codespyglass.integrations.privacy import protect_integration_identities
 from codespyglass.integrations.youtrack import YouTrackAdapter
@@ -333,8 +333,14 @@ def _check(result: IntegrationResult, *, state: str, stop: str, read: int, limit
 def test_jira_page_cap_and_rate_limit(monkeypatch):
     adapter = JiraCloudAdapter("https://example.atlassian.net")
     monkeypatch.setattr("codespyglass.integrations.jira.MAX_PAGES", 2)
-    page = {"issues": [{"key": "A-1", "fields": {"created": STAMP}}], "nextPageToken": "n"}
-    monkeypatch.setattr(adapter, "_get_json", lambda *_a: (page, "completed", None))
+    pages = iter(range(1, 10))
+
+    def page(*_a):  # a new issue and a new token on every page (repeats are de-duplicated)
+        n = next(pages)
+        return {"issues": [{"key": f"A-{n}", "fields": {"created": STAMP}}],
+                "nextPageToken": f"n{n}"}, "completed", None  # fmt: skip
+
+    monkeypatch.setattr(adapter, "_get_json", page)
     capped = adapter.collect("A", "me", "secret", WINDOW)
     record = _check(capped, state="partial", stop="page_cap", read=2, limit=2)
     assert (
@@ -347,7 +353,9 @@ def test_jira_page_cap_and_rate_limit(monkeypatch):
     )
     monkeypatch.undo()
     _rate_limited("jira", monkeypatch)
-    limited = JiraCloudAdapter("https://example.atlassian.net").collect("A", "me", "x", WINDOW)
+    limited = JiraCloudAdapter("https://example.atlassian.net", sleep=NO_SLEEP).collect(
+        "A", "me", "x", WINDOW
+    )
     _check(limited, state="not_read", stop="rate_limited", read=0)
     assert limited.message == (
         "No Jira issues were read for the 31-day window (2026-01-01 to 2026-01-31); stopped by "
@@ -357,16 +365,17 @@ def test_jira_page_cap_and_rate_limit(monkeypatch):
 
 def test_youtrack_page_cap_and_rate_limit(monkeypatch):
     adapter = YouTrackAdapter("https://yt.example.com")
-    monkeypatch.setattr("codespyglass.integrations.youtrack.MAX_PAGES", 1)
+    monkeypatch.setattr("codespyglass.integrations.youtrack.SLICE_PAGES", 1)
     monkeypatch.setattr("codespyglass.integrations.youtrack.PAGE_SIZE", 2)
     rows = [{"idReadable": f"P-{n}", "created": 1_768_903_200_000} for n in range(2)]
     monkeypatch.setattr(adapter, "_get_issues", lambda *_a: (rows, "completed", None))
     record = _check(adapter.collect("P", "secret", WINDOW), state="partial", stop="page_cap",
                     read=2, limit=1)  # fmt: skip
-    assert record["covered_from"] is None  # no documented order, so no known span
+    # Read newest first (`sort by: created desc`): the oldest issue read to the window's end.
+    assert (record["covered_from"], record["covered_to"]) == ("2026-01-20", "2026-01-31")
     monkeypatch.undo()
     _rate_limited("youtrack", monkeypatch)
-    result = YouTrackAdapter("https://yt.example.com").collect("P", "x", WINDOW)
+    result = YouTrackAdapter("https://yt.example.com", sleep=NO_SLEEP).collect("P", "x", WINDOW)
     assert (
         "stopped by the API rate limit"
         in _check(result, state="not_read", stop="rate_limited", read=0)["sentence"]
@@ -442,26 +451,40 @@ def test_gitlab_page_cap_and_rate_limit(monkeypatch):
     monkeypatch.setattr("codespyglass.integrations.gitlab.MAX_PAGES", 1)
     link = '<https://gitlab.com/api/v4/next>; rel="next"'
     rows = [{"iid": 3, "created_at": STAMP}]
-    monkeypatch.setattr(adapter, "_request_json_with_link", lambda *_a: (rows, link))
+
+    def request(url, _token):
+        return ({}, "") if "/approvals" in url else (rows, link)
+
+    monkeypatch.setattr(adapter, "_request_json_with_link", request)
     result = adapter.collect(WINDOW, "secret")
     merged, issues = result.coverage
-    # As before, a merge-request list cut short keeps no merge requests.
-    assert (merged["state"], merged["stop"], merged["limit"]) == ("not_read", "page_cap", 1)
-    assert (issues["state"], issues["stop"]) == ("not_read", None)
-    assert result.message == merged["sentence"]
+    # The page cap is now a per-list safety bound: the rows read are kept and the issue list
+    # is still read (it stops at the same bound).
+    assert (merged["state"], merged["stop"], merged["limit"], merged["read"]) == (
+        "partial", "page_cap", 1, 1,
+    )  # fmt: skip
+    assert (issues["state"], issues["stop"], issues["limit"]) == ("partial", "page_cap", 1)
+    assert result.message == " ".join(
+        ["Some approval or issue details were unavailable.", merged["sentence"],
+         issues["sentence"]]
+    )  # fmt: skip
     _validate_schema(result.coverage)
     monkeypatch.undo()
     _rate_limited("gitlab", monkeypatch)
-    limited = GitLabAdapter().collect(WINDOW, "x")
+    limited = GitLabAdapter(sleep=NO_SLEEP).collect(WINDOW, "x")
     assert limited.coverage[0]["stop"] == "rate_limited"
     assert "stopped by the API rate limit" in limited.message
 
 
 def test_gitlab_issue_list_stop_is_named_after_the_merge_requests(monkeypatch):
-    adapter = GitLabAdapter()
-    lists = iter([([{"iid": 3, "created_at": STAMP}], "completed", None),
-                  ([], "partial", "GitLab API rate limit was reached.")])  # fmt: skip
-    monkeypatch.setattr(adapter, "_collect_endpoint", lambda *_a: next(lists))
+    adapter = GitLabAdapter(sleep=NO_SLEEP)
+
+    def request(url, _token):
+        if "/issues?" in url:
+            raise _ApiFailure("GitLab API rate limit was reached.", throttled=True)
+        return [{"iid": 3, "created_at": STAMP}], ""
+
+    monkeypatch.setattr(adapter, "_request_json_with_link", request)
     monkeypatch.setattr(adapter, "_collect_object", lambda *_a: ({}, "completed", None))
     result = adapter.collect(WINDOW, "secret")
     merged, issues = result.coverage
@@ -473,21 +496,40 @@ def test_gitlab_issue_list_stop_is_named_after_the_merge_requests(monkeypatch):
     )
 
 
-def test_github_integrate_keeps_its_wording_and_adds_coverage(monkeypatch):
-    adapter = GitHubAdapter()
+def test_github_integrate_uses_the_shared_coverage_wording(monkeypatch):
+    # Issue #176: the GitHub adapter's "20-page limit" message gave way to the shared coverage
+    # sentence; a page-cap stop keeps the issues read and names the safety bound in pages.
     monkeypatch.setattr("codespyglass.integrations.github.MAX_PAGES", 1)
+    issues = [{"number": n, "created_at": f"2026-01-05T10:{n % 60:02d}:00Z"} for n in range(150)]
 
-    def endpoint(_target, path, _token):
-        if path.startswith("pulls?"):
-            return [], "completed", None
-        return [], "partial", "GitHub pagination reached the configured 20-page limit."
+    class Response:
+        def __init__(self, body, headers):
+            self.body, self.headers = json.dumps(body).encode(), headers
 
-    monkeypatch.setattr(adapter, "_collect_endpoint", endpoint)
-    result = adapter.collect(IntegrationConfig("o/r"), "secret")
-    assert result.message == "Some issue or review details were unavailable."  # unchanged
-    pulls, issues = result.coverage
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return None
+
+        def read(self, _limit):
+            return self.body
+
+    def urlopen(request, timeout, context):
+        if "/search/" not in request.full_url:
+            return Response([], {})
+        link = {"Link": '<https://api.github.com/search/issues?page=2>; rel="next"'}
+        return Response({"total_count": 150, "items": issues[:100]}, link)
+
+    monkeypatch.setattr("codespyglass.integrations.github.urllib.request.urlopen", urlopen)
+    result = GitHubAdapter().collect(IntegrationConfig("o/r", WINDOW.since, WINDOW.until), "s")
+    pulls, issue_record = result.coverage
     assert pulls["state"] == "complete"
-    assert (issues["state"], issues["stop"], issues["limit"]) == ("not_read", "page_cap", 1)
+    assert (issue_record["state"], issue_record["stop"], issue_record["limit"]) == (
+        "partial", "page_cap", 1,
+    )  # fmt: skip
+    assert result.message == issue_record["sentence"]
+    assert "20-page" not in result.message and "1-page limit" in result.message
     _validate_schema(result.coverage)
 
 
