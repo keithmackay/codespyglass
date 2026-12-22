@@ -157,11 +157,12 @@
               "ruff",
               "bandit",
               "hadolint",
-              "osv"
+              "osv",
+              "sonarqube"
             ]
           },
           "uniqueItems": true,
-          "maxItems": 6,
+          "maxItems": 7,
           "minItems": 0
         },
         "declined_tools": {
@@ -173,11 +174,12 @@
               "ruff",
               "bandit",
               "hadolint",
-              "osv"
+              "osv",
+              "sonarqube"
             ]
           },
           "uniqueItems": true,
-          "maxItems": 6,
+          "maxItems": 7,
           "minItems": 0
         },
         "websites": {
@@ -353,6 +355,28 @@
                 "not": {
                   "contains": {
                     "const": "osv"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "selected_tools": {
+                "contains": {
+                  "const": "sonarqube"
+                }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "declined_tools": {
+                "not": {
+                  "contains": {
+                    "const": "sonarqube"
                   }
                 }
               }

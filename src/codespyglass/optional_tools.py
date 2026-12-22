@@ -373,6 +373,10 @@ def recommend_tools(
                 "executable": str(executable) if executable else None,
             }
         )
+    from codespyglass import sonarqube
+
+    if (heavy := sonarqube.recommendation(files, cache)) is not None:
+        result.append(heavy)
     return result
 
 
@@ -758,6 +762,11 @@ def prepare_tools(
     cache = _cache_root(cache_dir, target_root)
     outcomes = []
     for tool in dict.fromkeys(tool_ids):
+        if tool == "sonarqube":
+            from codespyglass import sonarqube
+
+            outcomes.append(sonarqube.prepare(cache))
+            continue
         if tool not in _METADATA:
             outcomes.append(
                 {
@@ -1280,6 +1289,19 @@ def run_optional_tools(
         cache, files = None, []
     runs = []
     for tool in dict.fromkeys(tool_ids):
+        if tool == "sonarqube":
+            from codespyglass import sonarqube
+
+            runs.append(
+                sonarqube.run(
+                    root,
+                    files if cache is not None else None,
+                    cache=cache,
+                    max_files=max_files,
+                    max_bytes=max_bytes,
+                )
+            )
+            continue
         if tool not in _METADATA:
             runs.append(
                 {

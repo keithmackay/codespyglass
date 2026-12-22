@@ -9,6 +9,8 @@ same wizard; no-argument noninteractive use prints help and never waits for inpu
 `codespyglass tools prepare ID...` explicitly downloads and verifies selected native
 tools. `codespyglass scan PATH --extra-tool ID` runs an already prepared tool, without
 installing anything during the scan. Repeat `--extra-tool` for several profiles.
+IDs: `scc`, `gitleaks`, `ruff`, `bandit`, `hadolint`, `osv` and the opt-in
+`sonarqube` (about 0.9 GB to prepare; each scan starts a local SonarQube server).
 The older `tools list`, `recommend` and container `preflight` commands retain their
 inert proposal/research meaning; candidates are not automatically executable.
 See [native profiles and limits](NATIVE_TOOLS.md).
