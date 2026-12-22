@@ -80,12 +80,14 @@ BRIEF_STYLE = (
 .scorecard{list-style:none;margin:1rem 0 0;padding:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(11.5rem,1fr));gap:.6rem}
 .scorecard>li{background:var(--paper);border:1px solid var(--line);border-radius:10px;display:flex;flex-direction:column}
 .score-row{display:flex;gap:.65rem;align-items:center;padding:.6rem .7rem}
-.scorecard>li>.score-row,.scorecard>li>details{flex:1 1 auto}.scorecard details{display:flex;flex-direction:column}
+.scorecard summary{display:flex;flex-direction:column;cursor:pointer;list-style:none}.scorecard summary::-webkit-details-marker{display:none}
+.scorecard summary:focus-visible{outline:2px solid var(--blue);outline-offset:2px;border-radius:10px}
+.scorecard>li>.score-row-wrap,.scorecard>li>details{flex:1 1 auto}.scorecard details{display:flex;flex-direction:column}
 .scorecard details:not([open])>summary{flex:1 1 auto}.scorecard details[open]>summary{flex:0 0 auto}
 .brief summary .lbl-closed{display:inline}.brief summary .lbl-open,.brief details[open]>summary .lbl-closed{display:none}
 .brief details[open]>summary .lbl-open{display:inline}
 .scorecard>li:has(details[open]){grid-column:1/-1}
-.score-text span.score-more{color:var(--blue);font-weight:600}
+.scorecard .score-more{display:block;margin-top:auto;padding:0 .7rem .45rem;color:var(--blue);font-size:.7rem;font-weight:600}
 .score-text span.score-limit{color:var(--amber);font-weight:600}
 .to-reach-a{padding:0 .8rem .75rem;font-size:.86rem}.to-reach-a p{margin:.3rem 0}
 .to-reach-a ul{margin:.3rem 0 0;padding:0;list-style:none}.to-reach-a li{padding:.4rem 0;border-top:1px solid var(--line)}
@@ -354,17 +356,19 @@ def _toggle_label(closed: str, cls: str = "") -> str:
     )
 
 
-def _path_to_a(path: Mapping[str, Any]) -> str:
+def _path_to_a(path: Mapping[str, Any], show_grade: bool = True) -> str:
     steps = "".join(
         f"<li><strong>{_e(step.get('title'))}</strong>"
         + (
             f' <span class="tag">Now {_e(canonical_grade(step["grade"]))}</span>'
+            if step.get("grade") and show_grade
+            else ""
             if step.get("grade")
             else ' <span class="tag">Not measured</span>'
         )
         + _basis_tag(step.get("basis"))
         + f'<span class="now">Now: {_e(step.get("current"))}</span>'
-        f'<span class="goal">A-level: {_e(step.get("target"))}</span></li>'
+        f'<span class="goal">Best practices: {_e(step.get("target"))}</span></li>'
         for step in path.get("steps") or []
     )
     measure = (
@@ -373,7 +377,7 @@ def _path_to_a(path: Mapping[str, Any]) -> str:
         else ""
     )
     return (
-        f'<div class="to-reach-a"><p><strong>To reach A</strong></p>{measure}'
+        f'<div class="to-reach-a"><p><strong>Best practices</strong></p>{measure}'
         + (f"<ul>{steps}</ul>" if steps else "")
         + "</div>"
     )
@@ -412,25 +416,40 @@ def _scorecard(brief: Mapping[str, Any]) -> str:
         grade = canonical_grade(area.get("grade"))
         path = area.get("to_reach_a")
         title = str(area.get("title") or "")
-        spoken = f"grade {grade}" if grade else "not graded"
-        row = (
-            f'<span class="score-letter {_grade_class(grade)}" role="img" '
-            f'aria-label="{_e(title)}: {_e(spoken)}">{_e(grade or "?")}</span>'
-            f'<span class="score-text"><strong>{_e(area.get("title"))}</strong>'
-            f"<span>{_e(area.get('headline'))}</span>"
-            + "".join(
-                f'<span class="score-limit">{_e(note)}</span>'
-                for note in area.get("limitations") or []
-            )
-        )
-        if isinstance(path, Mapping):
-            items.append(
-                f'<li><details><summary class="score-row">{row}'
-                f"{_toggle_label('To reach A', 'score-more')}</span></summary>"
-                f"{_path_to_a(path)}</details></li>"
+        show_grade = area.get("show_grade", True) is not False
+        if show_grade:
+            spoken = f"grade {grade}" if grade else "not graded"
+            letter = (
+                f'<span class="score-letter {_grade_class(grade)}" role="img" '
+                f'aria-label="{_e(title)}: {_e(spoken)}">{_e(grade or "?")}</span>'
             )
         else:
-            items.append(f'<li><div class="score-row">{row}</span></div></li>')
+            letter = ""
+        note = (
+            f'<span class="score-limit">{_e(area["grade_note"])}</span>'
+            if area.get("grade_note") and grade
+            else ""
+        )
+        row = (
+            f'<span class="score-row">{letter}'
+            f'<span class="score-text"><strong>{_e(area.get("title"))}</strong>'
+            f"<span>{_e(area.get('headline'))}</span>"
+            + note
+            + "".join(
+                f'<span class="score-limit">{_e(limit)}</span>'
+                for limit in area.get("limitations") or []
+            )
+            + "</span></span>"
+        )
+        css = "" if show_grade else ' class="tile-nograde"'
+        if isinstance(path, Mapping):
+            items.append(
+                f"<li{css}><details><summary>{row}"
+                f'<span class="score-more">{_toggle_label("Click for details")}</span>'
+                f"</summary>{_path_to_a(path, show_grade)}</details></li>"
+            )
+        else:
+            items.append(f'<li{css}><div class="score-row-wrap">{row}</div></li>')
     return (
         f'<ol class="scorecard" aria-label="Grades by area">{"".join(items)}</ol>'
         + _overall_path_to_a(brief)
