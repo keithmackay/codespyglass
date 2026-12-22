@@ -116,6 +116,31 @@ empty commits). Only final trailers and exact published identities classify AI;
 no collected trailer identities or bodies are serialized. Absence is not proof
 of no AI. See [rate formulas and interpretation](DEVELOPER_ACTIVITY.md).
 
+The additive line-rework revision adds `developer_activity.rework`
+([schema](../schemas/developer-rework-v1.schema.json), its own
+`contract_version: "1.0"`). It is present only when developer tracking ran. It
+has `status` (`completed`, `partial`, `skipped` or `failed`), a nullable
+`reason`, `window_days`, `since`, `until`, `time_basis`, `definitions`,
+`thresholds`, `limits`, a versioned `bot_classifier`, `totals`, `developers`,
+`repositories`, `languages`, `noise` and `limitations`. Every metric row has
+`authored_lines`, `authoring_commits`, `classified_lines`, `pending_lines`,
+`untracked_lines`, `self_reworked_lines`, `others_reworked_lines`,
+`bot_reworked_lines` (part of others), `revert_reworked_lines`,
+`long_lived_lines`, the three shares `self_rework_share`, `others_rework_share`
+and `long_lived_share` (fractions of `classified_lines`),
+`median_survival_days`, `median_survival_lower_bound_days` and `sample`
+(`measured`, `not_enough_history` or `not_measured`). Shares and the median are
+null unless `sample` is `measured`. Developer rows add `developer_id`, `label`
+(the same aliases as the rest of the collection) and `reworked_peer_lines`.
+Repository rows add `path`, `state` (`completed`, `shallow`, `limit_reached`,
+`timed_out`, `partial_clone`, `history_unavailable` or `skipped`), `status`,
+`reason`, `commits_read`, first/last commit and `observed_until` UTC times, and
+the `shallow`, `partial_clone`, `commit_limit_reached`, `line_limit_reached` and
+`timed_out` flags. Unmeasured counts are null, never zero. `noise` counts merge
+and revert commits and the formatting-only, moved, bot-authored, restored,
+unattributed, shallow-boundary, skipped and desynchronised changes that were
+excluded. The block feeds no grade or priority. See [line rework](DEVELOPER_ACTIVITY.md#line-rework).
+
 ## Local benchmark preview contract 1.0
 
 `codespyglass benchmarks preview` creates a separate JSON envelope and HTML field
@@ -298,6 +323,10 @@ Each vulnerability record retains `advisory_id`, `aliases`, ecosystem/package/ve
 | `code_origin_reason` | String or null | The classifier's reason, for example "Conventional third-party dependency directory." or "Declared vendored path (--vendored)." |
 
 Dependency records carry the same additive `origin` field (`vendored` only when no source manifest is in team or unknown-origin code and at least one is vendored). Lockfiles in vendored and generated folders are in the dependency and advisory scope; only `--exclude`, hidden-folder rules, default-ignored folders and the scan's own output leave a manifest out. The top-level `vulnerability_origin_counts` object gives `{first_party, vendored}` record counts, `vulnerability_code_origin_counts` gives `{team, vendored, generated, unknown}` counts of the same records, and `scope.vendored_patterns` lists the declared globs. These are additive within `schema_version: "1.0"`; records written before them have no `origin` and mean first-party, and records without `code_origin` predate the label.
+
+## Folder selection contract 1.0
+
+`folder_selection` ([schema](../schemas/folder-selection-v1.schema.json), `folder_selection_contract_version: "1.0"`) records which folders fed the code metrics (issue #161). `entries` lists the scan root's folders and files so the pre-flight tree can be rebuilt: every row has `path` (relative POSIX, `.` for the root), `type` (`folder` or `file`), `parent`, `checked` and `default_checked`; folder rows add `category` (`tests`, `build`, `vendored`, `hidden` or null), `reason` (why it is unchecked by default), `user_changed`, `decision` (`default`, `inherited`, `folder_flag`, `interactive`, `category_flag`, `saved` or `root`), `file_count` and `line_count` (nonblank lines, subtree totals), `line_count_complete`, `direct_file_count`, `contents_listed` (false for dependency, cache and build-output folders that were counted but not walked) and `file_count_capped`; file rows add `line_count`. Files in hidden folders are listed only when discovery admits them. `summary` gives folder counts and the files and lines left out, overall, by category and by default; `kept_inputs` names unchecked folders that purpose-built checks still read with counts by kind (`dependency_manifest`, `ci`, `infrastructure`, `test_presence`); `choices` echoes the flags, counts of guided and remembered choices and any `unmatched` patterns; `notes` states that Git history is not path-scoped and that the secret review reads every folder. `listing` bounds the size: above 20,000 rows file rows are dropped, above 10,000 folders only the shallowest folders plus every unchecked folder and its parents are kept, and `compacted`, `complete` and `notes` say so. `status` is `partial` when the walk stopped at 50,000 folders. No file contents are recorded. Analyzer `folder_selection` carries the same summary in its status message. The `files` inventory, `language_analysis` (apart from CI and infrastructure files kept for their checks) and the code metrics cover checked folders only; `dependencies`, advisories, licences and `secrets_crypto_review` still cover every in-scope folder.
 
 ## Secret and cryptography review origins
 

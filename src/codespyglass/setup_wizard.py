@@ -30,6 +30,11 @@ from codespyglass.credential_checks import (
 from codespyglass.discovery import DiscoveredFile, detect_language, discover_files
 from codespyglass.env_file import credential, load_saved_credentials
 from codespyglass.file_classification import classify_file
+from codespyglass.folder_prompt import (
+    FolderSelectionCancelled,
+    guided_folder_choices,
+    remember_guided_folders,
+)
 from codespyglass.insights.enrich import InsightOptions
 from codespyglass.languages.registry import manifest
 from codespyglass.project_preferences import (
@@ -710,6 +715,7 @@ def run_setup_wizard(
                 + (", …" if len(discovery.projects) > 8 else "")
                 + "."
             )
+        folder_choices, folder_view = guided_folder_choices(root, ask, tell)
         reporting = _reporting(root, discovery, ask, tell)
         prepare_website_tools = False
         if websites:
@@ -890,6 +896,7 @@ def run_setup_wizard(
             )
         except (SetupPreferencesError, ProjectPreferencesError, AssessmentStoreError):
             tell("Choices could not be saved. This scan can still continue.")
+        remember_guided_folders(root, folder_view, tell)
         output = create_report_directory(root)
         tell(f"Scanning… Reports will be saved in {output}")
         # Caller-owned options; the composed runner accepts exactly these keys and
@@ -902,6 +909,7 @@ def run_setup_wizard(
             "analysis_profile": "custom",
             "external_tool_preparations": tuple(prepared),
             "insight_options": insight_options,
+            "folder_choices": folder_choices,
         }
         online_lookups = bool(osv) and bool(metadata_sections)
         if websites:
@@ -972,6 +980,7 @@ def run_setup_wizard(
         _Cancelled,
         ContactPromptCancelled,
         SectionSelectionCancelled,
+        FolderSelectionCancelled,
     ):
         tell("CodeSpyglass cancelled.")
         return 0
