@@ -240,7 +240,7 @@ Ask: *"Where should the report go? It must be outside the code folder."* Suggest
 - Never read the saved credentials file or any `.env` file.
 - Give the person the exact command to run **in their own terminal**, with hidden input, and wait for them to say it is done. If your harness lets the person run a shell command inside this session (some use a prefix character), you may mention that as a convenience; do not assume any particular syntax.
 
-Saved credentials live in an owner-only `.env` in the tool's settings folder (`~/Library/Application Support/CodeSpyglass/.env` on macOS, `%APPDATA%\CodeSpyglass\.env` on Windows, `~/.config/codespyglass/.env` on Linux, or under `$CODESPYGLASS_CONFIG_DIR`). Lookup order: a value typed this run, the environment, that file, then a `.env` in the launch folder. A `.env` inside the scanned project is never read. Saved values stay in memory and are not passed to child processes. Accepted names: `ADO_TOKEN`, `ANTHROPIC_API_KEY`, `GITHUB_TOKEN`, `GH_TOKEN`. `codespyglass credentials set` needs an interactive terminal, so you cannot run it for them.
+Saved credentials live in an owner-only `.env` in the tool's settings folder (`~/Library/Application Support/CodeSpyglass/.env` on macOS, `%APPDATA%\CodeSpyglass\.env` on Windows, `~/.config/codespyglass/.env` on Linux, or under `$CODESPYGLASS_CONFIG_DIR`). Lookup order: a value typed this run, the environment, that file, then a `.env` in the launch folder. A `.env` inside the scanned project is never read. Saved values stay in memory and are not passed to child processes. Accepted names: `ADO_TOKEN`, `ANTHROPIC_API_KEY`, `GITHUB_TOKEN`, `GH_TOKEN`, `ZENDESK_API_TOKEN`. `codespyglass credentials set` needs an interactive terminal, so you cannot run it for them.
 
 ### Azure DevOps
 
@@ -273,6 +273,10 @@ Preferred: they run `gh auth login` themselves. Token lookup order: `GITHUB_TOKE
 
 They create a key in the Claude Console (`https://platform.claude.com/keys/api-keys`; shown once) and run `codespyglass credentials set ANTHROPIC_API_KEY` themselves. For `claude-cli` nothing is saved; they only need to be signed in to Claude Code.
 
+### Zendesk Support (only for `codespyglass integrate zendesk`)
+
+Only if the person asks for support-ticket flow. An admin creates an API token in Admin Center > Apps and integrations > APIs > API tokens (shown once); the person runs `codespyglass credentials set ZENDESK_API_TOKEN` themselves. You then run `codespyglass integrate zendesk SUBDOMAIN --email USER_EMAIL --since ... --until ... --output ...` with the subdomain only (`acme` for `acme.zendesk.com`) and the email of the Zendesk user the token acts as (an agent who can view the tickets; windows above 1,000 tickets are read fastest with an admin). It keeps counts, dates, durations and status groups only, never ticket text, ids or identities. See [Zendesk Support tickets](README.md#zendesk-support-tickets).
+
 ### Verify without revealing anything
 
 Run these yourself; none prints a secret:
@@ -297,7 +301,7 @@ The tool's own messages (in the terminal or in the report's hosted or AI section
 | `GitHub refused the request or did not find the resource.` | A private repository the token cannot see, or a missing permission. |
 | `The Anthropic API rejected the API key` / `The Anthropic API denied access` | Key wrong, revoked or expired. Create a new one. |
 | `--llm anthropic-api needs an API key in the ANTHROPIC_API_KEY environment variable; it is not set.` | The scan stopped before starting (exit 2). Save a key, rerun. |
-| `... rate limit was reached` | Not a credential problem. Results are partial. Rerun later. |
+| `... rate limit was reached` / `stopped by the API rate limit` | Not a credential problem. Results are partial. Rerun later. |
 
 To **replace** a credential the person runs `codespyglass credentials set NAME` again. To **remove** one, `codespyglass credentials remove NAME`. If the same name is also set in their environment, that value wins; they must update or unset it there.
 
@@ -370,7 +374,7 @@ Output folder contents (overall layout):
 |---|---|
 | `report.html` | Start here. Offline report: graded brief, composition, analysis, what is missing. |
 | `evidence.html` | Searchable complete evidence, including every dependency advisory by severity. Keep it beside `report.html`. |
-| `report.md` | The assessment as text, starting with the same graded brief (grade, scorecard, fix order, To reach A): a summary with at most 20 examples per finding. |
+| `report.md` | The assessment as text, starting with the same graded brief (grade, scorecard, fix order, Best practices): a summary with at most 20 examples per finding. |
 | `findings.md` | Every finding with its complete evidence list. Can be very large; do not load it whole. |
 | `files.csv` | File inventory: relative paths, languages, line counts. |
 | `results.json` | Full normalized results. Can be hundreds of megabytes on a large repository; query it, do not load it whole. |
@@ -433,8 +437,10 @@ Offer next steps: rerun with an added option (advisory lookup, extra tools, host
 | `OSV-Scanner is not installed or not found. Run codespyglass tools prepare osv ...` | Ask, run `codespyglass tools prepare osv`, then rerun into a new output folder. |
 | Advisory lookup `skipped`: "no supported lockfiles or manifests" | Nothing to check, or the lockfiles are in a hidden folder. Consider `--include-hidden`; the dependency analyzer message counts skipped files. |
 | Hosted result "No remote is configured" or "not in a supported form" | The repository has no GitHub or Azure DevOps Services `origin`. |
-| Hosted result partial with a rate-limit message | Rerun later; for Azure DevOps lower `--hosted-review-threads`. |
-| GitHub or Azure DevOps result partial, skipped or "Not read": "stopped by the request budget" | Rerun with a larger `--hosted-max-requests` (the reason says what was read; each provider has its own budget). "Stopped by the rate-limit reserve" means GitHub's hourly limit is nearly used: rerun after it resets. |
+| Hosted result partial with a rate-limit message | Rerun later; for Azure DevOps lower `--hosted-review-threads`. Azure DevOps throttling (HTTP 429, `Retry-After`) was already waited out and retried (at most three times, 60 seconds a wait, never past `--hosted-max-seconds`); a larger `--hosted-max-seconds` leaves room for longer waits. |
+| Azure DevOps result partial: "stopped by timeouts at the smallest page size" | Azure DevOps kept timing out even on 5-row pages. Rerun later. |
+| Hosted result partial, not read or unavailable (any provider) | Read its `coverage` records in `results.json` (or the brief's "<Noun> (<provider>, <where>) <state>: ..." lines): each says how many records were read of how many matched, over which days of the window, and what stopped it. Report that span; never treat `not_read` or `unavailable` as zero. |
+| GitHub or Azure DevOps result partial, skipped or "Not read" / "No ... were read": "stopped by the request budget" | Rerun with a larger `--hosted-max-requests` (the reason says what was read; each provider has its own budget). "Stopped by the rate-limit reserve" means GitHub's hourly limit is nearly used: rerun after it resets. |
 | GitHub or Azure DevOps result partial or skipped: "stopped by the time budget" / GitHub pipelines "stopped by the run cap" | Rerun with a larger `--hosted-max-seconds` or `--hosted-max-runs`; the reason names the span and runs covered. |
 | AI review failed or partial | `claude` missing or signed out, key rejected, or timeout. The rest of the report is valid. See section 4. |
 | Extra tool unavailable | Not prepared. `codespyglass tools prepare ID`, rerun. |

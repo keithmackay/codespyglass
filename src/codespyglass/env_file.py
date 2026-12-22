@@ -18,7 +18,7 @@ from typing import Literal
 
 from codespyglass.project_preferences import ProjectPreferencesError, _config_base
 
-ALLOWED_KEYS = ("ADO_TOKEN", "ANTHROPIC_API_KEY", "GITHUB_TOKEN", "GH_TOKEN")
+ALLOWED_KEYS = ("ADO_TOKEN", "ANTHROPIC_API_KEY", "GITHUB_TOKEN", "GH_TOKEN", "ZENDESK_API_TOKEN")
 ENV_FILE_NAME = ".env"
 MAX_ENV_FILE_BYTES = 64 * 1024
 _NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")

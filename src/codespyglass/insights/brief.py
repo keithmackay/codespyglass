@@ -48,6 +48,12 @@ AREAS: tuple[tuple[str, str], ...] = (
     ("dependencies", "Dependencies"),
     ("docs", "Documentation"),
 )
+# Areas whose tile shows its measured content without a letter grade, and lists last. They still
+# count toward the overall grade (see `grade_note`).
+UNGRADED_TILE_AREAS = frozenset({"code", "dependencies"})
+UNGRADED_TILE_NOTE = (
+    "No letter is shown for this area; its measured findings still count toward the overall grade."
+)
 _AREA_ORDER = {area: index for index, (area, _) in enumerate(AREAS)}
 _METRIC_AREAS = {
     "maintainability.": "code",
@@ -123,7 +129,7 @@ class Signal:
     examples: list[dict[str, Any]] = field(default_factory=list)
     target: str | None = None  # what the best-practice (level 5, grade A) state looks like
     # Findings with one remedy share a key; only the action list merges them (see
-    # `_merge_duplicate_actions`), grading, risks' evidence and "To reach A" stay per signal.
+    # `_merge_duplicate_actions`), grading, risks' evidence and "Best practices" stay per signal.
     remedy: str | None = None
     gaps: tuple[str, ...] = ()  # for remedy "merge-gate": the missing parts, "review" / "checks"
     provider: str | None = None  # "github", "azure-devops", "mixed" or None when unknown
@@ -792,7 +798,7 @@ def structure_signals(
 
 
 def _best_practice(item: Mapping[str, Any]) -> str | None:
-    """The level-5 rubric criterion, which is the metric's A-level definition."""
+    """The level-5 rubric criterion, which is the metric's best-practice definition."""
     for row in item.get("criteria") or []:
         if isinstance(row, Mapping) and row.get("level") == 5 and row.get("criterion"):
             return str(row["criterion"])
@@ -1239,7 +1245,7 @@ def shop_profile(
 def _area_path_to_a(
     area: str, mine: Sequence[Signal], unmeasured: Sequence[Mapping[str, Any]]
 ) -> dict[str, Any]:
-    """Each signal below best practice, its current state and the A-level target."""
+    """Each signal below best practice, its current state and the best-practice target."""
     steps: list[dict[str, Any]] = [
         {
             "title": signal.title,
@@ -1248,7 +1254,7 @@ def _area_path_to_a(
             "grade": GRADES[signal.level],
             "basis": signal.basis,
             "target": signal.target
-            or "No A-level definition is recorded for this signal; resolve the finding so it no "
+            or "No best-practice definition is recorded for this signal; resolve the finding so it no "
             "longer applies.",
             "anchor": signal.anchor,
         }
@@ -1400,6 +1406,7 @@ def build_brief(
                     "signals": 0,
                     "to_reach_a": _area_path_to_a(area, mine, unmeasured_by_area),
                     "limitations": area_limitations.get(area, []),
+                    "show_grade": area not in UNGRADED_TILE_AREAS,
                 }
             )
             continue
@@ -1423,8 +1430,12 @@ def build_brief(
                 if level == 5
                 else _area_path_to_a(area, mine, unmeasured_by_area),
                 "limitations": area_limitations.get(area, []),
+                "show_grade": area not in UNGRADED_TILE_AREAS,
+                **({"grade_note": UNGRADED_TILE_NOTE} if area in UNGRADED_TILE_AREAS else {}),
             }
         )
+    # Tile order only: the ungraded-tile areas go last. Grading and tie-breaks keep AREAS order.
+    areas.sort(key=lambda row: row["id"] in UNGRADED_TILE_AREAS)
     overall = None
     if levels:
         overall_level = max(1, min(round(sum(levels) / len(levels)), min(levels) + spread))

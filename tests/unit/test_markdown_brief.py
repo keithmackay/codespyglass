@@ -27,12 +27,13 @@ def test_report_md_starts_with_every_area_and_action_of_the_brief():
     for action in brief["actions"]:
         assert f"**{action['title']}**" in report
     assert "### What is good" in report and "### Biggest risks" in report
-    assert "### Fix in this order" in report and "### To reach A" in report
+    assert "### Fix in this order" in report and "### Best practices" in report
     for area in brief["areas"]:
         if area["to_reach_a"]:
             for step in area["to_reach_a"]["steps"]:
                 assert step["title"].split()[0] in report
-    assert "  - Now: " in report and "  - A-level: " in report
+    assert "  - Now: " in report and "  - Best practices: " in report
+    assert "A-level" not in report and "### To reach A\n" not in report
     # Unmeasured areas are called out, and hosted evidence that was not collected is listed.
     assert "**Not graded (not enough evidence):**" in report
     assert "Pull requests and issues were not requested" in report
@@ -153,3 +154,13 @@ def test_scanned_report_md_carries_the_same_brief_as_results_json(tmp_path):
         assert area["title"].replace("&", "&amp;") in report
     for action in brief["actions"]:
         assert action["title"] in report
+
+
+def test_report_md_shows_no_grade_for_code_health_and_dependencies_and_lists_them_last():
+    brief = build_brief(PRIORITIES, hosted=HOSTED)
+    report = render_report("sample", [], insights=_insights(brief))
+    rows = [line for line in report.splitlines() if line.startswith("| ") and line.endswith(" |")]
+    by_title = {row.split("|")[1].strip(): row.split("|")[2].strip() for row in rows[1:9]}
+    assert list(by_title)[-2:] == ["Code health", "Dependencies"]
+    assert by_title["Code health"] == "—" and by_title["Dependencies"] == "—"
+    assert "now F" not in report.split("#### Code health")[1].split("####")[0]
