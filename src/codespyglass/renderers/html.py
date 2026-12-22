@@ -44,6 +44,7 @@ from codespyglass.renderers.evidence_explorer import (
     render_evidence_explorer,
 )
 from codespyglass.renderers.external_tools import EXTERNAL_TOOLS_STYLE, render_external_tool_results
+from codespyglass.renderers.folder_selection import html_section as folder_selection_html
 from codespyglass.renderers.json import render_results
 from codespyglass.renderers.line_units import format_kloc, format_line_prose
 from codespyglass.renderers.nearby_details import NEARBY_STYLE, render_nearby_details_script
@@ -1411,6 +1412,7 @@ def render_html_report(
             f'<tr><th scope="row">Report files/folders excluded from scan</th><td>{_scope_list(scan_scope.excluded_output_paths)}</td></tr>',
             f'<tr><th scope="row">Supplied developer identity file inside this folder excluded from inventory</th><td>{"Yes (path omitted)" if scan_scope.identity_mapping_file_excluded else "Not applicable (no identity file supplied inside this folder)"}</td></tr>',
             "</tbody></table></div>",
+            folder_selection_html(saved_header.get("folder_selection")),
             "</section>",
             "</details>",
             '<section class="section" id="scoring" aria-labelledby="scoring-heading">',

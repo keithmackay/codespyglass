@@ -44,6 +44,13 @@ from codespyglass.credential_prompts import add_credentials_command
 from codespyglass.developer_rework import DEFAULT_WINDOW_DAYS as DEFAULT_REWORK_WINDOW_DAYS
 from codespyglass.developer_rework import MAX_WINDOW_DAYS as MAX_REWORK_WINDOW_DAYS
 from codespyglass.env_file import EnvFileError, env_file_path, load_saved_credentials
+from codespyglass.folder_cli import (
+    add_folder_arguments,
+    folder_choices_from_args,
+    list_folders,
+    remember_folder_choices,
+)
+from codespyglass.folder_selection import FolderSelectionError
 from codespyglass.hosted_budget import Budget
 from codespyglass.identity_crypto import decrypt_identity_map, encrypt_identity_map
 from codespyglass.identity_mapping import load_identity_mapping
@@ -371,6 +378,7 @@ def build_parser() -> argparse.ArgumentParser:
     scan.add_argument(
         "--include-hidden", action="store_true", help="include files in hidden folders"
     )
+    add_folder_arguments(scan)
     scan.add_argument(
         "--force", action="store_true", help="overwrite existing CodeSpyglass artifacts"
     )
@@ -1462,6 +1470,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(f"codespyglass: --thresholds: {exc}; no analysis was started", file=sys.stderr)
             return 2
         output = args.output or (args.path / "codespyglass-output")
+        try:
+            folder_choices = folder_choices_from_args(args, args.path)
+            if args.list_folders:
+                return list_folders(args, args.path, output, folder_choices)
+        except (FolderSelectionError, OSError) as exc:
+            print(f"codespyglass: {exc}", file=sys.stderr)
+            return 2
         vulnerability_mode: Literal["disabled", "offline", "online"] = (
             "disabled" if args.minimal else args.vulnerability_scan
         )
@@ -1493,7 +1508,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                 activity_view=args.activity_view,
                 save_preferences=args.save_project_preferences,
             )
-        except (ProjectPreferencesError, OSError) as exc:
+            if args.save_project_preferences:
+                remember_folder_choices(args, args.path, output, folder_choices)
+        except (ProjectPreferencesError, FolderSelectionError, OSError) as exc:
             print(f"codespyglass: {exc}", file=sys.stderr)
             return 2
         identity_seed = None
@@ -1604,6 +1621,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 ),
                 vendored=tuple(args.vendored),
                 lookup_timeout=args.lookup_timeout,
+                folder_choices=folder_choices,
             )
         except FileExistsError as exc:
             print(f"codespyglass: {exc}", file=sys.stderr)

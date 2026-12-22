@@ -54,6 +54,7 @@ from codespyglass.contact_config import (
     _windows_directory_handles,
     _windows_paths,
 )
+from codespyglass.folder_selection import FolderChoices
 from codespyglass.insights.enrich import InsightOptions
 from codespyglass.release_loader import installation_lock
 from codespyglass.report_links import SiblingReportLink
@@ -114,6 +115,7 @@ _OPTION_CHECKS: dict[str, Callable[[object], bool]] = {
     "resolve_github_handles": _flag,
     "external_tool_preparations": _records,
     "insight_options": _optional(lambda value: isinstance(value, InsightOptions)),
+    "folder_choices": _optional(lambda value: isinstance(value, FolderChoices)),
 }
 _OPTIONS = frozenset(_OPTION_CHECKS)
 _MESSAGES = {
