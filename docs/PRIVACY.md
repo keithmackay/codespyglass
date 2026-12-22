@@ -56,7 +56,7 @@ Paths and line numbers still tell a reader where to look, so treat a report with
 
 ## Nested scopes, activity and saved choices
 
-Report layout and activity presentation can be remembered for the canonical scan root. CodeSpyglass stores only `schema_version`, `report_layout` and `activity_view` in a small local preference file keyed by a SHA-256 root-path hash. The target path, project name, findings and encryption seed are not stored in that file. Default storage is in CodeSpyglass-owned user configuration outside the target; `CODESPYGLASS_CONFIG_DIR` may select an absolute configuration folder. Locations inside the scanned checkout and linked preference files/directories are rejected. Interactive choices are remembered automatically; explicit flags are saved only when requested with `--save-project-preferences`. See [nested reporting](NESTED_PROJECTS.md).
+Report layout and activity presentation can be remembered for the canonical scan root. CodeSpyglass stores only `schema_version`, `report_layout` and `activity_view` in a small local preference file keyed by a SHA-256 root-path hash. The target path, project name, findings and encryption seed are not stored in that file. Default storage is in CodeSpyglass-owned user configuration outside the target; `CODESPYGLASS_CONFIG_DIR` may select an absolute configuration folder. Locations inside the scanned checkout and linked preference files/directories are rejected. Interactive choices are remembered automatically; explicit flags are saved only when requested with `--save-project-preferences`. See [nested reporting](NESTED_PROJECTS.md). Folder selection (which folders feed code metrics) is remembered the same way in a separate `<hash>.folders.json` file beside it: it holds only relative folder paths inside the project and whether each is checked, for folders that differ from the defaults. Reports and `results.json` list the project's relative folder and file paths with counts and reasons, never file contents.
 
 Nested history collection reads each exact local Git worktree independently, including child repositories when no root history exists. Shareable evidence includes repository names/relative paths, date windows, observed commits/file-change entries and account counts/concentration. Author names, emails, commit hashes and stable author pseudonyms do not appear in this activity block. Raw Git identity metadata is used transiently to count accounts and is not persisted in the result. Aggregate account counts stay null rather than being added across repositories. Disabling identity-based developer tracking does not suppress these anonymous repository observations.
 
@@ -71,6 +71,15 @@ The Markdown and JSON scan reports contain developer IDs and aggregate activity 
 An optional user-supplied mapping file can explicitly consolidate known author aliases. It is accepted only with identity encryption enabled; if it is under the scan root, it is excluded from CodeSpyglass file analyzers and its path is omitted from report scope. Original alias pairs are stored only in the encrypted identity map.
 
 To review identities, run `codespyglass decrypt-identities PATH/developer-identities.enc.json`. The tool prompts for the seed and writes decrypted CSV to standard output. Redirect that output only to a location approved for sensitive data. A wrong seed or modified artifact is rejected.
+
+## Declared AI authorship
+
+The [declared AI authorship](AI_ATTRIBUTION.md) section runs locally on every standard scan (not with `--minimal`) and makes no network request of its own.
+
+- **What is read:** each commit's author name and email, committer email, date and full message (`git log`), the source lines added per commit (`git log --numstat`), the list of files at HEAD and `git blame --porcelain -w` output for in-scope source files in checked folders. Git runs read-only with prompts, lazy fetching and optional locks disabled; scanned code is never executed. With the existing `--hosted` opt-in, the pull-request list already requested for the flow metrics also returns each pull request's branch name and up to ten label names; no new destination is contacted.
+- **What is stored:** counts, shares, ranges, states, repository paths, language names, the methodology and the assistant table's id/version/review date; per-developer rows only with developer tracking on, under the same pseudonymous labels as the contributor section.
+- **What is never stored:** commit messages or subjects, trailer values, author or committer names and emails, commit ids, branch names, label names and source text, in `results.json`, `report.html`, `report.md`, `evidence.html` or any other artifact. Messages and blame text are classified in memory and discarded.
+- **Developer tracking:** repository-level ratios store no identities and stay on with `--no-developer-tracking`; the per-developer breakdown is off with `--no-developer-tracking` and `--minimal`.
 
 ## Review before sharing report artifacts
 
@@ -134,3 +143,30 @@ from normalized evidence. Copies/temp outputs and tool installs stay outside the
 selected working folder. Native processes retain host privileges and are not an
 OS sandbox; network denial is not enforced. OSV advisory/license checks remain an
 explicit online metadata choice in the wizard. See [profiles](NATIVE_TOOLS.md).
+
+### Optional SonarQube Community Build
+
+Only when `sonarqube` is explicitly selected (`--extra-tool sonarqube` or by name in
+the guided setup):
+
+- **Network:** only the one-time `codespyglass tools prepare sonarqube` download
+  from binaries.sonarsource.com (about 0.9 GB, checked against SonarSource's
+  published SHA-256). A scan makes no internet requests: the SonarQube server binds
+  127.0.0.1, telemetry (`sonar.telemetry.enable=false`) and the update center
+  (`sonar.updatecenter.activate=false`) are off, the scanner does not download a
+  Java runtime, and nothing goes to SonarQube Cloud. Like the other native tools,
+  network denial is not enforced by the operating system.
+- **What is read:** a read-only copy of the selected text files in the system
+  temporary folder (SonarQube project configuration files and C#/VB.NET files are
+  left out). Git history, blame and author data are not read (`sonar.scm.disabled`).
+- **What is stored:** results.json, report.html and report.md keep SonarQube's
+  version, quality profiles and gate, measures, ratings, issue counts, and up to 100
+  issue rows with rule key, rule name, severity, software quality, relative path and
+  line number. Issue messages, source text, code flows, authors and raw logs are
+  never copied. The server's database, search index and logs live in the temporary
+  workspace and are deleted when the run ends; the report says whether deletion
+  succeeded.
+- **Credentials:** the one-time administrator password and analysis token exist
+  only in memory for the run; they are never printed, logged, written to a file or
+  put on a command line, and records are scrubbed for them before they are saved.
+

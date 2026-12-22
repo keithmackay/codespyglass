@@ -29,6 +29,7 @@ from codespyglass.models import AnalyzerStatus, Finding, MetricAssessment, Metri
 from codespyglass.priorities import PriorityAssessment, build_priority_assessments
 from codespyglass.renderers.advisory_details import advisory_anchor, render_advisory_preview
 from codespyglass.renderers.advisory_exceptions import exceptions_note, render_exceptions
+from codespyglass.renderers.ai_attribution import render_ai_attribution_html
 from codespyglass.renderers.brief import (
     BRIEF_SCRIPT,
     BRIEF_STYLE,
@@ -45,6 +46,7 @@ from codespyglass.renderers.evidence_explorer import (
     render_evidence_explorer,
 )
 from codespyglass.renderers.external_tools import EXTERNAL_TOOLS_STYLE, render_external_tool_results
+from codespyglass.renderers.folder_selection import html_section as folder_selection_html
 from codespyglass.renderers.json import render_results
 from codespyglass.renderers.line_units import format_kloc, format_line_prose
 from codespyglass.renderers.nearby_details import NEARBY_STYLE, render_nearby_details_script
@@ -63,6 +65,7 @@ from codespyglass.renderers.secrets_crypto import (
     render_secrets_crypto_html,
 )
 from codespyglass.renderers.section_navigation import NAVIGATION_STYLE, render_report_navigation
+from codespyglass.renderers.sonarqube import render_sonarqube_html
 from codespyglass.renderers.sortable_tables import (
     SORTABLE_TABLE_STYLE,
     render_sortable_tables_script,
@@ -747,6 +750,7 @@ def render_html_report(
         ),
         render_repository_activity(repository_activity, escape=_e),
         render_developer_activity(developer_activity, escape=_e),
+        render_ai_attribution_html(saved_header.get("ai_attribution"), escape=_e),
         render_priority_dashboard(
             priorities,
             escape=_e,
@@ -763,6 +767,7 @@ def render_html_report(
         ),
         render_language_scorecards(project_structure, escape=_e),
         render_external_tool_results(external_tool_runs or (), escape=_e),
+        render_sonarqube_html(saved_header.get("sonarqube"), escape=_e),
         render_missing_evidence(
             priorities,
             analyzers,
@@ -1417,6 +1422,7 @@ def render_html_report(
             f'<tr><th scope="row">Report files/folders excluded from scan</th><td>{_scope_list(scan_scope.excluded_output_paths)}</td></tr>',
             f'<tr><th scope="row">Supplied developer identity file inside this folder excluded from inventory</th><td>{"Yes (path omitted)" if scan_scope.identity_mapping_file_excluded else "Not applicable (no identity file supplied inside this folder)"}</td></tr>',
             "</tbody></table></div>",
+            folder_selection_html(saved_header.get("folder_selection")),
             "</section>",
             "</details>",
             '<section class="section" id="scoring" aria-labelledby="scoring-heading">',

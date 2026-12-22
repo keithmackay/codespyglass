@@ -1,0 +1,421 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:codespyglass:schema:ai-attribution:1.0",
+  "title": "CodeSpyglass declared AI authorship v1",
+  "description": "The top-level `ai_attribution` object in results.json (with `ai_attribution_contract_version`; absent with --minimal or when the repository section is not requested). Declared or attributable AI authorship, not true AI involvement: commits, surviving lines at HEAD and lines added in the window whose commit carries explicit AI attribution (trailers, footers, AI-agent accounts), and, with --hosted, pull requests with explicit attribution. Every ratio is a range: `lower_share` counts explicit attribution only and `upper_share` adds suggestive signals; a share is null when its count is zero (reported as '0 attributable', never 0%) or when nothing was measured (`result` = `not_available`). Null counts mean not measured, never zero. No commit messages, names, emails, commit ids, branch names, labels or source text; developers appear only as the developer report's pseudonymous aliases, and only when developer tracking is on. It feeds no grade or priority.",
+  "type": "object",
+  "required": [
+    "contract_version",
+    "status",
+    "reason",
+    "since",
+    "until",
+    "time_basis",
+    "elapsed_seconds",
+    "folder_selection_applied",
+    "developer_breakdown",
+    "commits",
+    "code_at_head",
+    "lines_added",
+    "pull_requests",
+    "languages",
+    "developers",
+    "repositories",
+    "repository_markers",
+    "thresholds",
+    "limits",
+    "methodology",
+    "limitations"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "contract_version": { "const": "1.0", "type": "string" },
+    "status": { "enum": ["completed", "partial", "skipped", "failed"] },
+    "reason": { "type": ["string", "null"], "maxLength": 2000 },
+    "since": { "$ref": "#/$defs/date" },
+    "until": { "$ref": "#/$defs/date" },
+    "time_basis": { "type": "string", "maxLength": 500 },
+    "elapsed_seconds": { "type": "number", "minimum": 0 },
+    "folder_selection_applied": { "type": "boolean" },
+    "developer_breakdown": { "enum": ["included", "off"] },
+    "commits": { "$ref": "#/$defs/commit_summary" },
+    "code_at_head": { "$ref": "#/$defs/head_summary" },
+    "lines_added": { "$ref": "#/$defs/ratio" },
+    "pull_requests": { "$ref": "#/$defs/pull_requests" },
+    "languages": { "type": "array", "items": { "$ref": "#/$defs/language" } },
+    "developers": { "type": "array", "items": { "$ref": "#/$defs/developer" } },
+    "repositories": { "type": "array", "items": { "$ref": "#/$defs/repository" } },
+    "repository_markers": { "type": "array", "items": { "$ref": "#/$defs/marker" } },
+    "thresholds": {
+      "type": "object",
+      "required": ["minimum_classified_lines", "minimum_authoring_commits"],
+      "additionalProperties": false,
+      "properties": {
+        "minimum_classified_lines": { "type": "integer", "minimum": 1 },
+        "minimum_authoring_commits": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "limits": {
+      "type": "object",
+      "additionalProperties": { "type": "number", "minimum": 0 }
+    },
+    "methodology": { "$ref": "#/$defs/methodology" },
+    "limitations": { "type": "array", "items": { "type": "string", "maxLength": 1000 } }
+  },
+  "$defs": {
+    "date": {
+      "type": ["string", "null"],
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+    },
+    "timestamp": {
+      "type": ["string", "null"],
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"
+    },
+    "count": { "type": ["integer", "null"], "minimum": 0 },
+    "share": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+    "result": { "enum": ["attributed", "none_attributable", "not_available"] },
+    "counts": {
+      "type": "object",
+      "additionalProperties": { "type": "integer", "minimum": 0 }
+    },
+    "ratio": {
+      "type": "object",
+      "required": [
+        "unit",
+        "result",
+        "denominator",
+        "explicit",
+        "suggestive",
+        "lower_share",
+        "upper_share",
+        "classified",
+        "observed",
+        "classified_share"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "unit": { "enum": ["commits", "lines", "pull_requests"] },
+        "result": { "$ref": "#/$defs/result" },
+        "denominator": { "$ref": "#/$defs/count" },
+        "explicit": { "$ref": "#/$defs/count" },
+        "suggestive": { "$ref": "#/$defs/count" },
+        "lower_share": { "$ref": "#/$defs/share" },
+        "upper_share": { "$ref": "#/$defs/share" },
+        "classified": { "$ref": "#/$defs/count" },
+        "observed": { "$ref": "#/$defs/count" },
+        "classified_share": { "$ref": "#/$defs/share" }
+      }
+    },
+    "commit_summary": {
+      "type": "object",
+      "required": [
+        "unit",
+        "result",
+        "denominator",
+        "explicit",
+        "suggestive",
+        "lower_share",
+        "upper_share",
+        "classified",
+        "observed",
+        "classified_share",
+        "automation_commits",
+        "merge_commits_excluded",
+        "unclassifiable_commits",
+        "squash_merge_like_commits",
+        "by_signal",
+        "by_assistant"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "unit": { "enum": ["commits"] },
+        "result": { "$ref": "#/$defs/result" },
+        "denominator": { "$ref": "#/$defs/count" },
+        "explicit": { "$ref": "#/$defs/count" },
+        "suggestive": { "$ref": "#/$defs/count" },
+        "lower_share": { "$ref": "#/$defs/share" },
+        "upper_share": { "$ref": "#/$defs/share" },
+        "classified": { "$ref": "#/$defs/count" },
+        "observed": { "$ref": "#/$defs/count" },
+        "classified_share": { "$ref": "#/$defs/share" },
+        "automation_commits": { "type": "integer", "minimum": 0 },
+        "merge_commits_excluded": { "type": "integer", "minimum": 0 },
+        "unclassifiable_commits": { "type": "integer", "minimum": 0 },
+        "squash_merge_like_commits": { "type": "integer", "minimum": 0 },
+        "by_signal": {
+          "type": "object",
+          "required": [
+            "co_author_trailer",
+            "assistant_trailer",
+            "generated_footer",
+            "ai_agent_author",
+            "unlisted_bot_author",
+            "unlisted_bot_co_author",
+            "unnamed_ai_footer"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "co_author_trailer": { "type": "integer", "minimum": 0 },
+            "assistant_trailer": { "type": "integer", "minimum": 0 },
+            "generated_footer": { "type": "integer", "minimum": 0 },
+            "ai_agent_author": { "type": "integer", "minimum": 0 },
+            "unlisted_bot_author": { "type": "integer", "minimum": 0 },
+            "unlisted_bot_co_author": { "type": "integer", "minimum": 0 },
+            "unnamed_ai_footer": { "type": "integer", "minimum": 0 }
+          }
+        },
+        "by_assistant": { "$ref": "#/$defs/assistant_counts" }
+      }
+    },
+    "assistant_counts": {
+      "type": "object",
+      "additionalProperties": { "type": "integer", "minimum": 0 }
+    },
+    "head_summary": {
+      "type": "object",
+      "required": [
+        "unit",
+        "result",
+        "denominator",
+        "explicit",
+        "suggestive",
+        "lower_share",
+        "upper_share",
+        "classified",
+        "observed",
+        "classified_share",
+        "head_lines",
+        "outside_window_lines",
+        "boundary_lines",
+        "unread_commit_lines",
+        "automation_lines",
+        "files_in_scope",
+        "files_read",
+        "files_not_read"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "unit": { "enum": ["lines"] },
+        "result": { "$ref": "#/$defs/result" },
+        "denominator": { "$ref": "#/$defs/count" },
+        "explicit": { "$ref": "#/$defs/count" },
+        "suggestive": { "$ref": "#/$defs/count" },
+        "lower_share": { "$ref": "#/$defs/share" },
+        "upper_share": { "$ref": "#/$defs/share" },
+        "classified": { "$ref": "#/$defs/count" },
+        "observed": { "$ref": "#/$defs/count" },
+        "classified_share": { "$ref": "#/$defs/share" },
+        "head_lines": { "$ref": "#/$defs/count" },
+        "outside_window_lines": { "$ref": "#/$defs/count" },
+        "boundary_lines": { "$ref": "#/$defs/count" },
+        "unread_commit_lines": { "$ref": "#/$defs/count" },
+        "automation_lines": { "$ref": "#/$defs/count" },
+        "files_in_scope": { "$ref": "#/$defs/count" },
+        "files_read": { "$ref": "#/$defs/count" },
+        "files_not_read": { "$ref": "#/$defs/count" }
+      }
+    },
+    "pull_requests": {
+      "type": "object",
+      "required": [
+        "status",
+        "reason",
+        "providers",
+        "ratio",
+        "automation",
+        "by_signal",
+        "by_assistant",
+        "repositories"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "status": { "enum": ["completed", "partial", "not_available"] },
+        "reason": { "type": ["string", "null"], "maxLength": 2000 },
+        "providers": {
+          "type": "array",
+          "items": { "enum": ["github", "azure-devops"] }
+        },
+        "ratio": { "$ref": "#/$defs/ratio" },
+        "automation": { "$ref": "#/$defs/count" },
+        "by_signal": {
+          "type": "object",
+          "required": ["ai_agent_author", "agent_branch", "ai_label", "unlisted_bot_author"],
+          "additionalProperties": false,
+          "properties": {
+            "ai_agent_author": { "type": "integer", "minimum": 0 },
+            "agent_branch": { "type": "integer", "minimum": 0 },
+            "ai_label": { "type": "integer", "minimum": 0 },
+            "unlisted_bot_author": { "type": "integer", "minimum": 0 }
+          }
+        },
+        "by_assistant": { "$ref": "#/$defs/assistant_counts" },
+        "repositories": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["path", "provider", "status", "reason", "ratio", "coverage"],
+            "additionalProperties": false,
+            "properties": {
+              "path": { "type": "string", "maxLength": 4096 },
+              "provider": { "type": "string", "maxLength": 100 },
+              "status": { "type": "string", "maxLength": 40 },
+              "reason": { "type": ["string", "null"], "maxLength": 2000 },
+              "ratio": { "$ref": "#/$defs/ratio" },
+              "coverage": { "type": "array", "items": { "type": "object" } }
+            }
+          }
+        }
+      }
+    },
+    "language": {
+      "type": "object",
+      "required": ["language", "code_at_head", "lines_added"],
+      "additionalProperties": false,
+      "properties": {
+        "language": { "type": "string", "maxLength": 200 },
+        "code_at_head": { "$ref": "#/$defs/ratio" },
+        "lines_added": { "$ref": "#/$defs/ratio" }
+      }
+    },
+    "developer": {
+      "type": "object",
+      "required": ["developer_id", "label", "sample", "commits", "code_at_head"],
+      "additionalProperties": false,
+      "properties": {
+        "developer_id": { "type": "string", "pattern": "^dev[0-9]{2,}$" },
+        "label": { "type": "string", "pattern": "^dev [0-9]{2,}$" },
+        "sample": { "enum": ["measured", "not_enough_history"] },
+        "commits": { "$ref": "#/$defs/ratio" },
+        "code_at_head": { "$ref": "#/$defs/ratio" }
+      }
+    },
+    "repository": {
+      "type": "object",
+      "required": [
+        "path",
+        "state",
+        "status",
+        "reason",
+        "commits_read",
+        "first_commit_at",
+        "last_commit_at",
+        "shallow",
+        "partial_clone",
+        "commit_limit_reached",
+        "file_limit_reached",
+        "line_limit_reached",
+        "timed_out",
+        "lines_measured",
+        "commits",
+        "code_at_head",
+        "lines_added"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "path": { "type": "string", "maxLength": 4096 },
+        "state": {
+          "enum": [
+            "completed",
+            "shallow",
+            "limit_reached",
+            "timed_out",
+            "partial_clone",
+            "history_unavailable",
+            "skipped"
+          ]
+        },
+        "status": { "enum": ["completed", "partial", "skipped"] },
+        "reason": { "type": ["string", "null"], "maxLength": 4000 },
+        "commits_read": { "$ref": "#/$defs/count" },
+        "first_commit_at": { "$ref": "#/$defs/timestamp" },
+        "last_commit_at": { "$ref": "#/$defs/timestamp" },
+        "shallow": { "type": ["boolean", "null"] },
+        "partial_clone": { "type": "boolean" },
+        "commit_limit_reached": { "type": "boolean" },
+        "file_limit_reached": { "type": "boolean" },
+        "line_limit_reached": { "type": "boolean" },
+        "timed_out": { "type": "boolean" },
+        "lines_measured": { "type": "boolean" },
+        "commits": { "$ref": "#/$defs/ratio" },
+        "code_at_head": { "$ref": "#/$defs/ratio" },
+        "lines_added": { "$ref": "#/$defs/ratio" }
+      }
+    },
+    "marker": {
+      "type": "object",
+      "required": ["id", "label", "repositories"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string", "maxLength": 40 },
+        "label": { "type": "string", "maxLength": 200 },
+        "repositories": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "methodology": {
+      "type": "object",
+      "required": [
+        "measures",
+        "signals",
+        "excluded_signals",
+        "bands",
+        "blind_spots",
+        "assistant_table",
+        "update_path"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "measures": { "type": "string", "maxLength": 1000 },
+        "signals": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "band", "strength", "shows", "cannot_show"],
+            "additionalProperties": false,
+            "properties": {
+              "id": { "type": "string", "maxLength": 60 },
+              "band": { "enum": ["explicit", "suggestive", "context"] },
+              "strength": { "type": "string", "maxLength": 60 },
+              "shows": { "type": "string", "maxLength": 1000 },
+              "cannot_show": { "type": "string", "maxLength": 1000 }
+            }
+          }
+        },
+        "excluded_signals": { "type": "array", "items": { "type": "string", "maxLength": 1000 } },
+        "bands": {
+          "type": "object",
+          "required": ["lower_bound", "upper_bound", "zero"],
+          "additionalProperties": false,
+          "properties": {
+            "lower_bound": { "type": "string", "maxLength": 1000 },
+            "upper_bound": { "type": "string", "maxLength": 1000 },
+            "zero": { "type": "string", "maxLength": 1000 }
+          }
+        },
+        "blind_spots": { "type": "array", "items": { "type": "string", "maxLength": 1000 } },
+        "assistant_table": {
+          "type": "object",
+          "required": ["id", "version", "reviewed", "assistants"],
+          "additionalProperties": false,
+          "properties": {
+            "id": { "type": "string", "maxLength": 200 },
+            "version": { "type": "string", "maxLength": 20 },
+            "reviewed": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+            "assistants": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["id", "label"],
+                "additionalProperties": false,
+                "properties": {
+                  "id": { "type": "string", "pattern": "^[a-z0-9-]{1,40}$" },
+                  "label": { "type": "string", "maxLength": 80 }
+                }
+              }
+            }
+          }
+        },
+        "update_path": { "type": "string", "maxLength": 1000 }
+      }
+    }
+  }
+}

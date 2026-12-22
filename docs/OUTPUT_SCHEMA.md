@@ -96,6 +96,47 @@ clean results or contribute to native CodeSpyglass grades. OSV uses its existing
 advisory/license evidence rather than duplicating findings. See [native tool
 profiles](NATIVE_TOOLS.md).
 
+## SonarQube contract 1.0
+
+When `--extra-tool sonarqube` is selected, results.json adds
+`sonarqube_contract_version: "1.0"` and a top-level `sonarqube` block
+([schema](../schemas/sonarqube-section-v1.schema.json)); the matching
+`external_tool_runs` entry (`tool_id: "sonarqube"`) keeps only the run summary and
+has no findings. The block holds SonarQube's own values, never CodeSpyglass grades:
+
+- `status` (`completed`, `partial`, `skipped`, `failed`) and an owned `reason`
+  (for example "SonarQube not run: Java 21 or newer not found");
+- `tool` (pinned and server-reported version, scanner version, licenses), `java`
+  (`found`, `missing` or `too_old`, major version, source `bundled`, `JAVA_HOME` or
+  `PATH`, never a path) and `rule_set` (quality profile names per language and the
+  quality gate name);
+- `quality_gate` (`OK`, `WARN`, `ERROR`, `NONE` or `not_available`, with conditions)
+  and `ratings` (SonarQube's A to E reliability, security, maintainability and
+  security-review ratings, with `basis` `multi_quality_rules` or
+  `standard_experience`);
+- `metrics`: numeric SonarQube measures by key where reported: `bugs`,
+  `vulnerabilities`, `security_hotspots`, `security_hotspots_reviewed`,
+  `code_smells`, `sqale_index` (minutes), `sqale_debt_ratio`, the
+  `software_quality_*` issue counts, remediation effort and debt ratio,
+  `duplicated_lines_density`, `duplicated_lines`, `duplicated_blocks`,
+  `duplicated_files`, `ncloc`, `lines`, `files`, `functions`, `classes`,
+  `statements`, `complexity`, `cognitive_complexity`, `comment_lines_density`, and
+  `coverage`, `lines_to_cover`, `uncovered_lines` only when a coverage report was
+  imported;
+- `coverage` (`measured` or `not_available`, percent, number of report files);
+- `languages`: per language, the selected-file count, coverage state
+  (`analysed_from_source`, `analysed_without_binaries`, `skipped_needs_build`,
+  `not_in_community_build`, `measured_only`) and SonarQube's lines of code;
+- `issues`: complete `total` and facet counts (`by_severity` on the `impact` or
+  `legacy` scale, `by_type`, `by_software_quality`, `by_language`), `top_rules` (up
+  to 20), and at most `row_limit` (100) `rows`, most severe first, each with rule
+  key and name, severity, legacy severity, type, software qualities, relative path
+  and line. `rows_complete` says whether every issue is listed. No issue messages,
+  source text, flows or authors;
+- `analysis_warnings` (owned summaries, never SonarQube's text), `snapshot` counts,
+  `timings`, `cleanup` (`deleted` or `failed`), and the fixed `data_handling`,
+  `edition_limits` and `comparison_notes` texts plus run `limitations`.
+
 ## Developer activity contract 1.0
 
 `developer_activity_contract_version` identifies the optional structured
@@ -342,6 +383,14 @@ Each vulnerability record retains `advisory_id`, `aliases`, ecosystem/package/ve
 | `code_origin_reason` | String or null | The classifier's reason, for example "Conventional third-party dependency directory." or "Declared vendored path (--vendored)." |
 
 Dependency records carry the same additive `origin` field (`vendored` only when no source manifest is in team or unknown-origin code and at least one is vendored). Lockfiles in vendored and generated folders are in the dependency and advisory scope; only `--exclude`, hidden-folder rules, default-ignored folders and the scan's own output leave a manifest out. The top-level `vulnerability_origin_counts` object gives `{first_party, vendored}` record counts, `vulnerability_code_origin_counts` gives `{team, vendored, generated, unknown}` counts of the same records, and `scope.vendored_patterns` lists the declared globs. These are additive within `schema_version: "1.0"`; records written before them have no `origin` and mean first-party, and records without `code_origin` predate the label.
+
+## Folder selection contract 1.0
+
+`folder_selection` ([schema](../schemas/folder-selection-v1.schema.json), `folder_selection_contract_version: "1.0"`) records which folders fed the code metrics (issue #161). `entries` lists the scan root's folders and files so the pre-flight tree can be rebuilt: every row has `path` (relative POSIX, `.` for the root), `type` (`folder` or `file`), `parent`, `checked` and `default_checked`; folder rows add `category` (`tests`, `build`, `vendored`, `hidden` or null), `reason` (why it is unchecked by default), `user_changed`, `decision` (`default`, `inherited`, `folder_flag`, `interactive`, `category_flag`, `saved` or `root`), `file_count` and `line_count` (nonblank lines, subtree totals), `line_count_complete`, `direct_file_count`, `contents_listed` (false for dependency, cache and build-output folders that were counted but not walked) and `file_count_capped`; file rows add `line_count`. Files in hidden folders are listed only when discovery admits them. `summary` gives folder counts and the files and lines left out, overall, by category and by default; `kept_inputs` names unchecked folders that purpose-built checks still read with counts by kind (`dependency_manifest`, `ci`, `infrastructure`, `test_presence`); `choices` echoes the flags, counts of guided and remembered choices and any `unmatched` patterns; `notes` states that Git history is not path-scoped and that the secret review reads every folder. `listing` bounds the size: above 20,000 rows file rows are dropped, above 10,000 folders only the shallowest folders plus every unchecked folder and its parents are kept, and `compacted`, `complete` and `notes` say so. `status` is `partial` when the walk stopped at 50,000 folders. No file contents are recorded. Analyzer `folder_selection` carries the same summary in its status message. The `files` inventory, `language_analysis` (apart from CI and infrastructure files kept for their checks) and the code metrics cover checked folders only; `dependencies`, advisories, licences and `secrets_crypto_review` still cover every in-scope folder.
+
+## AI attribution contract 1.0
+
+`ai_attribution` ([schema](../schemas/ai-attribution-v1.schema.json), `ai_attribution_contract_version: "1.0"`) reports declared or attributable AI authorship (issue #166), not true AI involvement; see [AI_ATTRIBUTION.md](AI_ATTRIBUTION.md). It is present unless `--minimal` was used or the `repository` section was not requested, and it feeds no grade or priority. It has `status` (`completed`, `partial`, `skipped` or `failed`), a nullable `reason`, `since`, `until`, `time_basis`, `elapsed_seconds`, `folder_selection_applied`, `developer_breakdown` (`included` or `off`), the four measures `commits`, `code_at_head`, `lines_added` and `pull_requests`, plus `languages`, `developers`, `repositories`, `repository_markers`, `thresholds`, `limits`, `methodology` and `limitations`. Every ratio object has `unit` (`commits`, `lines` or `pull_requests`), `result` (`attributed`, `none_attributable` or `not_available`), `denominator`, `explicit` (lower-bound numerator), `suggestive` (added for the upper bound), `lower_share`, `upper_share`, `classified`, `observed` and `classified_share`. A share is null when its count is zero (shown as "0 attributable", never 0%) or nothing was measured; null counts mean not measured. `commits` adds `automation_commits` (non-AI bots, in neither bound), `merge_commits_excluded`, `unclassifiable_commits`, `squash_merge_like_commits`, `by_signal` and `by_assistant`; `code_at_head` adds `head_lines`, `outside_window_lines`, `boundary_lines`, `unread_commit_lines`, `automation_lines`, `files_in_scope`, `files_read` and `files_not_read`. `pull_requests` has `status` (`not_available` without `--hosted`), `reason`, `providers`, `ratio`, `automation`, `by_signal`, `by_assistant` and per-repository rows with the hosted pull-request `coverage` records. Repository rows add `path`, `state` (`completed`, `shallow`, `limit_reached`, `timed_out`, `partial_clone`, `history_unavailable` or `skipped`), `status`, `reason`, `commits_read`, first/last UTC commit times and the `shallow`, `partial_clone`, `commit_limit_reached`, `file_limit_reached`, `line_limit_reached`, `timed_out` and `lines_measured` flags. Developer rows (only with developer tracking) carry the contributor section's `developer_id` and `label`, `sample` and `commits`/`code_at_head` ratios whose shares are null below the line-rework thresholds. `methodology` lists each signal's band, strength and what it can and cannot show, the excluded signals, the confidence of each band, the blind spots and the versioned assistant table. No commit messages, names, emails, commit ids, branch or label names or source text are stored. The hosted `pull_requests` flow summary gains an additive `ai_attribution` count object (`total`, `explicit`, `suggestive`, `automation`, `by_signal`, `by_assistant`).
 
 ## Secret and cryptography review origins
 

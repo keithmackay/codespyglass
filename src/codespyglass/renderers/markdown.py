@@ -27,17 +27,20 @@ from codespyglass.priorities import (
     build_priority_assessments,
 )
 from codespyglass.renderers.advisory_exceptions import accepted_count, exceptions_markdown
+from codespyglass.renderers.ai_attribution import render_ai_attribution_markdown
 from codespyglass.renderers.composition_formats import (
     FORMAT_GROUPING_DESCRIPTION,
     group_composition_formats,
 )
 from codespyglass.renderers.developer_rework import render_rework_markdown
+from codespyglass.renderers.folder_selection import markdown_lines as folder_selection_markdown
 from codespyglass.renderers.line_units import LINE_UNITS_NOTE, format_kloc, format_line_prose
 from codespyglass.renderers.markdown_brief import render_markdown_brief
 from codespyglass.renderers.markdown_text import escape_markdown, inline_code
 from codespyglass.renderers.origin_labels import origin_text
 from codespyglass.renderers.priority_dashboard import priority_anchor
 from codespyglass.renderers.secrets_crypto import render_secrets_crypto_markdown
+from codespyglass.renderers.sonarqube import render_sonarqube_markdown, sonarqube_block
 from codespyglass.renderers.work_estimate import work_estimate_markdown
 from codespyglass.run_contact import RunContact, mailto_href
 from codespyglass.sql_dialect_inference import scope_dialect_text
@@ -585,6 +588,8 @@ def render_report(
     work_mix_estimate: Mapping[str, Any] | None = None,
     insights: Mapping[str, Any] | None = None,
     secrets_crypto: Mapping[str, Any] | None = None,
+    folder_selection: Mapping[str, Any] | None = None,
+    ai_attribution: Mapping[str, Any] | None = None,
 ) -> str:
     if project_structure is None:
         project_structure = build_project_composition(
@@ -677,6 +682,7 @@ def render_report(
                 "",
             ]
         )
+        lines.extend(render_sonarqube_markdown(sonarqube_block(external_tool_runs)))
     if developer_activity is not None:
         lines.extend(
             [
@@ -706,6 +712,7 @@ def render_report(
         )
         lines.append("")
         lines.extend(render_rework_markdown(developer_activity.get("rework")))
+    lines.extend(render_ai_attribution_markdown(ai_attribution))
     if composition_graph is not None:
         graph_coverage = composition_graph.get("coverage", {})
         lines.extend(
@@ -810,6 +817,7 @@ def render_report(
                 else "none"
             ),
             "",
+            *folder_selection_markdown(folder_selection),
             "## Language inventory",
             "",
             "| Language | Files | LOC |",

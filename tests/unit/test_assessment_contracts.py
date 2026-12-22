@@ -13,6 +13,7 @@ import pytest
 from codespyglass.assessment_models import (
     ERROR_CODES,
     NATIVE_TOOL_IDS,
+    PROFILE_TOOL_IDS,
     STAGE_STATES,
     WEB_TOOL_IDS,
     AssessmentPlan,
@@ -215,8 +216,9 @@ def test_packaged_schema_matches_model_fields_and_public_registries(tmp_path):
     assert schema["$schema"].endswith("2020-12/schema")
     assert definitions["Profile"]["properties"]["sections"]["items"]["enum"] == list(SECTION_IDS)
     assert definitions["Profile"]["properties"]["selected_tools"]["items"]["enum"] == list(
-        NATIVE_TOOL_IDS
+        PROFILE_TOOL_IDS
     )
+    assert PROFILE_TOOL_IDS == (*NATIVE_TOOL_IDS, "sonarqube")
     assert definitions["WebsiteTarget"]["properties"]["tools"]["items"]["enum"] == list(
         WEB_TOOL_IDS
     )
@@ -247,7 +249,7 @@ def test_packaged_schema_matches_model_fields_and_public_registries(tmp_path):
         in ({"const": "extras"}, {"const": "website"})
         for rule in implications
     )
-    assert len(implications) == len(NATIVE_TOOL_IDS)
+    assert len(implications) == len(PROFILE_TOOL_IDS)
 
 
 def test_section_chooser_cancels_and_does_not_require_repository_for_website():

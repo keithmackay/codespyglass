@@ -1,0 +1,163 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:codespyglass:schema:folder-selection:1.0",
+  "title": "CodeSpyglass folder selection v1.0",
+  "description": "The results.json `folder_selection` block (issue #161), next to `folder_selection_contract_version: \"1.0\"`. It lists the scan root's folders and files with each folder's checked state, so the pre-flight folder tree can be rebuilt: code metrics used only checked folders. It holds relative paths, counts and fixed reasons only; never file contents. Large trees are bounded and `listing.compacted` says so.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "status", "precedence", "categories", "choices", "summary", "kept_inputs", "notes", "listing", "entries"],
+  "properties": {
+    "version": {"const": "1.0"},
+    "status": {"enum": ["completed", "partial"], "description": "`partial` when the folder walk stopped at its folder limit."},
+    "precedence": {
+      "description": "Highest first: an explicit folder choice (--include-folder/--exclude-folder or the guided tree), a category flag, a remembered choice for this scan root, then the default.",
+      "type": "array",
+      "items": {"enum": ["folder_choice", "category_flag", "saved", "default"]}
+    },
+    "categories": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tests", "build", "vendored", "hidden"],
+      "properties": {
+        "tests": {"type": "string"},
+        "build": {"type": "string"},
+        "vendored": {"type": "string"},
+        "hidden": {"type": "string"}
+      }
+    },
+    "choices": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["include_folders", "exclude_folders", "include_categories", "exclude_categories", "interactive_folders", "saved_folders", "unmatched"],
+      "properties": {
+        "include_folders": {"type": "array", "items": {"type": "string"}},
+        "exclude_folders": {"type": "array", "items": {"type": "string"}},
+        "include_categories": {"type": "array", "items": {"enum": ["tests", "build", "vendored"]}},
+        "exclude_categories": {"type": "array", "items": {"enum": ["tests", "build", "vendored"]}},
+        "interactive_folders": {"type": "integer", "minimum": 0},
+        "saved_folders": {"type": "integer", "minimum": 0},
+        "unmatched": {"type": "array", "items": {"type": "string"}, "description": "Folder choices that matched no folder."}
+      }
+    },
+    "summary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["folders_total", "folders_checked", "folders_unchecked", "folders_unchecked_by_default", "folders_changed_by_user", "removed", "removed_by_category", "removed_by_default", "hidden_folders_left_to_discovery"],
+      "properties": {
+        "folders_total": {"type": "integer", "minimum": 0},
+        "folders_checked": {"type": "integer", "minimum": 0},
+        "folders_unchecked": {"type": "integer", "minimum": 0},
+        "folders_unchecked_by_default": {"type": "integer", "minimum": 0},
+        "folders_changed_by_user": {"type": "integer", "minimum": 0},
+        "removed": {"$ref": "#/$defs/Removed"},
+        "removed_by_category": {"type": "object", "additionalProperties": {"$ref": "#/$defs/Removed"}},
+        "removed_by_default": {"$ref": "#/$defs/Removed"},
+        "hidden_folders_left_to_discovery": {"type": "integer", "minimum": 0}
+      }
+    },
+    "kept_inputs": {
+      "description": "Unchecked folders whose files purpose-built checks still read, with counts by kind.",
+      "type": "array",
+      "items": {"$ref": "#/$defs/KeptInput"}
+    },
+    "notes": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["git_history", "secret_review"],
+      "properties": {
+        "git_history": {"type": "string"},
+        "secret_review": {"type": "string"}
+      }
+    },
+    "listing": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["complete", "compacted", "folders_total", "folders_listed", "files_total", "files_listed", "max_entries", "symlinks_skipped", "user_excluded_folders", "notes"],
+      "properties": {
+        "complete": {"type": "boolean"},
+        "compacted": {"type": "boolean", "description": "True when folder or file rows were left out to bound the size; `notes` says which."},
+        "folders_total": {"type": "integer", "minimum": 0},
+        "folders_listed": {"type": "integer", "minimum": 0},
+        "files_total": {"type": "integer", "minimum": 0},
+        "files_listed": {"type": "integer", "minimum": 0},
+        "max_entries": {"type": "integer", "minimum": 1},
+        "symlinks_skipped": {"type": "integer", "minimum": 0},
+        "user_excluded_folders": {"type": "integer", "minimum": 0},
+        "notes": {"type": "array", "items": {"type": "string"}}
+      }
+    },
+    "entries": {
+      "type": "array",
+      "items": {"oneOf": [{"$ref": "#/$defs/FolderEntry"}, {"$ref": "#/$defs/FileEntry"}]}
+    }
+  },
+  "$defs": {
+    "Removed": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["folders", "files", "lines", "lines_complete", "folders_not_line_counted"],
+      "properties": {
+        "folders": {"type": "integer", "minimum": 0},
+        "files": {"type": "integer", "minimum": 0},
+        "lines": {"type": "integer", "minimum": 0, "description": "Nonblank lines in the folders whose lines were counted."},
+        "lines_complete": {"type": "boolean"},
+        "folders_not_line_counted": {"type": "integer", "minimum": 0, "description": "Dependency, cache and build-output folders whose files were counted but not read."}
+      }
+    },
+    "KeptInput": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "category", "files_by_kind", "reason"],
+      "properties": {
+        "path": {"type": "string"},
+        "category": {"type": ["string", "null"]},
+        "files_by_kind": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "dependency_manifest": {"type": "integer", "minimum": 0},
+            "ci": {"type": "integer", "minimum": 0},
+            "infrastructure": {"type": "integer", "minimum": 0},
+            "test_presence": {"type": "integer", "minimum": 0}
+          }
+        },
+        "reason": {"type": "string"}
+      }
+    },
+    "FolderEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "type", "parent", "checked", "default_checked", "category", "reason", "user_changed", "decision", "file_count", "line_count", "line_count_complete", "direct_file_count", "contents_listed", "file_count_capped"],
+      "properties": {
+        "path": {"type": "string", "description": "Relative POSIX path; `.` is the scan root."},
+        "type": {"const": "folder"},
+        "parent": {"type": ["string", "null"]},
+        "checked": {"type": "boolean"},
+        "default_checked": {"type": "boolean"},
+        "category": {"enum": ["tests", "build", "vendored", "hidden", null]},
+        "reason": {"type": ["string", "null"], "description": "Why the folder is unchecked by default; null when it is checked by default."},
+        "user_changed": {"type": "boolean"},
+        "decision": {"enum": ["root", "default", "inherited", "folder_flag", "interactive", "category_flag", "saved"]},
+        "file_count": {"type": "integer", "minimum": 0},
+        "line_count": {"type": "integer", "minimum": 0},
+        "line_count_complete": {"type": "boolean"},
+        "direct_file_count": {"type": "integer", "minimum": 0},
+        "contents_listed": {"type": "boolean", "description": "False for dependency, cache and build-output folders that were counted but not walked."},
+        "file_count_capped": {"type": "boolean"}
+      }
+    },
+    "FileEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "type", "parent", "checked", "default_checked", "line_count"],
+      "properties": {
+        "path": {"type": "string"},
+        "type": {"const": "file"},
+        "parent": {"type": "string"},
+        "checked": {"type": "boolean"},
+        "default_checked": {"type": "boolean"},
+        "line_count": {"type": ["integer", "null"], "minimum": 0}
+      }
+    }
+  }
+}
