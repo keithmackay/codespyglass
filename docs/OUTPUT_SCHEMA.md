@@ -6,7 +6,7 @@ Results written before the product rename (2026-12-18) carry `codescan_version` 
 
 - `report.html`: self-contained offline reader report organized as **1. Composition; 2. Analysis; 3. What is missing**. System/project/language composition and LOC percentages appear before five-point metric priorities. Grades 1–3 show the observed problem, next action and drilldown; grades 4–5 and supporting technical records start collapsed; information gaps are collected in the third section. Metric details include conditional improvement targets, five criteria, coverage and at most ten path/measurement/package examples. Metric ratings are not blended into a score; the opening brief's area grades and overall grade are a separate heuristic roll-up (see [EXECUTIVE_BRIEF.md](EXECUTIVE_BRIEF.md)). The main page keeps selected component datasets and nearby metric/finding detail. Its top navigation uses existing five-point rating colors for the most urgent rated metric in each supported section; descriptive/unrated sections are grey. Complete data exploration is on the linked evidence page. The static priority overview remains readable with JavaScript disabled.
 - `evidence.html`: self-contained offline complete evidence browser, embedding the exact normalized JSON with search, filters, paging, structured details, local JSON loading/reset and downloads. Main-report dataset links can select a section/filter through a safe encoded URL fragment. No sibling JSON fetch or external assets are required; Assessment and Action plan links return to the report bundle.
-- `report.md`: starts, right after its header, with the executive brief built from the same `insights.brief` data as `report.html` (overall grade and verdict with the unmeasured-areas caveat, the eight-area scorecard table, What is good, Biggest risks, Fix in this order with why, how, at most five start-here examples and an evidence link, each area's To reach A steps with Now and A-level lines, and what the scan did not measure, including hosted evidence not collected and why); when no brief exists it says the brief is unavailable and why. Evidence links go to the matching metric section in `report.md`, otherwise to `report.html`. The rest is a text presentation of the same three-part flow, with system/project/language composition first, priorities and language-specific metric rows second, and missing evidence third; supporting findings, scope/profile, per-artifact coverage, dependency/advisory/license summaries, analyzer outcomes and limitations follow. It preserves grade labels and ungraded evidence gaps without deriving a separate score. It stays a readable summary on large repositories: each finding lists at most its first 20 evidence records (the order `report.html` shows them) with a count and link for the rest, priority examples are bounded the same way, and advisory and licence tables show at most 200 rows with a count and pointer to `evidence.html` and `results.json`.
+- `report.md`: starts, right after its header, with the executive brief built from the same `insights.brief` data as `report.html` (overall grade and verdict with the unmeasured-areas caveat, the eight-area scorecard table, What is good, Biggest risks, Fix in this order with why, how, at most five start-here examples and an evidence link, each area's Best practices steps with Now and Best practices lines (Code health and Dependencies show a dash instead of a grade and list last), and what the scan did not measure, including hosted evidence not collected and why); when no brief exists it says the brief is unavailable and why. Evidence links go to the matching metric section in `report.md`, otherwise to `report.html`. The rest is a text presentation of the same three-part flow, with system/project/language composition first, priorities and language-specific metric rows second, and missing evidence third; supporting findings, scope/profile, per-artifact coverage, dependency/advisory/license summaries, analyzer outcomes and limitations follow. It preserves grade labels and ungraded evidence gaps without deriving a separate score. It stays a readable summary on large repositories: each finding lists at most its first 20 evidence records (the order `report.html` shows them) with a count and link for the rest, priority examples are bounded the same way, and advisory and licence tables show at most 200 rows with a count and pointer to `evidence.html` and `results.json`.
 - `findings.md`: every finding with its complete evidence list, grouped by category, with an anchor per finding that `report.md` links to. It can be large; `results.json` holds the same evidence as structured data.
 - `files.csv`: original columns `path`, `language`, `loc`, `blank_lines`, `bytes`, and `is_binary`, followed by additive `file_format`, `file_category`, `file_category_label` and `classification_basis`, sorted by relative path.
 - `results.json`: normalized evidence with outer `schema_version: "1.0"`, scan ID/version, UTC timestamps, root label, scope/profile, analyzer statuses, findings, dependency/advisory/license records, application-layer classifications and file inventory. It retains legacy score-free `metric_assessments` plus their independent `metric_assessment_contract_version: "1.0"`, and adds `priority_assessments` with separate `priority_assessment_contract_version: "1.0"`. It also adds `project_structure_contract_version: "1.0"`, `project_structure` and `repository_activity`. These independently scoped priority, project/activity and language contracts are described below. Application-layer records retain relative paths, classifier/rule IDs, confidence and basis. Scope records user excludes, in-root output exclusion and sensitive developer-mapping exclusion. Vulnerabilities preserve supplied affected-range events, fixed versions and advisory timestamps, and expose validated CVE IDs and canonical overview links as described below.
@@ -138,6 +138,31 @@ monthly counts reconcile to the annual row. Coverage includes a versioned
 empty commits). Only final trailers and exact published identities classify AI;
 no collected trailer identities or bodies are serialized. Absence is not proof
 of no AI. See [rate formulas and interpretation](DEVELOPER_ACTIVITY.md).
+
+The additive line-rework revision adds `developer_activity.rework`
+([schema](../schemas/developer-rework-v1.schema.json), its own
+`contract_version: "1.0"`). It is present only when developer tracking ran. It
+has `status` (`completed`, `partial`, `skipped` or `failed`), a nullable
+`reason`, `window_days`, `since`, `until`, `time_basis`, `definitions`,
+`thresholds`, `limits`, a versioned `bot_classifier`, `totals`, `developers`,
+`repositories`, `languages`, `noise` and `limitations`. Every metric row has
+`authored_lines`, `authoring_commits`, `classified_lines`, `pending_lines`,
+`untracked_lines`, `self_reworked_lines`, `others_reworked_lines`,
+`bot_reworked_lines` (part of others), `revert_reworked_lines`,
+`long_lived_lines`, the three shares `self_rework_share`, `others_rework_share`
+and `long_lived_share` (fractions of `classified_lines`),
+`median_survival_days`, `median_survival_lower_bound_days` and `sample`
+(`measured`, `not_enough_history` or `not_measured`). Shares and the median are
+null unless `sample` is `measured`. Developer rows add `developer_id`, `label`
+(the same aliases as the rest of the collection) and `reworked_peer_lines`.
+Repository rows add `path`, `state` (`completed`, `shallow`, `limit_reached`,
+`timed_out`, `partial_clone`, `history_unavailable` or `skipped`), `status`,
+`reason`, `commits_read`, first/last commit and `observed_until` UTC times, and
+the `shallow`, `partial_clone`, `commit_limit_reached`, `line_limit_reached` and
+`timed_out` flags. Unmeasured counts are null, never zero. `noise` counts merge
+and revert commits and the formatting-only, moved, bot-authored, restored,
+unattributed, shallow-boundary, skipped and desynchronised changes that were
+excluded. The block feeds no grade or priority. See [line rework](DEVELOPER_ACTIVITY.md#line-rework).
 
 ## Local benchmark preview contract 1.0
 

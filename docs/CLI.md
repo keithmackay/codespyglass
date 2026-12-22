@@ -44,7 +44,7 @@ codespyglass tools recommend PATH --format json [--exclude PATTERN] [--include-h
 codespyglass scan PATH --developer-mapping MAP.json
 codespyglass scan PATH --advisory-exceptions RECORD
 codespyglass decrypt-identities ENCRYPTED_FILE
-codespyglass integrate github OWNER/REPOSITORY --output hosted/github.json [--encrypt-developer-identities]
+codespyglass integrate github OWNER/REPOSITORY --output hosted/github.json [--hosted-max-requests N] [--hosted-max-seconds N] [--encrypt-developer-identities]
 codespyglass agent-guide [--output GUIDE.md] [--force]
 codespyglass agent-bundle RESULTS_JSON --output agent-bundle.json [--section SECTION] [--finding-id FINDING_ID] [--max-bytes BYTES] [--max-examples N]
 codespyglass agent-commentary BUNDLE.json RESPONSE.md --output commentary.json --assistant NAME --prompt-version VERSION

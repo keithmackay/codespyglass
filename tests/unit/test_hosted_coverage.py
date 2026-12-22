@@ -496,21 +496,40 @@ def test_gitlab_issue_list_stop_is_named_after_the_merge_requests(monkeypatch):
     )
 
 
-def test_github_integrate_keeps_its_wording_and_adds_coverage(monkeypatch):
-    adapter = GitHubAdapter()
+def test_github_integrate_uses_the_shared_coverage_wording(monkeypatch):
+    # Issue #176: the GitHub adapter's "20-page limit" message gave way to the shared coverage
+    # sentence; a page-cap stop keeps the issues read and names the safety bound in pages.
     monkeypatch.setattr("codespyglass.integrations.github.MAX_PAGES", 1)
+    issues = [{"number": n, "created_at": f"2026-01-05T10:{n % 60:02d}:00Z"} for n in range(150)]
 
-    def endpoint(_target, path, _token):
-        if path.startswith("pulls?"):
-            return [], "completed", None
-        return [], "partial", "GitHub pagination reached the configured 20-page limit."
+    class Response:
+        def __init__(self, body, headers):
+            self.body, self.headers = json.dumps(body).encode(), headers
 
-    monkeypatch.setattr(adapter, "_collect_endpoint", endpoint)
-    result = adapter.collect(IntegrationConfig("o/r"), "secret")
-    assert result.message == "Some issue or review details were unavailable."  # unchanged
-    pulls, issues = result.coverage
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return None
+
+        def read(self, _limit):
+            return self.body
+
+    def urlopen(request, timeout, context):
+        if "/search/" not in request.full_url:
+            return Response([], {})
+        link = {"Link": '<https://api.github.com/search/issues?page=2>; rel="next"'}
+        return Response({"total_count": 150, "items": issues[:100]}, link)
+
+    monkeypatch.setattr("codespyglass.integrations.github.urllib.request.urlopen", urlopen)
+    result = GitHubAdapter().collect(IntegrationConfig("o/r", WINDOW.since, WINDOW.until), "s")
+    pulls, issue_record = result.coverage
     assert pulls["state"] == "complete"
-    assert (issues["state"], issues["stop"], issues["limit"]) == ("not_read", "page_cap", 1)
+    assert (issue_record["state"], issue_record["stop"], issue_record["limit"]) == (
+        "partial", "page_cap", 1,
+    )  # fmt: skip
+    assert result.message == issue_record["sentence"]
+    assert "20-page" not in result.message and "1-page limit" in result.message
     _validate_schema(result.coverage)
 
 

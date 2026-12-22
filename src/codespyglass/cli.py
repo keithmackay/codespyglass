@@ -41,6 +41,8 @@ from codespyglass.contact_prompt import (
 )
 from codespyglass.container_runtime import check_container_runtimes, render_preflight_text
 from codespyglass.credential_prompts import add_credentials_command
+from codespyglass.developer_rework import DEFAULT_WINDOW_DAYS as DEFAULT_REWORK_WINDOW_DAYS
+from codespyglass.developer_rework import MAX_WINDOW_DAYS as MAX_REWORK_WINDOW_DAYS
 from codespyglass.env_file import EnvFileError, env_file_path, load_saved_credentials
 from codespyglass.hosted_budget import Budget
 from codespyglass.identity_crypto import decrypt_identity_map, encrypt_identity_map
@@ -149,6 +151,10 @@ def _bounded_int(value: str, ceiling: int) -> int:
     if not 1 <= parsed <= ceiling:
         raise argparse.ArgumentTypeError(f"must be between 1 and {ceiling}")
     return parsed
+
+
+def _rework_window_days(value: str) -> int:
+    return _bounded_int(value, MAX_REWORK_WINDOW_DAYS)
 
 
 def _request_budget(value: str) -> int:
@@ -503,6 +509,14 @@ def build_parser() -> argparse.ArgumentParser:
         "--no-developer-tracking",
         action="store_true",
         help="omit developer activity tracking (default prompts for an encryption seed; --minimal also omits it)",
+    )
+    scan.add_argument(
+        "--rework-window-days",
+        type=_rework_window_days,
+        default=DEFAULT_REWORK_WINDOW_DAYS,
+        metavar="DAYS",
+        help="days within which a rewrite or removal of a developer's line counts as rework "
+        f"(default {DEFAULT_REWORK_WINDOW_DAYS}; part of developer tracking)",
     )
     scan.add_argument(
         "--developer-mapping",
@@ -909,7 +923,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--until", type=_iso_date, help="include tickets created through this date"
     )
     zendesk.set_defaults(encrypt_developer_identities=False)
-    for provider_parser in (gitlab, azdo, boards, jira, bitbucket, tfvc, youtrack, zendesk):
+    for provider_parser in (github, gitlab, azdo, boards, jira, bitbucket, tfvc, youtrack, zendesk):
         provider_parser.add_argument(
             "--hosted-max-requests",
             dest="max_requests",
@@ -1592,6 +1606,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 report_sections=tuple(args.section) if args.section else None,
                 secret_history_commits=args.secret_history_commits,
                 advisory_exceptions=args.advisory_exceptions,
+                rework_window_days=args.rework_window_days,
                 insight_options=InsightOptions(
                     delivery=not (args.minimal or args.no_insights),
                     hosted=tuple(
@@ -1775,7 +1790,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         until = (
             datetime.combine(date.fromisoformat(args.until), time.max, UTC) if args.until else None
         )
-        result = collect_github(args.repository, since=since, until=until)
+        result = collect_github(
+            args.repository,
+            since=since,
+            until=until,
+            budget=_integration_budget(args, "GitHub"),
+        )
         if not _write_integration_output(args.output, result, integration_seed):
             return 1
         print(f"GitHub integration {result.status}; evidence written to {args.output}")
