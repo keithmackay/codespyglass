@@ -17,6 +17,7 @@ from codespyglass.file_classification import (
     counts_as_team_code,
     team_code_entries,
 )
+from codespyglass.folder_selection import FolderChoices
 from codespyglass.languages.runner import SourceAnalysis, pack_findings, rules
 from codespyglass.languages.source_origin import declared_vendored_paths
 from codespyglass.scan import write_scan
@@ -87,6 +88,9 @@ def scanned(tmp_path_factory) -> dict:
         vulnerability_mode=None,
         include_package_licenses=False,
         vendored=("upstream",),
+        # Vendored folders are unchecked by default (#161); this suite measures how
+        # included vendored code is labelled and left ungraded, so it checks them in.
+        folder_choices=FolderChoices(include_categories=("vendored",)),
     )
     return json.loads((output / "results.json").read_text(encoding="utf-8"))
 

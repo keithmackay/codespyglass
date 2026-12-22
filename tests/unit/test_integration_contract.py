@@ -22,7 +22,9 @@ PROVIDERS = [
     ),
     (
         "codespyglass.integrations.gitlab",
-        lambda: GitLabAdapter()._collect_endpoint("/api/v4/projects/1/issues", "secret-token"),
+        lambda: GitLabAdapter()._get_json(
+            "https://gitlab.com/api/v4/projects/1/issues", "secret-token"
+        ),
     ),
     (
         "codespyglass.integrations.jira",

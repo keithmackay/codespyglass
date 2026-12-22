@@ -207,14 +207,20 @@ def test_request_budget_in_the_middle_of_pull_requests_keeps_the_pages_read(tmp_
     assert len(fake.hits("/pullrequests?")) == 2 and not fake.hits("/wit/")
     assert entry["status"] == "partial"
     assert entry["pull_requests"]["total"] == 200  # both pages kept
-    assert (
-        "Stopped by the request budget (2 requests, --hosted-max-requests); only the newest "
-        "200 pull requests were collected." in entry["reason"]
+    assert entry["reason"] == (
+        "Read 200 pull requests over 1 day (2026-05-01 to 2026-05-01); the provider did not "
+        "report a total; stopped by the request budget (2 requests, --hosted-max-requests). "
+        "Work items: No work items were read; stopped by the request budget (2 requests, "
+        "--hosted-max-requests)."
     )
-    assert (
-        "Work items: Not read: the request budget (2 requests, --hosted-max-requests) was used "
-        "up before the project's work items were read." in entry["reason"]
+    pulls, items = entry["coverage"]
+    assert (pulls["state"], pulls["read"], pulls["stop"], pulls["limit"]) == (
+        "partial",
+        200,
+        "budget",
+        2,
     )
+    assert (items["state"], items["read"], items["stop"]) == ("not_read", 0, "budget")
     assert "issues" not in entry
     section = report["azure_devops"]
     assert section["status"] == "not_requested"
@@ -232,8 +238,12 @@ def test_request_budget_in_the_middle_of_work_items_keeps_the_batches_read(tmp_p
     assert len(fake.hits("/wit/workitemsbatch?")) == 1  # the second batch was refused
     assert entry["issues"]["total"] == 200 and entry["pull_requests"]["total"] == 50
     assert entry["status"] == "partial"
-    assert "Stopped by the request budget (3 requests, --hosted-max-requests); only some work " \
-        "items were read." in entry["reason"]  # fmt: skip
+    # The WIQL id list (300) is the work items' total.
+    assert entry["reason"] == (
+        "Read 200 of 300 work items over 1 day (2026-05-01 to 2026-05-01); stopped by the "
+        "request budget (3 requests, --hosted-max-requests)."
+    )
+    assert entry["coverage"][1]["matched"] == 300
 
 
 def test_request_budget_ends_the_review_thread_sample(tmp_path):
@@ -258,9 +268,11 @@ def test_time_budget_before_the_flow_starts_reads_nothing(tmp_path):
     assert not fake.calls
     assert entry["status"] == "unavailable"
     assert entry["reason"] == (
-        "Not read: the time budget (900 seconds, --hosted-max-seconds) ran out before this "
-        "repository's pull requests and work items were read."
+        "No pull requests or work items were read; stopped by the time budget (900 seconds, "
+        "--hosted-max-seconds)."
     )
+    assert [row["state"] for row in entry["coverage"]] == ["not_read", "not_read"]
+    assert entry["coverage"][0]["limit"] == 900
     assert report["azure_devops"]["request_budget"]["stopped_by"] == "time"
     assert report["azure_devops"]["request_budget"]["used"] == 0
 
@@ -420,11 +432,9 @@ def test_without_a_budget_the_pipeline_groups_read_as_before():
 # --- integrate adapters ----------------------------------------------------------------------
 
 
-def _note(n):
-    return (
-        f"Stopped by the request budget ({n} requests, --hosted-max-requests); later requests "
-        "were not made."
-    )
+def _stopped(n):
+    """The end of an adapter's coverage sentence when the request budget stopped it."""
+    return f"stopped by the request budget ({n} requests, --hosted-max-requests)."
 
 
 def test_jira_budget_stop_keeps_the_issues_read(monkeypatch):
@@ -437,12 +447,22 @@ def test_jira_budget_stop_keeps_the_issues_read(monkeypatch):
              "nextPageToken": "again"},
         ]
     )  # fmt: skip
-    monkeypatch.setattr(adapter, "_get_json", lambda *_args: (next(pages), "completed", None))
-    budget = Budget(1, 900, clock=Clock())
+
+    def get_json(*args):
+        # The approximate count (a POST with a body) gives no count here.
+        return ({} if len(args) > 3 else next(pages)), "completed", None
+
+    monkeypatch.setattr(adapter, "_get_json", get_json)
+    # One request for the window's approximate count and one for the first page.
+    budget = Budget(2, 900, clock=Clock())
     result = adapter.collect(
         "ABC", "me@example.com", "secret", IntegrationConfig("ABC", budget=budget)
     )
-    assert result.status == "partial" and result.message == _note(1)
+    assert result.status == "partial"
+    assert result.message == (
+        "Read 1 Jira issue over 1 day (2026-01-01 to 2026-01-01); the provider did not report "
+        "a total; " + _stopped(2)
+    )
     assert [record.identifier for record in result.evidence] == ["ABC-1"]
 
 
@@ -461,9 +481,9 @@ def test_jira_time_budget_stops_between_pages(monkeypatch):
     )
     assert result.status == "partial"
     assert result.message == (
-        "Stopped by the time budget (60 seconds, --hosted-max-seconds); later requests were "
-        "not made."
+        "No Jira issues were read; stopped by the time budget (60 seconds, --hosted-max-seconds)."
     )
+    assert result.coverage[0]["state"] == "not_read" and result.coverage[0]["stop"] == "time"
     assert budget.used == 1
 
 
@@ -476,7 +496,10 @@ def test_gitlab_budget_stop_is_recorded_in_the_message(monkeypatch):
     )
     assert result.status == "partial"
     assert [record.identifier for record in result.evidence] == ["1"]
-    assert result.message == "Some approval or issue details were unavailable. " + _note(1)
+    assert result.message == (
+        "Some approval or issue details were unavailable. No GitLab issues were read; "
+        + _stopped(1)
+    )
 
 
 def test_bitbucket_budget_stop_keeps_the_pull_requests_read(monkeypatch):
@@ -485,7 +508,11 @@ def test_bitbucket_budget_stop_keeps_the_pull_requests_read(monkeypatch):
             "next": "https://api.bitbucket.org/2.0/repositories/w/r/pullrequests?page=2"}  # fmt: skip
     monkeypatch.setattr(adapter, "_get_json", lambda *_args: (page, "completed", None))
     result = adapter.collect("w", "r", IntegrationConfig("w/r", budget=Budget(1, 900, clock=Clock())), "secret")  # fmt: skip
-    assert result.status == "partial" and result.message == _note(1)
+    assert result.status == "partial" and result.message == (
+        # Read newest first (sort=-created_on), so the span read is known.
+        "Read 1 Bitbucket pull request over 1 day (2026-01-01 to 2026-01-01); the provider "
+        "did not report a total; " + _stopped(1)
+    )
     assert [record.identifier for record in result.evidence] == ["7"]
 
 
@@ -494,7 +521,11 @@ def test_youtrack_budget_stop_keeps_the_issues_read(monkeypatch):
     rows = [{"idReadable": f"ABC-{n}", "created": 1_767_225_600_000} for n in range(100)]
     monkeypatch.setattr(adapter, "_get_issues", lambda *_args: (rows, "completed", None))
     result = adapter.collect("ABC", "secret", IntegrationConfig("ABC", budget=Budget(1, 900, clock=Clock())))  # fmt: skip
-    assert result.status == "partial" and result.message == _note(1)
+    assert result.status == "partial" and result.message == (
+        # Issues are read newest first (`sort by: created desc`), so the span is known.
+        "Read 100 YouTrack issues over 1 day (2026-01-01 to 2026-01-01); the provider did not "
+        "report a total; " + _stopped(1)
+    )
     assert len(result.evidence) == 100
 
 
@@ -503,7 +534,10 @@ def test_azure_devops_git_budget_stop_keeps_the_pull_requests_read(monkeypatch):
     rows = [{"pullRequestId": n, "creationDate": "2026-01-01T00:00:00+00:00"} for n in range(100)]
     monkeypatch.setattr(adapter, "_get_json", lambda *_args: ({"value": rows}, "completed", None))
     result = adapter.collect("org", "proj", "repo", IntegrationConfig("repo", budget=Budget(1, 900, clock=Clock())), "secret")  # fmt: skip
-    assert result.status == "partial" and result.message == _note(1)
+    assert result.status == "partial" and result.message == (
+        "Read 100 Azure DevOps pull requests over 1 day (2026-01-01 to 2026-01-01); the "
+        "provider did not report a total; " + _stopped(1)
+    )
     assert len(result.evidence) == 100
 
 
@@ -512,7 +546,10 @@ def test_azure_devops_tfvc_budget_stop_keeps_the_changesets_read(monkeypatch):
     rows = [{"changesetId": n, "createdDate": "2026-01-01T00:00:00+00:00"} for n in range(100)]
     monkeypatch.setattr(adapter, "_get_json", lambda *_args: ({"value": rows}, "completed", None))
     result = adapter.collect("org", "proj", IntegrationConfig("org/proj", budget=Budget(1, 900, clock=Clock())), "secret")  # fmt: skip
-    assert result.status == "partial" and result.message == _note(1)
+    assert result.status == "partial" and result.message == (
+        "Read 100 TFVC changesets over 1 day (2026-01-01 to 2026-01-01); the provider did not "
+        "report a total; " + _stopped(1)
+    )
     assert len(result.evidence) == 100
 
 
@@ -529,7 +566,11 @@ def test_azure_boards_budget_stop_keeps_the_batches_read(monkeypatch):
     monkeypatch.setattr(adapter, "_request_json", request_json)
     budget = Budget(2, 900, clock=Clock())
     result = adapter.collect("org", "proj", IntegrationConfig("proj", budget=budget), "secret")
-    assert result.status == "partial" and result.message == _note(2)
+    # The WIQL query listed all 300 matching work items, so the total is known.
+    assert result.status == "partial" and result.message == (
+        "Read 200 of 300 Azure Boards work items over 1 day (2026-01-01 to 2026-01-01); "
+        + _stopped(2)
+    )
     assert len(result.evidence) == 200
 
 
@@ -539,7 +580,8 @@ def test_azure_boards_budget_spent_before_the_query_reads_nothing(monkeypatch):
     budget = Budget(1, 900, clock=Clock())
     budget.take()
     result = adapter.collect("org", "proj", IntegrationConfig("proj", budget=budget), "secret")
-    assert result.status == "partial" and not result.evidence and result.message == _note(1)
+    assert result.status == "partial" and not result.evidence
+    assert result.message == "No Azure Boards work items were read; " + _stopped(1)
 
 
 def test_integration_config_without_a_budget_is_unchanged():

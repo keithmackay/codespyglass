@@ -1,0 +1,242 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:codespyglass:schema:developer-rework:1.0",
+  "title": "CodeSpyglass developer line rework v1",
+  "description": "The `rework` object inside results.json `developer_activity` (additive within developer activity contract 1.0; absent when developer tracking is off). Per pseudonymous developer, repository and language: lines authored in the window and how many were rewritten or removed within `window_days` by the same developer (self-rework) or another author (others, with bots a tagged subset), or survived the window (long-lived). Shares use classified lines as the denominator and are null below the small-sample thresholds. Null counts mean not measured, never zero. Developers appear only as report aliases; no names, emails, commit ids, file paths or source text. A working-pattern signal, not individual performance; it feeds no grade or priority.",
+  "type": "object",
+  "required": [
+    "contract_version",
+    "status",
+    "reason",
+    "window_days",
+    "since",
+    "until",
+    "time_basis",
+    "definitions",
+    "thresholds",
+    "limits",
+    "bot_classifier",
+    "totals",
+    "developers",
+    "repositories",
+    "languages",
+    "noise",
+    "limitations"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "contract_version": { "const": "1.0", "type": "string" },
+    "status": { "enum": ["completed", "partial", "skipped", "failed"] },
+    "reason": { "type": ["string", "null"], "maxLength": 2000 },
+    "window_days": { "type": "integer", "minimum": 1, "maximum": 365 },
+    "since": { "$ref": "#/$defs/date" },
+    "until": { "$ref": "#/$defs/date" },
+    "time_basis": { "type": "string", "maxLength": 500 },
+    "definitions": {
+      "type": "object",
+      "additionalProperties": { "type": "string", "maxLength": 1000 }
+    },
+    "thresholds": {
+      "type": "object",
+      "required": ["minimum_classified_lines", "minimum_authoring_commits"],
+      "additionalProperties": false,
+      "properties": {
+        "minimum_classified_lines": { "type": "integer", "minimum": 1 },
+        "minimum_authoring_commits": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "limits": {
+      "type": "object",
+      "additionalProperties": { "type": "number", "minimum": 0 }
+    },
+    "bot_classifier": {
+      "type": "object",
+      "required": ["id", "version", "basis"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string", "maxLength": 200 },
+        "version": { "type": "string", "maxLength": 20 },
+        "basis": { "type": "string", "maxLength": 1000 },
+        "listed_names": { "type": "integer", "minimum": 0 },
+        "listed_emails": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "totals": { "$ref": "#/$defs/metrics" },
+    "developers": { "type": "array", "items": { "$ref": "#/$defs/developer" } },
+    "repositories": { "type": "array", "items": { "$ref": "#/$defs/repository" } },
+    "languages": { "type": "array", "items": { "$ref": "#/$defs/language" } },
+    "noise": {
+      "type": "object",
+      "additionalProperties": { "type": "integer", "minimum": 0 }
+    },
+    "limitations": {
+      "type": "array",
+      "items": { "type": "string", "maxLength": 1000 }
+    }
+  },
+  "$defs": {
+    "date": {
+      "type": ["string", "null"],
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+    },
+    "timestamp": {
+      "type": ["string", "null"],
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z$"
+    },
+    "count": { "type": ["integer", "null"], "minimum": 0 },
+    "share": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+    "days": { "type": ["number", "null"], "minimum": 0 },
+    "sample": { "enum": ["measured", "not_enough_history", "not_measured"] },
+    "metrics": {
+      "type": "object",
+      "required": [
+        "authored_lines",
+        "authoring_commits",
+        "classified_lines",
+        "pending_lines",
+        "untracked_lines",
+        "self_reworked_lines",
+        "others_reworked_lines",
+        "bot_reworked_lines",
+        "revert_reworked_lines",
+        "long_lived_lines",
+        "self_rework_share",
+        "others_rework_share",
+        "long_lived_share",
+        "median_survival_days",
+        "median_survival_lower_bound_days",
+        "sample"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "authored_lines": { "$ref": "#/$defs/count" },
+        "authoring_commits": { "$ref": "#/$defs/count" },
+        "classified_lines": { "$ref": "#/$defs/count" },
+        "pending_lines": { "$ref": "#/$defs/count" },
+        "untracked_lines": { "$ref": "#/$defs/count" },
+        "self_reworked_lines": { "$ref": "#/$defs/count" },
+        "others_reworked_lines": { "$ref": "#/$defs/count" },
+        "bot_reworked_lines": { "$ref": "#/$defs/count" },
+        "revert_reworked_lines": { "$ref": "#/$defs/count" },
+        "long_lived_lines": { "$ref": "#/$defs/count" },
+        "self_rework_share": { "$ref": "#/$defs/share" },
+        "others_rework_share": { "$ref": "#/$defs/share" },
+        "long_lived_share": { "$ref": "#/$defs/share" },
+        "median_survival_days": { "$ref": "#/$defs/days" },
+        "median_survival_lower_bound_days": { "$ref": "#/$defs/days" },
+        "sample": { "$ref": "#/$defs/sample" }
+      }
+    },
+    "developer": {
+      "type": "object",
+      "required": ["developer_id", "label", "reworked_peer_lines", "sample"],
+      "additionalProperties": false,
+      "properties": {
+        "developer_id": { "type": "string", "pattern": "^dev[0-9]{2,}$" },
+        "label": { "type": "string", "pattern": "^dev [0-9]{2,}$" },
+        "reworked_peer_lines": { "type": "integer", "minimum": 0 },
+        "authored_lines": { "$ref": "#/$defs/count" },
+        "authoring_commits": { "$ref": "#/$defs/count" },
+        "classified_lines": { "$ref": "#/$defs/count" },
+        "pending_lines": { "$ref": "#/$defs/count" },
+        "untracked_lines": { "$ref": "#/$defs/count" },
+        "self_reworked_lines": { "$ref": "#/$defs/count" },
+        "others_reworked_lines": { "$ref": "#/$defs/count" },
+        "bot_reworked_lines": { "$ref": "#/$defs/count" },
+        "revert_reworked_lines": { "$ref": "#/$defs/count" },
+        "long_lived_lines": { "$ref": "#/$defs/count" },
+        "self_rework_share": { "$ref": "#/$defs/share" },
+        "others_rework_share": { "$ref": "#/$defs/share" },
+        "long_lived_share": { "$ref": "#/$defs/share" },
+        "median_survival_days": { "$ref": "#/$defs/days" },
+        "median_survival_lower_bound_days": { "$ref": "#/$defs/days" },
+        "sample": { "$ref": "#/$defs/sample" }
+      }
+    },
+    "language": {
+      "type": "object",
+      "required": ["language", "sample"],
+      "additionalProperties": false,
+      "properties": {
+        "language": { "type": "string", "maxLength": 200 },
+        "authored_lines": { "$ref": "#/$defs/count" },
+        "authoring_commits": { "$ref": "#/$defs/count" },
+        "classified_lines": { "$ref": "#/$defs/count" },
+        "pending_lines": { "$ref": "#/$defs/count" },
+        "untracked_lines": { "$ref": "#/$defs/count" },
+        "self_reworked_lines": { "$ref": "#/$defs/count" },
+        "others_reworked_lines": { "$ref": "#/$defs/count" },
+        "bot_reworked_lines": { "$ref": "#/$defs/count" },
+        "revert_reworked_lines": { "$ref": "#/$defs/count" },
+        "long_lived_lines": { "$ref": "#/$defs/count" },
+        "self_rework_share": { "$ref": "#/$defs/share" },
+        "others_rework_share": { "$ref": "#/$defs/share" },
+        "long_lived_share": { "$ref": "#/$defs/share" },
+        "median_survival_days": { "$ref": "#/$defs/days" },
+        "median_survival_lower_bound_days": { "$ref": "#/$defs/days" },
+        "sample": { "$ref": "#/$defs/sample" }
+      }
+    },
+    "repository": {
+      "type": "object",
+      "required": [
+        "path",
+        "state",
+        "status",
+        "reason",
+        "commits_read",
+        "first_commit_at",
+        "last_commit_at",
+        "observed_until",
+        "shallow",
+        "partial_clone",
+        "commit_limit_reached",
+        "line_limit_reached",
+        "timed_out",
+        "sample"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "path": { "type": "string", "maxLength": 4096 },
+        "state": {
+          "enum": [
+            "completed",
+            "shallow",
+            "limit_reached",
+            "timed_out",
+            "partial_clone",
+            "history_unavailable",
+            "skipped"
+          ]
+        },
+        "status": { "enum": ["completed", "partial", "skipped"] },
+        "reason": { "type": ["string", "null"], "maxLength": 8000 },
+        "commits_read": { "$ref": "#/$defs/count" },
+        "first_commit_at": { "$ref": "#/$defs/timestamp" },
+        "last_commit_at": { "$ref": "#/$defs/timestamp" },
+        "observed_until": { "$ref": "#/$defs/timestamp" },
+        "shallow": { "type": ["boolean", "null"] },
+        "partial_clone": { "type": "boolean" },
+        "commit_limit_reached": { "type": "boolean" },
+        "line_limit_reached": { "type": "boolean" },
+        "timed_out": { "type": "boolean" },
+        "authored_lines": { "$ref": "#/$defs/count" },
+        "authoring_commits": { "$ref": "#/$defs/count" },
+        "classified_lines": { "$ref": "#/$defs/count" },
+        "pending_lines": { "$ref": "#/$defs/count" },
+        "untracked_lines": { "$ref": "#/$defs/count" },
+        "self_reworked_lines": { "$ref": "#/$defs/count" },
+        "others_reworked_lines": { "$ref": "#/$defs/count" },
+        "bot_reworked_lines": { "$ref": "#/$defs/count" },
+        "revert_reworked_lines": { "$ref": "#/$defs/count" },
+        "long_lived_lines": { "$ref": "#/$defs/count" },
+        "self_rework_share": { "$ref": "#/$defs/share" },
+        "others_rework_share": { "$ref": "#/$defs/share" },
+        "long_lived_share": { "$ref": "#/$defs/share" },
+        "median_survival_days": { "$ref": "#/$defs/days" },
+        "median_survival_lower_bound_days": { "$ref": "#/$defs/days" },
+        "sample": { "$ref": "#/$defs/sample" }
+      }
+    }
+  }
+}
