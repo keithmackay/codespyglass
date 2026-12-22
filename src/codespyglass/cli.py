@@ -1627,6 +1627,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 vendored=tuple(args.vendored),
                 lookup_timeout=args.lookup_timeout,
                 folder_choices=folder_choices,
+                ai_attribution=not args.minimal,
             )
         except FileExistsError as exc:
             print(f"codespyglass: {exc}", file=sys.stderr)

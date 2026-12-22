@@ -32,6 +32,7 @@ RELEASE_GUIDE_FILES = (
     "docs/AGENT_ASSISTANTS.md",
     "docs/AGENT_BUNDLE.md",
     "docs/AGENT_INSTRUCTIONS.md",
+    "docs/AI_ATTRIBUTION.md",
     "docs/CLI.md",
     "docs/DEPENDENCIES.md",
     "docs/DEVELOPER_ACTIVITY.md",

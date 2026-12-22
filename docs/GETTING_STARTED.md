@@ -30,7 +30,10 @@ Documentation, Architecture and operations, Repository activity, Contributors,
 Website experience, Additional static checks, and two opt-in online features,
 Hosted pull-request flow (`hosted-flow`) and AI review (`ai-review`). Press Enter for the recommended
 code assessment, enter section IDs separated by commas, or enter **all**.
-Unselected repository analysis does not run. For Website experience, the wizard
+Unselected repository analysis does not run. Repository activity includes a
+[Declared AI authorship](AI_ATTRIBUTION.md) range (commits, surviving lines and,
+with the hosted flow, pull requests that declare AI assistance); it is local
+only and stores no commit text or identities. For Website experience, the wizard
 asks for a public URL, whether to use Google PageSpeed (which shares the URL with
 Google), and whether CodeSpyglass may download the pinned local browser tools. You
 can select website checks alone or combine them with repository sections; their
