@@ -71,7 +71,7 @@ Show this list (ids and labels come from `src/codespyglass/sections.py`):
 | `documentation` | Documentation | yes | |
 | `architecture` | Architecture and operations | yes | Layers, data, observability, frontend |
 | `repository` | Repository activity | yes | Hygiene, delivery artifacts, Git history |
-| `developers` | Contributors | yes | Needs the choice in step 5 |
+| `developers` | Contributors | yes | Commits, changed areas, line changes and line rework (self, others, long-lived); a working-pattern view, not performance. Needs the choice in step 5 |
 | `delivery-work` | Quarterly delivery work mix | guided default only | Local Git commit-count mix. In `codespyglass scan` the id is accepted, but `sections.py` marks its report attachment "in progress". Do not offer it as a deliverable. |
 | `issue-tracker` | Issue tracker links and effort | no | Same status; do not offer. |
 | `extras` | Additional static checks | no | Optional extra tools, step 7 |
@@ -374,7 +374,7 @@ Output folder contents (overall layout):
 |---|---|
 | `report.html` | Start here. Offline report: graded brief, composition, analysis, what is missing. |
 | `evidence.html` | Searchable complete evidence, including every dependency advisory by severity. Keep it beside `report.html`. |
-| `report.md` | The assessment as text, starting with the same graded brief (grade, scorecard, fix order, To reach A): a summary with at most 20 examples per finding. |
+| `report.md` | The assessment as text, starting with the same graded brief (grade, scorecard, fix order, Best practices): a summary with at most 20 examples per finding. |
 | `findings.md` | Every finding with its complete evidence list. Can be very large; do not load it whole. |
 | `files.csv` | File inventory: relative paths, languages, line counts. |
 | `results.json` | Full normalized results. Can be hundreds of megabytes on a large repository; query it, do not load it whole. |
