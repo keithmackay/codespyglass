@@ -65,6 +65,7 @@ from codespyglass.composition_graph import (
     validate_graph_max_nodes,
 )
 from codespyglass.developer_report import DeveloperCollection, collect_developer_report
+from codespyglass.developer_rework import DEFAULT_WINDOW_DAYS as DEFAULT_REWORK_WINDOW_DAYS
 from codespyglass.discovery import (
     CONVENTIONAL_CI_PATTERNS,
     IGNORED_DIRECTORIES,
@@ -426,6 +427,7 @@ def write_scan(
     tool_max_bytes: int = DEFAULT_TOOL_MAX_BYTES,
     lookup_timeout: int = DEFAULT_LOOKUP_TIMEOUT_SECONDS,
     secret_history_commits: int = DEFAULT_HISTORY_COMMITS,
+    rework_window_days: int = DEFAULT_REWORK_WINDOW_DAYS,
 ) -> None:
     from codespyglass.sections import normalize_sections
 
@@ -613,6 +615,7 @@ def write_scan(
                 "run_contact": run_contact,
                 "insight_options": insight_options,
                 "secret_history_commits": secret_history_commits,
+                "rework_window_days": rework_window_days,
                 **({"report_sections": selected_sections} if selected_sections is not None else {}),
             },
         )
@@ -1019,6 +1022,7 @@ def write_scan(
                 project_paths=tuple(project.path for project in discovered_projects.projects),
                 excludes=excludes,
                 exclude_paths=analyzer_excluded_paths,
+                rework_window_days=rework_window_days,
             ),
             DeveloperCollection(
                 {

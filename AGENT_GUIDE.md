@@ -71,7 +71,7 @@ Show this list (ids and labels come from `src/codespyglass/sections.py`):
 | `documentation` | Documentation | yes | |
 | `architecture` | Architecture and operations | yes | Layers, data, observability, frontend |
 | `repository` | Repository activity | yes | Hygiene, delivery artifacts, Git history |
-| `developers` | Contributors | yes | Needs the choice in step 5 |
+| `developers` | Contributors | yes | Commits, changed areas, line changes and line rework (self, others, long-lived); a working-pattern view, not performance. Needs the choice in step 5 |
 | `delivery-work` | Quarterly delivery work mix | guided default only | Local Git commit-count mix. In `codespyglass scan` the id is accepted, but `sections.py` marks its report attachment "in progress". Do not offer it as a deliverable. |
 | `issue-tracker` | Issue tracker links and effort | no | Same status; do not offer. |
 | `extras` | Additional static checks | no | Optional extra tools, step 7 |

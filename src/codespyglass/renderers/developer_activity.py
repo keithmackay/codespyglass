@@ -9,6 +9,7 @@ from collections.abc import Callable, Mapping, Sequence
 from html import escape as escape_html
 from typing import Any
 
+from codespyglass.renderers.developer_rework import render_rework_html
 from codespyglass.renderers.line_units import KLOC_JS, LINE_UNITS_NOTE, format_kloc
 
 STATIC_TABLE_ROWS = 1_000
@@ -715,6 +716,7 @@ def render_developer_activity(
             '<div id="dev-chart-legend" class="dev-legend" role="group" aria-label="Contributors in charts"></div>',
             '<div id="dev-charts" class="dev-chart-grid"><section class="dev-chart-panel" aria-labelledby="dev-month-heading"><h4 id="dev-month-heading">Monthly commits</h4><svg id="dev-month-chart" class="dev-chart" role="img" aria-label="Monthly contributor activity"></svg><p class="dev-help">Empty months have zero collected commits. Exact monthly totals are in the filtered table below.</p></section><section class="dev-chart-panel" aria-labelledby="dev-repo-heading"><h4 id="dev-repo-heading">Commits by repository</h4><svg id="dev-repo-chart" class="dev-chart" role="img" aria-label="Contributor activity by repository"></svg><p class="dev-help">Colors identify contributors in the By contributor view. Large repository lists combine the smallest repositories into Other; the filtered table retains every repository.</p></section></div>',
             _language_section(report, escape),
+            render_rework_html(report.get("rework"), escape=escape),
             '<details><summary>Exact monthly and repository totals for these filters</summary><div id="dev-month-table" class="dev-table-wrap" tabindex="0" role="group" aria-label="Filtered monthly commits"></div><div id="dev-repo-table" class="dev-table-wrap" tabindex="0" role="group" aria-label="Filtered repository commits"></div></details>',
             '<details><summary>Most changed code areas for the selected contributors</summary><p id="dev-area-count" class="dev-help"></p><div id="dev-area-table" class="dev-table-wrap" tabindex="0" role="group" aria-label="Filtered changed areas"></div></details>',
             "<details><summary>Complete contributor roster and collected activity evidence</summary>",
