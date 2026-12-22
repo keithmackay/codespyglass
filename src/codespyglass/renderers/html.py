@@ -28,6 +28,7 @@ from codespyglass.languages.runner import LIMITATIONS, SourceAnalysis, summaries
 from codespyglass.models import AnalyzerStatus, Finding, MetricAssessment, MetricCoverage, ScanScope
 from codespyglass.priorities import PriorityAssessment, build_priority_assessments
 from codespyglass.renderers.advisory_details import advisory_anchor, render_advisory_preview
+from codespyglass.renderers.ai_attribution import render_ai_attribution_html
 from codespyglass.renderers.ai_readiness import render_ai_readiness_html
 from codespyglass.renderers.brief import (
     BRIEF_SCRIPT,
@@ -64,6 +65,7 @@ from codespyglass.renderers.secrets_crypto import (
     render_secrets_crypto_html,
 )
 from codespyglass.renderers.section_navigation import NAVIGATION_STYLE, render_report_navigation
+from codespyglass.renderers.sonarqube import render_sonarqube_html
 from codespyglass.renderers.sortable_tables import (
     SORTABLE_TABLE_STYLE,
     render_sortable_tables_script,
@@ -745,6 +747,7 @@ def render_html_report(
         ),
         render_repository_activity(repository_activity, escape=_e),
         render_developer_activity(developer_activity, escape=_e),
+        render_ai_attribution_html(saved_header.get("ai_attribution"), escape=_e),
         render_priority_dashboard(
             priorities,
             escape=_e,
@@ -762,6 +765,7 @@ def render_html_report(
         render_ai_readiness_html(saved_header.get("ai_readiness"), escape=_e),
         render_language_scorecards(project_structure, escape=_e),
         render_external_tool_results(external_tool_runs or (), escape=_e),
+        render_sonarqube_html(saved_header.get("sonarqube"), escape=_e),
         render_missing_evidence(
             priorities,
             analyzers,

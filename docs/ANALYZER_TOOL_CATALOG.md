@@ -66,6 +66,18 @@ Each catalog entry should be assigned one primary execution class and may declar
 | `mutation_execution` | mutmut, Stryker | Separate high-cost opt-in; the tool changes a copy of source and runs the target test suite. |
 | `local_service` | SonarQube Community Build | Separate setup/teardown bundle with explicit resource, persistence, port, database, plugin-license, and export policy. |
 
+**SonarQube Community Build is implemented as an opt-in native `local_service`**
+(`tools prepare sonarqube`, `scan --extra-tool sonarqube`). It is pinned to
+Community Build 26.12.0.136340 and SonarScanner CLI 8.3.1.16491 with SonarSource's
+published SHA-256 digests, runs as a throw-away server on 127.0.0.1 with telemetry
+and the update center off and its embedded H2 database and Elasticsearch data in a
+temporary workspace that is deleted afterwards, uses the Java 21 JRE bundled in the
+pinned archive (or a host Java 21 or newer), never runs a build, and writes its own
+`sonarqube` section with rule keys, paths and line numbers only. Licensing:
+platform and scanner LGPL-3.0, bundled analyzers SONAR Source-Available License
+v1.0; CodeSpyglass does not redistribute them. Details, resource cost and edition
+limits: [Native tools](NATIVE_TOOLS.md#sonarqube-community-build-opt-in).
+
 Only an agent-selected plan should move a candidate into a run bundle. Before an execution class beyond `static_local`, the plan must show the selected tool/version, target paths or image, network destinations/data, whether target code or plugins execute, expected resource/time cost, and output/redaction behavior. The agent can handle approved installation and setup, but cannot convert an unpinned or unreviewed candidate into an approved tool by convenience.
 
 ## Common integration contract

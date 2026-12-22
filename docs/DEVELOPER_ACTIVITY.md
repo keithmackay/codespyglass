@@ -285,6 +285,20 @@ lines are attributed to the commit author. See the [output
 contract](OUTPUT_SCHEMA.md#developer-activity-contract-10) and
 [schema](../schemas/developer-rework-v1.schema.json).
 
+## Declared AI authorship
+
+The separate [Declared AI authorship](AI_ATTRIBUTION.md) section reports, as a
+lower/upper range, the share of commits, surviving lines at HEAD, lines added
+and (with `--hosted`) pull requests that declare AI assistance. Its
+repository-level figures store no identities and stay on with
+`--no-developer-tracking`; its per-developer rows appear only when developer
+tracking is on, under the same labels and the same small-sample thresholds as
+line rework (3 commits, 50 lines). It reads more signals than the
+**Recorded AI co-authorship** rows above (footers, assistant trailers, AI-agent
+accounts and the reviewed table in `data/ai-assistants-v1.json`), so the two
+can differ. Line rework treats listed AI-agent accounts as bots through the
+same table. Neither feeds a grade.
+
 ## GitHub handles without guessing
 
 Handle lookup is opt-in. It recognizes strict github.com origins and asks the

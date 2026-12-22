@@ -16,6 +16,8 @@ from codespyglass.web_targets import normalize_public_url
 
 VERSION = "1.0"
 NATIVE_TOOL_IDS = ("scc", "gitleaks", "ruff", "bandit", "hadolint", "osv")
+# Tools a profile may select: the native set plus the opt-in SonarQube server run.
+PROFILE_TOOL_IDS = (*NATIVE_TOOL_IDS, "sonarqube")
 WEB_TOOL_IDS = ("lighthouse", "axe", "pagespeed")
 STAGE_STATES = (
     "pending",
@@ -193,10 +195,10 @@ class ProjectAssessmentProfile:
             raise TypeError("Assessment sections require an explicit immutable selection.")
         object.__setattr__(self, "sections", normalize_sections(self.sections))
         object.__setattr__(
-            self, "selected_tools", string_tuple(self.selected_tools, allowed=NATIVE_TOOL_IDS)
+            self, "selected_tools", string_tuple(self.selected_tools, allowed=PROFILE_TOOL_IDS)
         )
         object.__setattr__(
-            self, "declined_tools", string_tuple(self.declined_tools, allowed=NATIVE_TOOL_IDS)
+            self, "declined_tools", string_tuple(self.declined_tools, allowed=PROFILE_TOOL_IDS)
         )
         if set(self.selected_tools) & set(self.declined_tools):
             raise ValueError("A check cannot be selected and declined.")

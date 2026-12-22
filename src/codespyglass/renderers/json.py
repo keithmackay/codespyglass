@@ -34,6 +34,7 @@ from codespyglass.priorities import (
     build_priority_assessments,
 )
 from codespyglass.remediation import build_remediation_plan
+from codespyglass.renderers.sonarqube import sonarqube_block, without_sonarqube_blocks
 from codespyglass.run_contact import RunContact, run_contact_to_dict
 from codespyglass.subprojects import build_project_composition
 
@@ -98,7 +99,7 @@ def render_results(
         "developer_activity_contract_version": "1.0",
         "developer_activity": developer_activity,
         "external_tool_contract_version": "1.0",
-        "external_tool_runs": list(external_tool_runs),
+        "external_tool_runs": without_sonarqube_blocks(list(external_tool_runs)),
         "composition_graph_contract_version": (composition_graph or {}).get("version", "1.1"),
         "composition_graph": composition_graph,
         "scope": asdict(scope or ScanScope()),
@@ -159,6 +160,9 @@ def render_results(
             for item in items
         ],
     }
+    if (sonarqube := sonarqube_block(external_tool_runs)) is not None:
+        payload["sonarqube_contract_version"] = sonarqube.get("contract_version", "1.0")
+        payload["sonarqube"] = sonarqube
     if run_contact is not None:
         payload["run_contact"] = run_contact_to_dict(run_contact)
     if scan_timing is not None:
