@@ -28,17 +28,20 @@ from statistics import median
 from typing import Any
 
 from codespyglass.hosted_budget import Budget
-from codespyglass.hosted_paging import StopReason
+from codespyglass.hosted_coverage import Coverage, Window, coverage, describe, span_of
+from codespyglass.hosted_paging import Page, PageCap, PageSize, Stopped, StopReason, read_pages
 from codespyglass.insights.hosted import (
-    _AZURE_THROTTLED,
     AZURE_API,
     AZURE_CONTINUATION,
+    AzureThrottle,
     AzureTransport,
     HostedError,
     HostedHttpError,
     HostedRateLimited,
     _azure_time,
     _time,
+    azure_throttle,
+    azure_timeout,
 )
 from codespyglass.insights.thresholds import Thresholds, default_thresholds
 
@@ -49,11 +52,15 @@ ODATA_VERSION = "v4.0-preview"  # pipeline and test entity sets need v3.0-previe
 API = "7.1"
 PREVIEW_API = "7.1-preview.1"
 ADVSEC_API_VERSION = "7.2-preview.1"
-MAX_PAGES = 5
-MAX_REPOSITORY_LOOKUPS = 50
+# Safety bounds only: the request and time budgets (--hosted-max-requests,
+# --hosted-max-seconds) are the working limit. A list stops after MAX_PAGES pages (at its
+# first page size) and pipelines are mapped for at most MAX_REPOSITORY_LOOKUPS repositories.
+MAX_PAGES = 200
+MAX_REPOSITORY_LOOKUPS = 1000
 APPROVAL_SAMPLE = 10
 MAX_ITEM_FAILURES = 2
 WINDOW_DAYS = 365
+RUNS_NOUN = "pipeline runs"
 
 GROUPS = ("branch-policies", "pipelines", "tests", "approvals", "deploys", "advanced-security")
 CODE = "Code (Read)"
@@ -141,7 +148,8 @@ class _Session:
     With a `budget` (Azure DevOps's request and time budget, shared with the pull-request
     and work-item flow) every HTTP call, a retry included, takes one request from it; a
     refused call raises _Stop and records `cuts`. The response that uses up the request
-    budget is still used.
+    budget is still used. HTTP 429 and Retry-After are waited out by `throttle` (bounded, and
+    never past the time budget); `throttled` is set only once it gives up.
     """
 
     authorization: str
@@ -153,6 +161,7 @@ class _Session:
     budget: Budget | None = None
     cuts: int = 0  # requests a budget stop refused
     label: str = ""  # the project being read, for progress lines
+    throttle: AzureThrottle = field(default_factory=lambda: azure_throttle(None))
 
     @property
     def total(self) -> int:
@@ -175,33 +184,44 @@ class _Session:
     def stop_phrase(self) -> str:
         return self.budget.phrase() if self.budget is not None else "the request budget"
 
+    def give_up(self) -> _Stop:
+        """Azure DevOps kept throttling after the waits: collection for this run stops."""
+        self.throttled = True
+        if self.budget is not None:
+            self.budget.halt(StopReason.RATE_LIMITED)
+        return _Stop()
+
     def get(self, group: str, url: str, *, retry: bool = True) -> Mapping[str, Any]:
+        """One GET. `retry` asks one transient failure (5xx or no response) again; a paged
+        list passes False and lets the shared pager ask a smaller page instead."""
         if self.throttled:
             raise _Stop
-        if self.budget is not None and self.budget.take(f"{self.label}, {group}") is not None:
-            self.cuts += 1
-            raise _Stop
-        self.hosts.add(urllib.parse.urlsplit(url).hostname or "")
-        self.counts[group] += 1
-        try:
-            payload = self.transport("GET", url, None, self.authorization)
-        except HostedRateLimited:
-            self.throttled = True
+        if not self.throttle.settle():
+            raise self.give_up()
+        attempt = 0
+        while True:
+            if self.budget is not None and self.budget.take(f"{self.label}, {group}") is not None:
+                self.cuts += 1
+                raise _Stop
+            self.hosts.add(urllib.parse.urlsplit(url).hostname or "")
+            self.counts[group] += 1
+            try:
+                payload = self.transport("GET", url, None, self.authorization)
+            except HostedRateLimited as error:
+                attempt += 1
+                if self.throttle.retry(attempt, error):
+                    continue
+                raise self.give_up() from None
+            except HostedHttpError as error:
+                if not (retry and error.transient):
+                    raise
+                # One transient failure (a 503 was seen live on the pull-request path) is retried.
+                retry = False
+                continue
             if self.budget is not None:
-                self.budget.halt(StopReason.RATE_LIMITED)
-            raise _Stop from None
-        except HostedHttpError as error:
-            if not (retry and error.transient):
-                raise
-            # One transient failure (a 503 was seen live on the pull-request path) is retried.
-            return self.get(group, url, retry=False)
-        if self.budget is not None:
-            self.budget.crossed()  # use this response, then stop
-        if payload.get(_AZURE_THROTTLED):
-            self.throttled = True  # use this response, then stop
-            if self.budget is not None:
-                self.budget.halt(StopReason.RATE_LIMITED)
-        return payload
+                self.budget.crossed()  # use this response, then stop
+            self.throttle.note(payload)  # a Retry-After is waited out before the next request
+            return payload
 
     def list_ends(self) -> bool:
         """A list ends after the page just read: throttled, or out of budget (which counts
@@ -251,59 +271,79 @@ def _rows(payload: Mapping[str, Any], what: str) -> list[Mapping[str, Any]]:
     return [row for row in value if isinstance(row, dict)]
 
 
-def _paged(
-    session: _Session, group: str, url: str, what: str
-) -> tuple[list[Mapping[str, Any]], bool]:
-    """REST pages linked by the x-ms-continuationtoken header (absent on the last page)."""
-    rows: list[Mapping[str, Any]] = []
-    token: str | None = None
-    for _ in range(MAX_PAGES):
-        page = url + (f"&continuationToken={_q(token)}" if token else "")
-        payload = _kept(session, group, page, rows)
-        if payload is None:
-            return rows, False
-        rows.extend(_rows(payload, what))
-        raw = payload.get(AZURE_CONTINUATION)
-        token = raw if isinstance(raw, str) and raw else None
-        if token is None:
-            return rows, True
-        if session.list_ends():
-            return rows, False
-    return rows, False
+_ListRead = tuple[list[Mapping[str, Any]], bool, str | None]
 
 
-def _kept(
-    session: _Session, group: str, url: str, rows: Sequence[Mapping[str, Any]]
-) -> Mapping[str, Any] | None:
-    """One page of a list; None when the budget refused a later page (the rows read stay).
-
-    A refused first page, and any page after a rate limit, raise _Stop as before.
-    """
+def _page_get(session: _Session, group: str, url: str, *, retry: bool) -> Mapping[str, Any]:
+    """One page of a list. A budget refusal, or a rate limit the waits did not clear, becomes
+    the shared pager's stop, so the rows already read stay."""
     try:
-        return session.get(group, url)
+        return session.get(group, url, retry=retry)
     except _Stop:
-        if rows and not session.throttled and session.budget_stop is not None:
-            return None
+        if session.throttled:
+            raise Stopped(StopReason.RATE_LIMITED) from None
+        if session.budget_stop is not None:
+            raise Stopped(session.budget_stop) from None
         raise
 
 
-def _odata(
-    session: _Session, group: str, url: str, what: str
-) -> tuple[list[Mapping[str, Any]], bool]:
-    """Analytics pages linked by @odata.nextLink, which must stay on the Analytics host."""
-    rows: list[Mapping[str, Any]] = []
-    for _ in range(MAX_PAGES):
-        payload = _kept(session, group, url, rows)
-        if payload is None:
-            return rows, False
-        rows.extend(_rows(payload, what))
-        link = payload.get("@odata.nextLink")
-        if not isinstance(link, str) or not link.startswith(ANALYTICS_API + "/"):
-            return rows, True
-        if session.list_ends():
-            return rows, False
-        url = link
-    return rows, False
+def _read_list(
+    session: _Session,
+    group: str,
+    what: str,
+    fetch: Callable[[Any, int | None], Page],
+    first: Any,
+    page_size: PageSize | None,
+) -> _ListRead:
+    """A list read through the shared pager: its rows, whether it was read to its end and the
+    stop that ended it otherwise. A budget stop before any row was read raises _Stop, as does
+    a rate limit; timeouts at the smallest page size before any row raise HostedHttpError."""
+
+    def ends(_page: Page) -> str | None:
+        return session.budget_stop if session.list_ends() else None
+
+    result = read_pages(
+        fetch, start=first, page_size=page_size,
+        cap=PageCap(MAX_PAGES, page_size.initial if page_size else None),
+        classify=azure_timeout, after_page=ends,
+    )  # fmt: skip
+    if result.refused and not result.rows:
+        raise _Stop
+    if result.stop == StopReason.TIMEOUT and not result.rows:
+        raise HostedHttpError(f"Azure DevOps timed out on the {what} list at its smallest page.")
+    if result.stop == StopReason.TIMEOUT:
+        session.cuts += 1  # the rest of the list was not read
+    return result.rows, result.complete, None if result.complete else result.stop
+
+
+def _paged(
+    session: _Session, group: str, url: str, what: str, *, top: int, top_name: str = "$top"
+) -> _ListRead:
+    """REST pages linked by the x-ms-continuationtoken header (absent on the last page);
+    `top` rows a page, halved after a timeout or 5xx."""
+
+    def fetch(token: Any, size: int | None) -> Page:
+        page = f"{url}&{top_name}={size or top}" + (
+            f"&continuationToken={_q(token)}" if token else ""
+        )
+        payload = _page_get(session, group, page, retry=False)
+        raw = payload.get(AZURE_CONTINUATION)
+        return Page(_rows(payload, what), raw if isinstance(raw, str) and raw else None)
+
+    return _read_list(session, group, what, fetch, None, PageSize(what, top))
+
+
+def _odata(session: _Session, group: str, url: str, what: str) -> _ListRead:
+    """Analytics pages linked by @odata.nextLink, which must stay on the Analytics host. The
+    service sets the page size, so a page that fails is asked once more, not smaller."""
+
+    def fetch(link: Any, _size: int | None) -> Page:
+        payload = _page_get(session, group, str(link), retry=True)
+        nxt = payload.get("@odata.nextLink")
+        valid = isinstance(nxt, str) and nxt.startswith(ANALYTICS_API + "/")
+        return Page(_rows(payload, what), nxt if valid else None)
+
+    return _read_list(session, group, what, fetch, url, None)
 
 
 def _days_between(start: datetime | None, end: datetime | None) -> float | None:
@@ -349,6 +389,7 @@ class _Project:
     analytics_denied: bool = False
     _build_runs: list[Mapping[str, Any]] | None = None
     build_runs_complete: bool = True
+    build_runs_stop: str | None = None
 
     @property
     def base(self) -> str:
@@ -365,9 +406,10 @@ class _Project:
     def build_runs(self, group: str) -> list[Mapping[str, Any]]:
         """Runs the Build API still retains, newest queued first; fetched once."""
         if self._build_runs is None:
-            url = f"{self.base}/build/builds?api-version={API}&$top=200&queryOrder=queueTimeDescending"
-            rows, complete = _paged(self.session, group, url, "pipeline run")
+            url = f"{self.base}/build/builds?api-version={API}&queryOrder=queueTimeDescending"
+            rows, complete, stop = _paged(self.session, group, url, "pipeline run", top=200)
             self._build_runs, self.build_runs_complete = rows, complete
+            self.build_runs_stop = stop
         return self._build_runs
 
 
@@ -462,8 +504,8 @@ def summarize_policies(
 
 
 def _branch_policies(state: _Project) -> tuple[dict[str, Any], str | None]:
-    url = f"{state.base}/policy/configurations?api-version={API}&$top=100"
-    rows, complete = _paged(state.session, "branch-policies", url, "policy")
+    url = f"{state.base}/policy/configurations?api-version={API}"
+    rows, complete, _ = _paged(state.session, "branch-policies", url, "policy", top=100)
     per_repo = summarize_policies(rows, state.repositories)
     content = [repo for repo in state.repositories if repo.has_content]
     branched = [repo for repo in state.repositories if repo.default_branch and not repo.disabled]
@@ -492,8 +534,8 @@ def _branch_policies(state: _Project) -> tuple[dict[str, Any], str | None]:
 def _definitions(state: _Project) -> list[str]:
     # includeLatestBuilds keeps each definition's newest run even after retention removed the
     # rest (seen live: 15 of 16 enabled pipelines, some last run 600 days ago).
-    url = f"{state.base}/build/definitions?api-version={API}&$top=200&includeLatestBuilds=true"
-    rows, complete = _paged(state.session, "pipelines", url, "pipeline definition")
+    url = f"{state.base}/build/definitions?api-version={API}&includeLatestBuilds=true"
+    rows, complete, _ = _paged(state.session, "pipelines", url, "pipeline definition", top=200)
     for row in rows:
         if isinstance(row.get("id"), int):
             state.definitions[row["id"]] = str(row.get("queueStatus") or "enabled") == "enabled"
@@ -509,6 +551,7 @@ def _definitions(state: _Project) -> list[str]:
     failures = 0
     candidates = [repo for repo in state.repositories if repo.may_hold_pipelines]
     lookups = candidates[:MAX_REPOSITORY_LOOKUPS]
+    mapped_repositories = 0
     for repo in lookups:
         mapped = (
             f"{state.base}/build/definitions?api-version={API}&$top=200"
@@ -516,6 +559,17 @@ def _definitions(state: _Project) -> list[str]:
         )
         try:
             payload = state.session.get("pipelines", mapped)
+        except _Stop:
+            if not mapped_repositories or state.session.throttled:
+                raise
+            if state.session.budget_stop is None:
+                raise
+            # The budget ended the lookups; the repositories already mapped stay.
+            notes.append(
+                f"Pipelines were mapped for {mapped_repositories:,} of {len(candidates):,} "
+                "repositories."
+            )
+            return notes
         except HostedHttpError as error:
             if error.denied:
                 raise
@@ -524,25 +578,34 @@ def _definitions(state: _Project) -> list[str]:
                 notes.append("Pipeline-to-repository lookups stopped after repeated failures.")
                 break
             continue
+        mapped_repositories += 1
         for row in _rows(payload, "pipeline definition"):
             if isinstance(row.get("id"), int):
                 state.definition_repo[row["id"]] = repo.identifier
     if len(lookups) < len(candidates):
-        notes.append(f"Pipelines were mapped for the first {MAX_REPOSITORY_LOOKUPS} repositories.")
+        notes.append(
+            f"Pipelines were mapped for the first {MAX_REPOSITORY_LOOKUPS:,} repositories "
+            "(the safety bound)."
+        )
     if failures and failures < MAX_ITEM_FAILURES:
         notes.append(f"{failures} pipeline-to-repository lookup(s) failed and were skipped.")
     return notes
 
 
-def _analytics_runs(state: _Project) -> tuple[list[dict[str, Any]], dict[int, date], bool]:
-    """Default-window runs plus each pipeline's last completed day over all of Analytics."""
+def _analytics_runs(
+    state: _Project,
+) -> tuple[list[dict[str, Any]], dict[int, date], bool, str | None]:
+    """Default-window runs plus each pipeline's last completed day over all of Analytics;
+    whether both lists were read to their end, and the stop that ended one otherwise."""
     start = (state.now - timedelta(days=WINDOW_DAYS)).date()
     last_url = (
         state.analytics
         + "/PipelineRuns?$apply="
         + _expression("groupby((PipelineId),aggregate(CompletedDateSK with max as LastSK))")
     )
-    last_rows, last_complete = _odata(state.session, "pipelines", last_url, "pipeline run")
+    last_rows, last_complete, last_stop = _odata(
+        state.session, "pipelines", last_url, "pipeline run"
+    )
     last = {
         row["PipelineId"]: day
         for row in last_rows
@@ -553,7 +616,7 @@ def _analytics_runs(state: _Project) -> tuple[list[dict[str, Any]], dict[int, da
         "CompletedDate,CompletedDateSK,TotalDurationSeconds&$expand=Branch($select=BranchName)"
         f"&$filter={_expression(f'CompletedDateSK ge {_sk(start)}')}"
     )
-    rows, complete = _odata(state.session, "pipelines", url, "pipeline run")
+    rows, complete, stop = _odata(state.session, "pipelines", url, "pipeline run")
     runs = []
     for row in rows:
         pipeline, run = row.get("PipelineId"), row.get("PipelineRunId")
@@ -577,7 +640,7 @@ def _analytics_runs(state: _Project) -> tuple[list[dict[str, Any]], dict[int, da
                 "seconds": duration if isinstance(duration, (int, float)) else None,
             }
         )
-    return runs, last, complete and last_complete
+    return runs, last, complete and last_complete, stop or last_stop
 
 
 def _build_api_runs(state: _Project) -> list[dict[str, Any]]:
@@ -676,7 +739,7 @@ def summarize_liveness(
 def _process_types(state: _Project) -> dict[str, int] | None:
     url = state.analytics + "/Pipelines?$select=PipelineId,PipelineProcessType"
     try:
-        rows, _ = _odata(state.session, "pipelines", url, "pipeline")
+        rows, _, _ = _odata(state.session, "pipelines", url, "pipeline")
     except HostedHttpError:
         return None
     kinds: Counter[str] = Counter()
@@ -693,8 +756,14 @@ def _pipelines(state: _Project) -> tuple[dict[str, Any], str | None]:
     notes = _definitions(state)
     source, window_note = "analytics", None
     try:
-        runs, last, complete = _analytics_runs(state)
+        runs, last, complete, stop = _analytics_runs(state)
         process = _process_types(state)
+    except _Stop:
+        if state.session.throttled or state.session.budget_stop is None:
+            raise
+        # The budget ran out after the definitions were read: keep them, no runs were read.
+        runs, last, complete, stop = [], {}, False, state.session.budget_stop
+        process = None
     except HostedHttpError as error:
         if not error.denied and error.status not in {400, 404}:
             raise
@@ -706,7 +775,7 @@ def _pipelines(state: _Project) -> tuple[dict[str, Any], str | None]:
         )
         source, process = "build-api", None
         runs = _build_api_runs(state)
-        complete = state.build_runs_complete
+        complete, stop = state.build_runs_complete, state.build_runs_stop
         last = {}
         for run in runs:
             last[run["pipeline"]] = max(last.get(run["pipeline"], run["day"]), run["day"])
@@ -753,11 +822,46 @@ def _pipelines(state: _Project) -> tuple[dict[str, Any], str | None]:
         + " Default-branch runs are runs on the default branch of the pipeline's own "
         "repository. Run durations include approval waits and are not build speed.",
     }
+    record = _run_coverage(state, runs, None if complete else stop, source == "analytics")
+    data["coverage"] = [record.record(RUNS_NOUN)]
     if window_note:
         notes.append(f"{window_note}; pipeline runs come from the Build API only (recent runs).")
     if not complete:
-        notes.append("Only the first pages of pipeline runs were read.")
+        notes.append(describe(record, RUNS_NOUN))
     return data, " ".join(notes) or None
+
+
+def _list_stop(session: _Session, stop: str | None) -> tuple[str, int | None]:
+    """What ended a list that was not read to its end and that stop's number: a budget, the
+    rate limit, the page cap (the safety bound) or timeouts at the smallest page size."""
+    budget, reason = session.budget, session.budget_stop
+    if budget is not None and reason is not None:
+        return reason, budget.max_requests if reason == StopReason.BUDGET else budget.max_seconds
+    if session.throttled:
+        return StopReason.RATE_LIMITED, None
+    if stop is not None and stop != StopReason.PAGE_CAP:
+        return stop, None
+    return StopReason.PAGE_CAP, MAX_PAGES
+
+
+def _run_coverage(
+    state: _Project, runs: Sequence[Mapping[str, Any]], stopped: str | None, analytics: bool
+) -> Coverage:
+    """The pipeline runs' coverage; `stopped` is the stop that cut the list short, or None.
+    Analytics runs are filtered to the WINDOW_DAYS window but come in no requested order, so a
+    cut-short read covers no known span; Build API runs (no window, the retained runs) come
+    newest first."""
+    today = state.now.date()
+    window = Window(today - timedelta(days=WINDOW_DAYS), today, WINDOW_DAYS) if analytics else None
+    stop, limit = (None, None) if stopped is None else _list_stop(state.session, stopped)
+    covered_from, covered_to = span_of(
+        [run["day"] for run in runs], window, stopped=stop is not None,
+        newest_first=None if analytics else True,
+    )  # fmt: skip
+    return coverage(
+        len(runs), window=window, covered_from=covered_from, covered_to=covered_to,
+        stop=stop, limit=limit,
+    )  # fmt: skip
 
 
 def _pipelines_per_repository(
@@ -866,9 +970,9 @@ def summarize_test_runs(
 def _tests(state: _Project) -> tuple[dict[str, Any], str | None]:
     t = state.thresholds
     since = state.now - timedelta(days=WINDOW_DAYS)
-    url = f"{state.base}/test/runs?api-version={API}&includeRunDetails=true&$top=200"
+    url = f"{state.base}/test/runs?api-version={API}&includeRunDetails=true"
     try:
-        rows, complete = _paged(state.session, "tests", url, "test run")
+        rows, complete, _ = _paged(state.session, "tests", url, "test run", top=200)
     except HostedHttpError as error:
         if not error.denied or state.analytics_denied:
             raise
@@ -909,7 +1013,7 @@ def _tests_from_analytics(state: _Project, since: datetime) -> tuple[dict[str, A
         )
     )
     try:
-        rows, complete = _odata(state.session, "tests", url, "test result")
+        rows, complete, _ = _odata(state.session, "tests", url, "test result")
     except HostedHttpError as error:
         state.analytics_denied = error.denied
         raise
@@ -1012,7 +1116,7 @@ def _deploys(state: _Project) -> tuple[dict[str, Any], str | None]:
             "PipelineTask/TaskDefinitionName))"
         )
     )
-    rows, complete = _odata(state.session, "deploys", url, "pipeline task")
+    rows, complete, _ = _odata(state.session, "deploys", url, "pipeline task")
     runs: dict[int, date] = {}
     tasks: Counter[str] = Counter()
     for row in rows:
@@ -1087,10 +1191,12 @@ def _advanced_security(
 def _alerts(state: _Project, identifier: str) -> dict[str, Any]:
     url = (
         f"{state.advsec}/alert/repositories/{_q(identifier)}/alerts"
-        f"?api-version={ADVSEC_API_VERSION}&top=500"
+        f"?api-version={ADVSEC_API_VERSION}"
     )
     try:
-        rows, complete = _paged(state.session, "advanced-security", url, "alert")
+        rows, complete, _ = _paged(
+            state.session, "advanced-security", url, "alert", top=500, top_name="top"
+        )
     except HostedHttpError as error:
         if error.type_key == "AdvSecNotEnabledException":
             return {"status": "not_enabled"}
@@ -1265,6 +1371,7 @@ def collect_azure_pipelines(
     now: datetime | None = None,
     thresholds: Thresholds | None = None,
     budget: Budget | None = None,
+    sleep: Callable[[float], None] = time.sleep,
 ) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
     """Run the selected groups once per project.
 
@@ -1272,10 +1379,15 @@ def collect_azure_pipelines(
     required-scope call (pull requests) has already succeeded with this credential. With a
     `budget`, every request takes one from it; once its requests or seconds are spent the
     group in progress keeps what it read (partial) and groups and projects not started are
-    skipped, each with the reason. Without one, only the page and lookup caps bound the read.
+    skipped, each with the reason. Without one, only the safety bounds (MAX_PAGES pages a
+    list, MAX_REPOSITORY_LOOKUPS repositories) bound the read. Throttling (HTTP 429,
+    Retry-After) is waited out with `sleep`, never past the time budget.
     """
     selected = [group for group in GROUPS if group in set(groups)]
-    session = _Session(authorization, transport, verified=verified, budget=budget)
+    session = _Session(
+        authorization, transport, verified=verified, budget=budget,
+        throttle=azure_throttle(budget, sleep),
+    )  # fmt: skip
     moment = now or datetime.now(UTC)
     t = thresholds or default_thresholds()
     started = time.monotonic()

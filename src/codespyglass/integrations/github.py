@@ -8,13 +8,17 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import UTC, datetime
+from typing import Any
 
 from codespyglass.env_file import credential
+from codespyglass.hosted_coverage import NOT_READ, Coverage, Window
+from codespyglass.hosted_paging import StopReason
 from codespyglass.integrations.base import (
     HostedEvidence,
     IntegrationCapabilities,
     IntegrationConfig,
     IntegrationResult,
+    list_coverage,
 )
 from codespyglass.network_tls import tls_failure_message, urlopen_verified
 
@@ -24,6 +28,10 @@ PAGE_SIZE = 100
 TIMEOUT_SECONDS = 15
 MAX_RESPONSE_BYTES = 5 * 1024 * 1024
 REPO_PATTERN = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+RATE_LIMITED_MESSAGE = "GitHub API rate limit was reached."
+PAGE_CAP_MESSAGE = "GitHub pagination reached the configured 20-page limit."
+PULL_REQUESTS = "GitHub pull requests"
+ISSUES = "GitHub issues"
 
 
 def _string_field(record: dict[str, object], key: str) -> str | None:
@@ -83,9 +91,13 @@ class GitHubAdapter:
         for endpoint, kind in (("pulls?state=all&sort=created&direction=asc", "pull_request"),):
             records, status, message = self._collect_endpoint(config.target, endpoint, token)
             if status != "completed":
+                stop = _stop_of(message)
+                unread = Coverage(NOT_READ, 0, Window.times(config.since, config.until))
                 return IntegrationResult(
-                    "github", config.target, "partial", self.capabilities, evidence, message
-                )
+                    "github", config.target, "partial", self.capabilities, evidence, message,
+                    [_list_record(config, evidence, stop, PULL_REQUESTS),
+                     unread.record(ISSUES)],
+                )  # fmt: skip
             for item in records:
                 created = item.get("created_at")
                 if not isinstance(created, str) or not self._in_window(created, since, until):
@@ -130,10 +142,12 @@ class GitHubAdapter:
                         detail=f"author={author}; draft={bool(item.get('draft', False))}",
                     )
                 )
+        issue_stop = None
         for endpoint, kind in (("issues?state=all&sort=created&direction=asc", "issue"),):
             records, status, message = self._collect_endpoint(config.target, endpoint, token)
             if status != "completed":
                 partial = True
+                issue_stop = _stop_of(message)
                 continue
             for item in records:
                 if "pull_request" in item:
@@ -160,6 +174,10 @@ class GitHubAdapter:
             self.capabilities,
             sorted(evidence, key=lambda item: (item.kind, item.identifier)),
             "Some issue or review details were unavailable." if partial else None,
+            [
+                _list_record(config, evidence, None, PULL_REQUESTS),
+                _list_record(config, evidence, issue_stop, ISSUES),
+            ],
         )
 
     @staticmethod
@@ -219,9 +237,9 @@ class GitHubAdapter:
                         "GitHub resource was not found or is not accessible.",
                     )
                 if exc.code == 429:
-                    return collected, "partial", "GitHub API rate limit was reached."
+                    return collected, "partial", RATE_LIMITED_MESSAGE
                 if exc.code == 403 and exc.headers.get("X-RateLimit-Remaining") == "0":
-                    return collected, "partial", "GitHub API rate limit was reached."
+                    return collected, "partial", RATE_LIMITED_MESSAGE
                 if exc.code in {401, 403}:
                     return (
                         collected,
@@ -240,7 +258,7 @@ class GitHubAdapter:
                 )
             except (json.JSONDecodeError, UnicodeDecodeError):
                 return collected, "partial", "GitHub returned invalid JSON."
-        return collected, "partial", "GitHub pagination reached the configured 20-page limit."
+        return collected, "partial", PAGE_CAP_MESSAGE
 
 
 def collect_github(
@@ -254,3 +272,25 @@ def collect_github(
         IntegrationConfig(target=target, since=since, until=until),
         token or credential("GITHUB_TOKEN"),
     )
+
+
+def _stop_of(message: str | None) -> str:
+    """The stop behind a list's message: the rate limit, the page cap, or an error."""
+    if message == RATE_LIMITED_MESSAGE:
+        return StopReason.RATE_LIMITED
+    if message == PAGE_CAP_MESSAGE:
+        return StopReason.PAGE_CAP
+    return StopReason.ERROR
+
+
+def _list_record(
+    config: IntegrationConfig, evidence: list[HostedEvidence], stop: str | None, noun: str
+) -> dict[str, Any]:
+    """One list's coverage record; the lists are read oldest first. The message wording is
+    GitHub's own and unchanged; the record is additive."""
+    kind = "pull_request" if noun == PULL_REQUESTS else "issue"
+    created = [item.created_at for item in evidence if item.kind == kind]
+    if stop is not None and kind == "issue":
+        created = []  # a list cut short keeps no issues, as before
+    limit = MAX_PAGES if stop == StopReason.PAGE_CAP else None
+    return list_coverage(config, created, stop, newest_first=False, limit=limit).record(noun)

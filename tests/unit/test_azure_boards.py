@@ -89,7 +89,12 @@ def test_azure_boards_batches_work_items_and_marks_cap_partial(monkeypatch):
         return {"value": []}, "completed", None
 
     monkeypatch.setattr(adapter, "_request_json", request_json)
-    result = adapter.collect("org", "project", IntegrationConfig("project"), "secret")
+    # The cap now applies per WIQL date slice, halved down to one day; a one-day window is a
+    # single smallest slice, so it stays above the cap and is read once, in two batches.
+    day = IntegrationConfig(
+        "project", datetime(2026, 1, 1, tzinfo=UTC), datetime(2026, 1, 1, 23, 59, tzinfo=UTC)
+    )
+    result = adapter.collect("org", "project", day, "secret")
     assert result.status == "partial"
     assert batch_sizes == [200, 1]
     assert "result cap" in result.message

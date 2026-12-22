@@ -20,6 +20,7 @@ from codespyglass.hosted_slicing import (
     HOUR,
     INTERRUPTED,
     MALFORMED_SLICE,
+    MINUTE,
     READ,
     REFUSED,
     ROW_LIMIT,
@@ -425,3 +426,29 @@ def test_slice_halves_and_bounds():
             FakeProvider([], 10), window=day, ceiling=10, identity=_identity, stamp=_stamp,
             min_slice=timedelta(hours=7),
         )  # fmt: skip
+
+
+def test_a_minute_floor_halves_a_day_by_hours_before_minutes():
+    day = Slice.days(date(2026, 1, 1), date(2026, 1, 1))
+    assert [p.length for p in day.halves(MINUTE)] == [12 * HOUR, 12 * HOUR]
+    three = Slice(T0, T0 + 3 * HOUR)
+    assert [p.length for p in three.halves(MINUTE)] == [2 * HOUR, HOUR]  # whole hours
+    hour = Slice(T0, T0 + HOUR)
+    assert [p.length for p in hour.halves(MINUTE)] == [30 * MINUTE, 30 * MINUTE]
+    odd = Slice(T0, T0 + 3 * MINUTE)
+    assert [p.length for p in odd.halves(MINUTE)] == [2 * MINUTE, MINUTE]
+    assert not Slice(T0, T0 + MINUTE).splittable(MINUTE)
+    # A floor that does not divide an hour skips the hour step.
+    assert [p.length for p in three.halves(timedelta(minutes=40))] == [
+        timedelta(minutes=120), timedelta(minutes=60),
+    ]  # fmt: skip
+
+
+def test_a_busy_minute_is_truncated_only_at_a_one_minute_floor():
+    busy = [_row(1000 + k, T0 + 10 * HOUR + k * timedelta(seconds=0.25)) for k in range(150)]
+    quiet = _spread(150, T0, timedelta(minutes=3))  # 150 rows over 7.5 hours
+    provider = FakeProvider([*busy, *quiet], ceiling=100)
+    result = _read(provider, Slice.days(T0.date(), T0.date()), min_slice=MINUTE)
+    assert [(o.part.start, o.part.length) for o in result.truncated] == [(T0 + 10 * HOUR, MINUTE)]
+    assert len(result.rows) == 250 and result.matched == 300
+    assert all(part.length >= MINUTE for part in provider.requests)
