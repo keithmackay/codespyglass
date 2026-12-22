@@ -134,3 +134,30 @@ OS sandbox; network denial is not enforced. OSV advisory/license checks remain a
 explicit online metadata choice in the wizard. See [profiles](NATIVE_TOOLS.md).
 
 The **Vendored code by tree** table reads licence files, upstream marker files, manifests in vendored folders and the root `.gitmodules`. It stores a licence identifier or common licence name, the upstream as `host/owner/name` and a commit or version. Credentials and query strings in repository URLs, copyright holders and file text are not stored, and nothing is looked up online.
+
+### Optional SonarQube Community Build
+
+Only when `sonarqube` is explicitly selected (`--extra-tool sonarqube` or by name in
+the guided setup):
+
+- **Network:** only the one-time `codespyglass tools prepare sonarqube` download
+  from binaries.sonarsource.com (about 0.9 GB, checked against SonarSource's
+  published SHA-256). A scan makes no internet requests: the SonarQube server binds
+  127.0.0.1, telemetry (`sonar.telemetry.enable=false`) and the update center
+  (`sonar.updatecenter.activate=false`) are off, the scanner does not download a
+  Java runtime, and nothing goes to SonarQube Cloud. Like the other native tools,
+  network denial is not enforced by the operating system.
+- **What is read:** a read-only copy of the selected text files in the system
+  temporary folder (SonarQube project configuration files and C#/VB.NET files are
+  left out). Git history, blame and author data are not read (`sonar.scm.disabled`).
+- **What is stored:** results.json, report.html and report.md keep SonarQube's
+  version, quality profiles and gate, measures, ratings, issue counts, and up to 100
+  issue rows with rule key, rule name, severity, software quality, relative path and
+  line number. Issue messages, source text, code flows, authors and raw logs are
+  never copied. The server's database, search index and logs live in the temporary
+  workspace and are deleted when the run ends; the report says whether deletion
+  succeeded.
+- **Credentials:** the one-time administrator password and analysis token exist
+  only in memory for the run; they are never printed, logged, written to a file or
+  put on a command line, and records are scrubbed for them before they are saved.
+

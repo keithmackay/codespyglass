@@ -39,6 +39,7 @@ from codespyglass.renderers.origin_labels import origin_text
 from codespyglass.renderers.origin_trees import render_vendored_trees_markdown
 from codespyglass.renderers.priority_dashboard import priority_anchor
 from codespyglass.renderers.secrets_crypto import render_secrets_crypto_markdown
+from codespyglass.renderers.sonarqube import render_sonarqube_markdown, sonarqube_block
 from codespyglass.renderers.work_estimate import work_estimate_markdown
 from codespyglass.run_contact import RunContact, mailto_href
 from codespyglass.sql_dialect_inference import scope_dialect_text
@@ -678,6 +679,7 @@ def render_report(
                 "",
             ]
         )
+        lines.extend(render_sonarqube_markdown(sonarqube_block(external_tool_runs)))
     if developer_activity is not None:
         lines.extend(
             [
