@@ -39,17 +39,35 @@ def _points(signal: Mapping[str, Any]) -> str:
     return "—" if points is None else f"{points:g} / {signal.get('weight')}"
 
 
+def history_link(insights: Mapping[str, Any] | None) -> Mapping[str, Any] | None:
+    """The Team & knowledge cross-reference, present only under the AI-assisted reading."""
+    link = ((insights or {}).get("ai_delivery") or {}).get("readiness_link")
+    return link if isinstance(link, Mapping) and link.get("summary") else None
+
+
+def _history_text(link: Mapping[str, Any]) -> str:
+    return (
+        f"Commit history: {link.get('summary')} Team & knowledge grades this as "
+        f"\u201c{link.get('title')}\u201d."
+    )
+
+
 def _usable(section: Mapping[str, Any] | None) -> bool:
     return isinstance(section, Mapping) and isinstance(section.get("signals"), list)
 
 
 def render_ai_readiness_markdown(
-    section: Mapping[str, Any] | None, *, cell: Callable[[str], str]
+    section: Mapping[str, Any] | None,
+    *,
+    cell: Callable[[str], str],
+    history: Mapping[str, Any] | None = None,
 ) -> list[str]:
     if not _usable(section):
         return []
     assert section is not None
     lines = ["", "## AI readiness", "", cell(INTRO), "", f"**{cell(_headline(section))}**", ""]
+    if history is not None:
+        lines.extend([cell(_history_text(history)), ""])
     lines.extend(
         [
             "| Signal | Status | Points | Measurement | Judged against |",
@@ -86,7 +104,10 @@ def _tail(lines: list[str], section: Mapping[str, Any], cell: Callable[[str], st
 
 
 def render_ai_readiness_html(
-    section: Mapping[str, Any] | None, *, escape: Callable[[object], str]
+    section: Mapping[str, Any] | None,
+    *,
+    escape: Callable[[object], str],
+    history: Mapping[str, Any] | None = None,
 ) -> str:
     if not _usable(section):
         return ""
@@ -96,6 +117,7 @@ def render_ai_readiness_html(
         '<h2 id="ai-readiness-heading">AI readiness</h2>',
         f'<p class="section-intro">{escape(INTRO)}</p>',
         f"<p><strong>{escape(_headline(section))}</strong></p>",
+        f"<p>{escape(_history_text(history))}</p>" if history is not None else "",
         (
             "<table><thead><tr><th>Signal</th><th>Status</th><th>Points</th>"
             "<th>Measurement</th><th>Judged against</th></tr></thead><tbody>"

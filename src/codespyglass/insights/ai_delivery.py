@@ -523,6 +523,118 @@ def _operator_signal(pulls: Mapping[str, Any], t: Thresholds) -> list[Signal]:
     ]
 
 
+# The AI readiness rows that show whether knowledge is written where agents and people read it.
+READINESS_ROWS = ("agent_guidance", "module_docs")
+# Below this share of the agent-guidance points, guidance is weak whatever the other row says.
+_GUIDANCE_WEAK = 0.5
+# Combined share of both rows' points for level 5 and level 4; below the second, level 3.
+_READINESS_STEPS = ((0.9, 5), (0.7, 4))
+
+
+def _readiness_rows(ai_readiness: Mapping[str, Any] | None) -> dict[str, Mapping[str, Any]]:
+    signals = (ai_readiness or {}).get("signals")
+    if not isinstance(signals, list):
+        return {}
+    return {
+        str(row["id"]): row
+        for row in signals
+        if isinstance(row, Mapping)
+        and row.get("id") in READINESS_ROWS
+        and isinstance(row.get("points"), (int, float))
+        and isinstance(row.get("weight"), (int, float))
+        and row["weight"] > 0
+    }
+
+
+def _history_clause(assessment: Mapping[str, Any], facts: Mapping[str, Any], t: Thresholds) -> str:
+    top, commits = facts.get("top_account_share"), facts.get("recent_commits")
+    by = "set by the user" if assessment.get("set_by") == "user" else "inferred from the history"
+    if isinstance(top, (int, float)) and isinstance(commits, int) and commits:
+        return (
+            f"One account wrote {_pct(top)} of the {_num(commits)} commits in "
+            f"{_window(t.integer('history.recent_days'))}, and the history is read as AI-assisted "
+            f"delivery ({by})"
+        )
+    return f"The history is read as AI-assisted delivery ({by})"
+
+
+def readiness_link(
+    assessment: Mapping[str, Any] | None,
+    ai_readiness: Mapping[str, Any] | None,
+    delivery: Mapping[str, Any] | None,
+    t: Thresholds,
+) -> dict[str, Any] | None:
+    """Join agent-dominated history to the AI readiness rows that say where knowledge lives.
+
+    Present only under the AI-assisted delivery reading and when AI readiness assessed agent
+    guidance. Counts only: no account is identified.
+    """
+    if assessment is None or not is_automated(assessment):
+        return None
+    rows = _readiness_rows(ai_readiness)
+    guidance = rows.get("agent_guidance")
+    if guidance is None:
+        return None
+    assessed = [rows[key] for key in READINESS_ROWS if key in rows]
+    combined = sum(float(row["points"]) for row in assessed) / sum(
+        float(row["weight"]) for row in assessed
+    )
+    weak = float(guidance["points"]) / float(guidance["weight"]) < _GUIDANCE_WEAK
+    level = 2 if weak else _graded(combined, _READINESS_STEPS, 3)
+    title = {
+        5: "Agent guidance keeps knowledge in the repository",
+        4: "Agent guidance keeps most knowledge in the repository",
+        3: "Agent guidance keeps only part of the knowledge in the repository",
+        2: "Knowledge behind agent-written history is not kept in the repository",
+    }[level]
+    facts = _facts(delivery)
+    cited = "; ".join(
+        f"{row.get('label')} {_STATUS_WORDS.get(str(row.get('status')), str(row.get('status')))} "
+        f"({float(row['points']):g} of {float(row['weight']):g} points)"
+        for row in assessed
+    )
+    return {
+        "level": level,
+        "title": title,
+        "rows": [
+            {key: row.get(key) for key in ("id", "label", "status", "points", "weight")}
+            for row in assessed
+        ],
+        "recent_commits": facts.get("recent_commits"),
+        "top_account_share": facts.get("top_account_share"),
+        "summary": f"{_history_clause(assessment, facts, t)}, so the agent guide and module "
+        f"documentation are where knowledge is kept. AI readiness rates {cited}.",
+    }
+
+
+_STATUS_WORDS = {"met": "met", "partial": "partly met", "not_met": "not met"}
+
+
+def _readiness_signal(assessment: Mapping[str, Any]) -> list[Signal]:
+    link = assessment.get("readiness_link")
+    if not isinstance(link, Mapping):
+        return []
+    level = int(link["level"])
+    return [
+        Signal(
+            "team",
+            level,
+            str(link["title"]),
+            f"{link['summary']} With most commits from one automated account, knowledge that is "
+            "not written down is held by whoever directs the agents. Whether the guidance is "
+            "accurate was not checked.",
+            basis="heuristic",
+            action="Write down what the agents and the people directing them need to know",
+            how='Work through the agent guidance and module documentation items under "What '
+            'would raise the grade" in AI readiness, then have someone new follow the guide to '
+            "make a change.",
+            effort="S" if level >= 4 else "M",
+            anchor="ai-readiness",
+            target="AI readiness rates agent guidance and module documentation as met.",
+        )
+    ]
+
+
 def knowledge_signals(
     assessment: Mapping[str, Any] | None,
     delivery: Mapping[str, Any] | None,
@@ -537,6 +649,7 @@ def knowledge_signals(
         _document_signal(assessment),
         *_upkeep_signal(facts, t),
         _rules_signal(assessment, delivery, t),
+        *_readiness_signal(assessment),
         *_trace_signal(facts, t),
         *_operator_signal(_pulls(hosted), t),
     ]

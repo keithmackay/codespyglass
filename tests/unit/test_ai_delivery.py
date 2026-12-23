@@ -14,6 +14,7 @@ from codespyglass.insights.ai_delivery import (
     document_kinds,
     find_agent_rules,
     knowledge_signals,
+    readiness_link,
 )
 from codespyglass.insights.brief import build_brief
 from codespyglass.insights.delivery import collect_delivery_insights, is_automated_integration
@@ -22,6 +23,11 @@ from codespyglass.insights.github_signals import summarize_rules
 from codespyglass.insights.hosted import summarize_pull_requests
 from codespyglass.insights.thresholds import default_thresholds
 from codespyglass.languages.source_origin import declared_vendored_paths
+from codespyglass.renderers.ai_readiness import (
+    history_link,
+    render_ai_readiness_html,
+    render_ai_readiness_markdown,
+)
 
 T = default_thresholds()
 NOW = datetime(2026, 6, 10, tzinfo=UTC)
@@ -381,3 +387,145 @@ def test_cli_saves_reuses_and_clears_the_answer(tmp_path, monkeypatch, capsys):
     assert scan("four")[0]["reading"] == "ai_delivery"
     scan("five", "--ai-delivery", "auto", "--save-project-preferences")
     assert scan("six")[0]["set_by"] == "detection"
+
+
+def _readiness(guidance, docs=None):
+    """An AI readiness block with the two rows the knowledge cross-reference cites."""
+    rows = [("agent_guidance", "Agent guidance", 20, guidance)]
+    if docs is not None:
+        rows.append(("module_docs", "Module documentation", 10, docs))
+    return {
+        "score": 50,
+        "grade": "D",
+        "signals": [
+            {
+                "id": identifier,
+                "label": label,
+                "weight": weight,
+                "points": points,
+                "status": "not_assessed"
+                if points is None
+                else "met"
+                if points == weight
+                else "partial"
+                if points
+                else "not_met",
+            }
+            for identifier, label, weight, points in rows
+        ],
+    }
+
+
+def _readiness_insights(root, readiness):
+    payload = {
+        "files": [
+            {"path": "app/core.py", "file_category": "source_code", "loc": 400, "is_binary": False},
+            *({"path": name, "file_category": "documentation"} for name in DOCS),
+        ],
+        "ai_readiness": readiness,
+    }
+    return build_insights(root, payload, ["."], InsightOptions())
+
+
+def _team_signal(result, title):
+    return next(
+        (row for row in result["brief"]["risks"] + result["brief"]["strengths"]
+         if row["title"] == title),
+        None,
+    )  # fmt: skip
+
+
+def _rendered(result, readiness):
+    markdown = "\n".join(
+        render_ai_readiness_markdown(readiness, cell=str, history=history_link(result))
+    )
+    html = render_ai_readiness_html(readiness, escape=str, history=history_link(result))
+    return markdown, html
+
+
+def test_agent_history_with_strong_guidance_softens_the_knowledge_risk(tmp_path):
+    readiness = _readiness(20, 10)
+    result = _readiness_insights(_factory(tmp_path / "p", per_day=120, days=3), readiness)
+
+    link = result["ai_delivery"]["readiness_link"]
+    assert link["level"] == 5
+    assert [row["id"] for row in link["rows"]] == ["agent_guidance", "module_docs"]
+    assert isinstance(link["recent_commits"], int) and link["top_account_share"] > 0.9
+    title = "Agent guidance keeps knowledge in the repository"
+    assert _team_signal(result, title) is not None
+    assert title not in {row["title"] for row in result["brief"]["risks"]}
+    assert _team(result)["grade"] == "A"
+    markdown, html = _rendered(result, readiness)
+    for text in (markdown, html):
+        assert "Commit history: One account wrote" in text
+        assert "Agent guidance met (20 of 20 points)" in text
+        assert "Module documentation met (10 of 10 points)" in text
+        assert title in text
+    dumped = json.dumps(result) + markdown + html
+    assert "example.com" not in dumped and "Private Person" not in dumped
+
+
+def test_agent_history_without_guidance_raises_the_knowledge_risk(tmp_path):
+    strong = _readiness_insights(_factory(tmp_path / "a", per_day=120, days=3), _readiness(20, 10))
+    readiness = _readiness(0, 0)
+    result = _readiness_insights(_factory(tmp_path / "b", per_day=120, days=3), readiness)
+
+    title = "Knowledge behind agent-written history is not kept in the repository"
+    assert result["ai_delivery"]["readiness_link"]["level"] == 2
+    risk = next(row for row in result["brief"]["risks"] if row["title"] == title)
+    assert "Agent guidance not met (0 of 20 points)" in risk["detail"]
+    assert "Module documentation not met (0 of 10 points)" in risk["detail"]
+    action = next(
+        row
+        for row in result["brief"]["actions"]
+        if row["title"] == "Write down what the agents and the people directing them need to know"
+    )
+    assert action["anchor"] == "ai-readiness"
+    assert _team(result)["level"] < _team(strong)["level"]
+    markdown, html = _rendered(result, readiness)
+    assert title in markdown and title in html
+    assert "example.com" not in json.dumps(result) + markdown + html
+
+
+def test_people_history_gets_no_cross_reference(tmp_path):
+    readiness = _readiness(0, 0)
+    root = _factory(tmp_path / "p", per_day=5, days=8, rules=False)
+    result = _readiness_insights(root, readiness)
+
+    assert result["ai_delivery"]["reading"] == "people"
+    assert "readiness_link" not in result["ai_delivery"]
+    assert "agent-written history" not in json.dumps(result["brief"])
+    markdown, html = _rendered(result, readiness)
+    assert "Commit history" not in markdown and "Commit history" not in html
+
+
+@pytest.mark.parametrize(
+    ("guidance", "docs", "level"),
+    [
+        (20, 10, 5),
+        (20, 4, 4),  # 24 of 30 points
+        (14, 4, 3),  # 18 of 30 points
+        (9, 10, 2),  # weak guidance is not rescued by module docs
+        (20, None, 5),  # module docs not assessed: guidance alone
+        (16, None, 4),
+    ],
+)
+def test_readiness_link_levels(guidance, docs, level):
+    assessment = assess_ai_delivery(None, None, AiDeliveryEvidence({}), T, choice="yes")
+    link = readiness_link(assessment, _readiness(guidance, docs), None, T)
+
+    assert link is not None and link["level"] == level
+    assert "set by the user" in link["summary"]
+    assert [row["id"] for row in link["rows"]] == (
+        ["agent_guidance"] if docs is None else ["agent_guidance", "module_docs"]
+    )
+
+
+def test_readiness_link_needs_the_ai_reading_and_assessed_guidance():
+    automated = assess_ai_delivery(None, None, AiDeliveryEvidence({}), T, choice="yes")
+    people = assess_ai_delivery(None, None, AiDeliveryEvidence({}), T, choice="no")
+
+    assert readiness_link(people, _readiness(0, 0), None, T) is None
+    assert readiness_link(automated, None, None, T) is None
+    assert readiness_link(automated, _readiness(None, 10), None, T) is None
+    assert readiness_link(automated, {"signals": "broken"}, None, T) is None

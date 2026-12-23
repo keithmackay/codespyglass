@@ -932,6 +932,38 @@ def _flow_rules() -> list[SignalRule]:
         ),
         SignalRule(
             "team",
+            "Agent guidance keeps knowledge in the repository",
+            5,
+            lambda t: (
+                "The AI readiness agent-guidance and module-documentation rows together earn at least 90% of their points."
+            ),
+            _AI_READING,
+        ),
+        SignalRule(
+            "team",
+            "Agent guidance keeps most knowledge in the repository",
+            4,
+            lambda t: "The two rows together earn at least 70% of their points.",
+            _AI_READING,
+        ),
+        SignalRule(
+            "team",
+            "Agent guidance keeps only part of the knowledge in the repository",
+            3,
+            lambda t: "The two rows together earn less than 70% of their points.",
+            _AI_READING,
+        ),
+        SignalRule(
+            "team",
+            "Knowledge behind agent-written history is not kept in the repository",
+            2,
+            lambda t: (
+                "The agent-guidance row earns less than half of its points, whatever the module-documentation row earns."
+            ),
+            _AI_READING,
+        ),
+        SignalRule(
+            "team",
             "Changes trace back to an issue or pull request",
             5,
             lambda t: (
