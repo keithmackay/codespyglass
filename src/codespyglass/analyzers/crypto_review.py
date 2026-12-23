@@ -31,6 +31,7 @@ from codespyglass.analyzers.review_rules import (
     looks_like_placeholder,
     read_text_file,
 )
+from codespyglass.file_classification import is_type_declaration_file
 
 CRYPTO_CATALOGUE = "crypto-rules-v1.json"
 CRYPTO_TIMEOUT_SECONDS = 180.0
@@ -107,6 +108,8 @@ class CryptoResult:
     lines_truncated: int = 0
     files_not_reached: int = 0
     matches_dropped: int = 0
+    # TypeScript declaration files (*.d.ts): type signatures only, so not read for rules.
+    type_declarations_skipped: list[str] = field(default_factory=list)
     # Committed files in default-ignored folders could not be listed (timeout or Git error).
     listing_incomplete: bool = False
 
@@ -309,6 +312,9 @@ def scan_crypto(
             result.key_material.append((item.path, rules.key_material_extensions[suffix]))
         file_type = crypto_file_type(item.path, rules)
         if file_type is None or item.is_binary:
+            continue
+        if is_type_declaration_file(item.path):
+            result.type_declarations_skipped.append(item.path)
             continue
         if item.bytes > MAX_FILE_BYTES:
             result.skipped_size.append(item.path)
