@@ -545,6 +545,38 @@ def _levels(section) -> dict[str, int | None]:
     }
 
 
+@pytest.mark.parametrize(
+    ("counts", "expected"),
+    [
+        (
+            {"total": 2302, "live_looking": 817},
+            (
+                "2302 secret candidate(s): 817 live-looking and 1485 marked test, example or "
+                "placeholder (the 500 highest-priority are listed)"
+            ),
+        ),
+        (
+            None,
+            "500 secret candidate(s): 500 live-looking and 0 marked test, example or placeholder.",
+        ),
+        (
+            {"total": True, "live_looking": 1},
+            "500 secret candidate(s): 500 live-looking and 0 marked test, example or placeholder.",
+        ),
+    ],
+)
+def test_secret_summary_uses_complete_counts_not_the_capped_rows(tmp_path, counts, expected):
+    section = _review(
+        tmp_path, {"src/a.py": f"token = '{synthetic_secrets().github_token}'"}
+    ).section
+    secrets = section["secrets"]
+    secrets["findings"] = secrets["findings"][:1] * 500
+    secrets["counts"] = counts
+    rows = build_priority_assessments(secrets_crypto=section)
+    summary = next(row.summary for row in rows if row.metric_id == "security.exposed_secrets")
+    assert summary.startswith(expected)
+
+
 def test_priority_levels_follow_the_rubric(tmp_path):
     secrets = synthetic_secrets()
     cases = [

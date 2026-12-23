@@ -1142,6 +1142,22 @@ def _origin_breakdown(counts: object, key: str) -> str:
     )
 
 
+def _secret_totals(
+    part: Mapping[str, Any], rows: Sequence[object], live: Sequence[object]
+) -> tuple[int, int, int]:
+    """Total, live-looking and marked candidates from the scanner's complete counts.
+
+    The row list is capped and keeps live-looking rows first, so it is counted only when
+    the complete counts are absent or do not fit the rows.
+    """
+    counts = part.get("counts")
+    if isinstance(counts, Mapping):
+        total, looking = counts.get("total"), counts.get("live_looking")
+        if type(total) is int and type(looking) is int and total >= len(rows):
+            return total, looking, max(total - looking, 0)
+    return len(rows), len(live), len(rows) - len(live)
+
+
 def _exposed_secrets(review: Mapping[str, Any] | None) -> PriorityAssessment:
     """Graded only from rows the native scanner produced; values are never present."""
     part = _review_part(review, "secrets")
@@ -1185,9 +1201,11 @@ def _exposed_secrets(review: Mapping[str, Any] | None) -> PriorityAssessment:
     if level is None:
         summary = "The working-tree secret scan was incomplete and found no candidate; no green rating is assigned."
     elif rows:
+        total, looking, marked = _secret_totals(part, rows, live)
         summary = (
-            f"{len(rows)} secret candidate(s): {len(live)} live-looking and "
-            f"{len(rows) - len(live)} marked test, example or placeholder"
+            f"{total} secret candidate(s): {looking} live-looking and "
+            f"{marked} marked test, example or placeholder"
+            + (f" (the {len(rows)} highest-priority are listed)" if len(rows) < total else "")
             + _origin_breakdown(part.get("counts"), "by_origin")
             + ". A secret is rated the same in team, vendored, generated or unknown-origin "
             "code. Values are never recorded; a match is not proof a credential is valid."
