@@ -24,7 +24,7 @@ _SUMMARY = re.compile(r"(\d+) commits; observed date range (\S+) to (\S+);")
 GIT_TIMEOUT_SECONDS = 20
 # The history read itself gets the same per-read budget as repository and developer
 # activity, so a large repository is not "unread" here while those sections read it.
-HISTORY_TIMEOUT_SECONDS = 60
+HISTORY_TIMEOUT_SECONDS = 60.0
 HistoryState = Literal["completed", "partial", "skipped"]
 
 

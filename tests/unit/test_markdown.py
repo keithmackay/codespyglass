@@ -154,5 +154,8 @@ def test_findings_report_names_analyzers_whose_findings_were_not_produced():
     assert "## Analyzers with incomplete results" in complete
     assert "- `git_history` (partial): git\\_history timed out after 60 s." in complete
     assert "inventory" not in complete
-    assert "tests_docs" not in complete
+    assert (
+        "- `tests_docs` (failed): Review the check scope and complete the missing evidence."
+        in complete
+    )
     assert "## Analyzers with incomplete results" not in render_findings_report("sample", [])

@@ -563,18 +563,16 @@ def render_findings_report(
         lines.extend(_finding_lines(findings, None))
     else:
         lines.append("No findings were produced by the enabled analyzers.")
-    unfinished = [
-        (analyzer.name, analyzer.status, analyzer.message)
-        for analyzer in analyzers
-        if analyzer.status in {"partial", "failed"} and analyzer.message
-    ]
+    unfinished = [analyzer for analyzer in analyzers if analyzer.status in {"partial", "failed"}]
     if unfinished:
         # A finding an analyzer could not produce is named here, not silently left out.
         lines.extend(["", "## Analyzers with incomplete results", ""])
         lines.extend(
-            f"- {_inline_code(name)} ({status}): {_prose(format_line_prose(message))}"
-            for name, status, message in unfinished
-            if message
+            f"- {_inline_code(analyzer.name)} ({analyzer.status}): "
+            + _prose(
+                analyzer.message or "Review the check scope and complete the missing evidence."
+            )
+            for analyzer in unfinished
         )
     return "\n".join(lines) + "\n"
 
