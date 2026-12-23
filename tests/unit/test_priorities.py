@@ -724,6 +724,63 @@ def test_gem_prerelease_suffixes_are_not_platforms():
         assert _rubygems_base_key(("rubygems", "n", version)) is None
 
 
+def test_clean_advisory_grade_is_capped_when_inventory_has_records_osv_scanner_cannot_check():
+    checked = Dependency("nuget", "Serilog", "2.10.0", "src/App/App.csproj", "declared")
+    central = Dependency(
+        "nuget",
+        "Moq",
+        "4.20.70",
+        "Directory.Packages.props",
+        "declared",
+        ("Directory.Packages.props", "src/App/App.csproj"),
+    )
+    port = Dependency("vcpkg", "fmt", "unpinned", "vcpkg.json", "declared")
+    unresolved = Dependency("nuget", "Not.Central", "unresolved", "src/App/App.csproj", "declared")
+
+    clean = _row(
+        "dependencies.known_advisories",
+        dependencies=[checked],
+        analyzers=_complete_dependencies(),
+    )
+    capped = _row(
+        "dependencies.known_advisories",
+        dependencies=[checked, central, port, unresolved],
+        analyzers=_complete_dependencies(),
+    )
+
+    assert clean.level == 5
+    assert capped.level == 3
+    assert "3 inventoried package versions were not checked" in capped.summary
+    assert {example.path for example in capped.examples} == {
+        "Directory.Packages.props",
+        "vcpkg.json",
+        "src/App/App.csproj",
+    }
+
+
+def test_advisory_scan_gap_is_cleared_by_a_lockfile_record_and_ignores_vendored_records():
+    central = Dependency(
+        "nuget",
+        "Moq",
+        "4.20.70",
+        "Directory.Packages.props",
+        "declared",
+        ("Directory.Packages.props", "src/App/App.csproj"),
+    )
+    locked = Dependency("nuget", "moq", "4.20.70", "src/App/packages.lock.json")
+    vendored = Dependency(
+        "vcpkg", "fmt", "unpinned", "third_party/x/vcpkg.json", "declared", origin="vendored"
+    )
+
+    row = _row(
+        "dependencies.known_advisories",
+        dependencies=[central, locked, vendored],
+        analyzers=_complete_dependencies(),
+    )
+
+    assert row.level == 5
+
+
 @pytest.mark.parametrize(
     "path",
     ["tests/hooks/hooks.test.js", "src/__tests__/app.ts", "pkg/server_test.go", "spec/a.spec.ts"],
