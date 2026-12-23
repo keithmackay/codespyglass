@@ -638,6 +638,8 @@ def _summarize(repos: Sequence[_Repo], now: int, thresholds: Thresholds) -> dict
                     commit.author
                     for commit in changes
                     if commit.committed >= last - active_days * 86400
+                    and commit.author
+                    and "[bot]" not in commit.author  # the same accounts as concentration()
                 }
             ),
             "inactive_author_line_share": _share(inactive_lines, all_lines),

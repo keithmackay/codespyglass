@@ -13,6 +13,7 @@ from html import escape
 from typing import Any
 
 from codespyglass.advisories import vulnerability_sort_key
+from codespyglass.advisory_severity import display_bucket
 from codespyglass.analyzers.application_layers import (
     LayerClassification,
     application_layer_summary,
@@ -76,6 +77,7 @@ from codespyglass.renderers.system_sections import (
     render_repository_activity,
     render_system_overview,
 )
+from codespyglass.renderers.vendored_candidates import render_vendored_candidates_html
 from codespyglass.report_context import build_report_context
 from codespyglass.report_links import SiblingReportLink
 from codespyglass.run_contact import RunContact, RunContactError, parse_run_contact
@@ -457,6 +459,7 @@ def render_html_report(
     insights: Mapping[str, Any] | None = None,
     sibling_links: Sequence[SiblingReportLink] = (),
     dependency_usage: Mapping[str, Any] | None = None,
+    vendored_candidates: Sequence[Mapping[str, Any]] = (),
 ) -> str:
     """Render summary, descriptive inventory, grouped evidence, and limitations."""
     brief_markup = render_brief(insights) if insights else ""
@@ -563,12 +566,13 @@ def render_html_report(
     vulnerability_facts = len(vulnerabilities)
     license_facts = len(package_licenses) + len(declared_package_licenses)
     vulnerability_severity = Counter(
-        (vulnerability.severity or "unknown").strip().casefold()
-        for vulnerability in vulnerabilities
+        display_bucket(vulnerability.severity) for vulnerability in vulnerabilities
     )
     critical_high_vulnerabilities = (
         vulnerability_severity["critical"] + vulnerability_severity["high"]
     )
+    unrated_vulnerabilities = vulnerability_severity["unknown"]
+    unrated_note = f", {unrated_vulnerabilities:,} unrated" if unrated_vulnerabilities else ""
     continuity_candidates = sum(
         finding.category
         in {
@@ -623,9 +627,13 @@ def render_html_report(
         else "No potential local-secrets filename candidate was recorded; this is not proof that secrets are absent."
     )
     vendored_vulnerabilities = [item for item in vulnerabilities if item.vendored]
+    vendored_severity = Counter(display_bucket(item.severity) for item in vendored_vulnerabilities)
+    vendored_unrated = (
+        f", {vendored_severity['unknown']:,} unrated" if vendored_severity["unknown"] else ""
+    )
     vendored_note = (
         f" Of these, {len(vendored_vulnerabilities):,} are in vendored code "
-        f"({sum((item.severity or '').strip().casefold() in {'critical', 'high'} for item in vendored_vulnerabilities):,} critical/high), "
+        f"({vendored_severity['critical'] + vendored_severity['high']:,} critical/high{vendored_unrated}), "
         "from lockfiles in vendored folders (--vendored or conventional third-party folders); "
         "they are included in the totals."
         if vendored_vulnerabilities
@@ -635,13 +643,13 @@ def render_html_report(
         vulnerability_summary = (
             f"{len(vulnerabilities):,} known advisory match(es) "
             f"({vulnerability_severity['critical']:,} critical, "
-            f"{vulnerability_severity['high']:,} high); Lookup status: completed."
+            f"{vulnerability_severity['high']:,} high{unrated_note}); Lookup status: completed."
             f"{vendored_note}"
         )
     elif vulnerability_lookup_state in {"partial", "failed"}:
         vulnerability_summary = (
             f"Known advisory lookup {vulnerability_lookup_state}; "
-            f"{len(vulnerabilities):,} match record(s) available, with incomplete coverage."
+            f"{len(vulnerabilities):,} match record(s) available{unrated_note}, with incomplete coverage."
             f"{vendored_note}"
         )
     else:
@@ -651,10 +659,12 @@ def render_html_report(
         )
     if vulnerability_lookup_state == "completed":
         vulnerability_kpi_value = f"{critical_high_vulnerabilities:,}"
-        vulnerability_kpi_label = "Critical/high advisory matches"
+        vulnerability_kpi_label = f"Critical/high advisory matches{unrated_note}"
     elif vulnerability_lookup_state in {"partial", "failed"}:
         vulnerability_kpi_value = f"{critical_high_vulnerabilities:,}" if vulnerabilities else "—"
-        vulnerability_kpi_label = f"Critical/high results · lookup {vulnerability_lookup_state}"
+        vulnerability_kpi_label = (
+            f"Critical/high results{unrated_note} · lookup {vulnerability_lookup_state}"
+        )
     else:
         vulnerability_kpi_value = "—"
         vulnerability_kpi_label = f"Critical/high advisory lookup · {vulnerability_lookup_state}"
@@ -743,6 +753,9 @@ def render_html_report(
         ),
         render_system_overview(
             project_structure, repository_activity, composition_graph=composition_graph, escape=_e
+        ),
+        render_vendored_candidates_html(
+            vendored_candidates, scan_scope.folder_decisions, escape=_e
         ),
         render_repository_activity(repository_activity, escape=_e),
         render_developer_activity(developer_activity, escape=_e),

@@ -74,6 +74,7 @@ from codespyglass.insights.ado_pipelines import (
     summarize_default_branch,
     summarize_liveness,
 )
+from codespyglass.insights.change_path import measure_change_path
 from codespyglass.insights.hosted import (
     DEFAULT_MAX_REQUESTS,
     DEFAULT_MAX_RUNS,
@@ -95,6 +96,8 @@ from codespyglass.insights.security_alerts import (
     NOT_GRADED_WORDS,
     alert_record,
     apply_prior,
+    custom_pattern_summary,
+    is_custom_pattern,
     prior_dismissals,
     source_entries,
     tool_name,
@@ -409,6 +412,7 @@ class _Session:
     max_seconds: int = DEFAULT_MAX_SECONDS
     clock: Callable[[], float] = time.monotonic
     started: float | None = None  # clock reading when the hosted stage began
+    group_limit: float | None = None  # seconds since `started` at which this group stops
     progress: Callable[[str], None] | None = None
     label: str = ""  # the repository being read, for progress lines
     last_progress: float = 0.0
@@ -423,9 +427,34 @@ class _Session:
 
     def time_up(self) -> bool:
         """True once the time budget stopped collection (and record that stop)."""
-        if self.stop is None and self.elapsed() >= self.max_seconds:
+        if self.stop is None and self.elapsed() >= self.limit_seconds:
             self.stop = StopReason.TIME
         return self.stop == "time"
+
+    @property
+    def limit_seconds(self) -> float:
+        """Seconds since `started` at which collection stops: the group's share, or the budget."""
+        whole = float(self.max_seconds)
+        return whole if self.group_limit is None else min(self.group_limit, whole)
+
+    def share_spent(self) -> bool:
+        """True when this group used up its share while the whole budget still has time left."""
+        return (
+            self.group_limit is not None
+            and self.stop == "time"
+            and self.elapsed() < self.max_seconds
+        )
+
+    def begin_group(self, groups_left: int) -> None:
+        """Give this group an even share of the time left; unused time passes to later groups."""
+        elapsed = self.elapsed()
+        self.group_limit = elapsed + max(self.max_seconds - elapsed, 0.0) / max(groups_left, 1)
+
+    def end_group(self) -> None:
+        """Let the next group start when only this group's share, not the budget, ran out."""
+        if self.share_spent():
+            self.stop = None
+        self.group_limit = None
 
     def _report_progress(self, group: str, now: float) -> None:
         """A console line naming the group and the requests used, at most every 30 s."""
@@ -454,6 +483,11 @@ class _Session:
         """What stopped collection, for a reason: "stopped by <this>"."""
         if self.stop == "budget":
             return request_phrase(self.max_requests)
+        if self.share_spent():
+            return (
+                "this group's share of the time budget "
+                f"({self.max_seconds:,} seconds, --hosted-max-seconds)"
+            )
         if self.stop == "time":
             return time_phrase(self.max_seconds)
         if self.stop == "reserve":
@@ -471,7 +505,7 @@ class _Session:
     def _call(self, group: str, method: str, url: str, body: Mapping[str, Any] | None) -> Any:
         now = self.clock()
         self._report_progress(group, now)
-        if self.stop is None and self.elapsed(now) >= self.max_seconds:
+        if self.stop is None and self.elapsed(now) >= self.limit_seconds:
             self.stop = StopReason.TIME
         if self.stop is None and self.used >= self.max_requests:
             self.stop = StopReason.BUDGET
@@ -489,6 +523,7 @@ class _Session:
         self._observe(payload.get(GITHUB_REMAINING), payload.get(GITHUB_LIMIT))
         if self.stop is None and self.used >= self.max_requests:
             self.stop = StopReason.BUDGET  # use this response, then stop
+        self.time_up()  # likewise: lists keep the pages read when the time runs out
         return payload
 
     def _observe(self, remaining: object, limit: object) -> None:
@@ -723,8 +758,22 @@ class _Repository:
         self.session.touch(PULLS_LISTING)
         if self._pulls is None:
             self._pulls, self.pulls_cut, self.pulls_oldest = _fetch_merged_pulls(self, group)
+            if self.pulls_cut and self.session.share_spent():  # later groups reuse this list
+                self.pulls_cut = self.pulls_cut.replace("this group's", f"the {group} group's")
             self.pulls_group = group
         return self._pulls
+
+    def change_path(self) -> dict[str, Any]:
+        """The share of default-branch commits that merged pull requests put there."""
+        days = self.thresholds.integer("pr_checks.window_days")
+        measured: dict[str, Any] = self.once(
+            "change-path",
+            lambda: measure_change_path(
+                self.checkout, self.default_branch, self._pulls or [],
+                self.now - timedelta(days=days), self._pulls is None or self.pulls_cut is not None,
+            ),
+        )  # fmt: skip
+        return {**measured, "window_days": days}
 
     def pulls_note(self) -> str | None:
         """The partial reason for groups built on the merged pull requests, or None."""
@@ -1254,11 +1303,13 @@ def _pipelines(state: _Repository) -> tuple[dict[str, Any], str | None]:
         if stamp is not None and isinstance(workflow, int):
             last[workflow] = max(last.get(workflow, stamp.date()), stamp.date())
     missing = [w for w, active in files.items() if active and w not in last]
+    unchecked: set[int] = set()  # last run never looked up: unknown, not silent
     for looked, workflow in enumerate(missing):
         payload = state.session.optional_get(
             "pipelines", f"{state.base}/actions/workflows/{workflow}/runs?per_page=1"
         )
         if payload is None:
+            unchecked.update(missing[looked:])
             notes.append(
                 f"The last run was looked up for {looked} of {len(missing)} quiet workflows; "
                 f"stopped by {state.session.stop_phrase()}."
@@ -1301,7 +1352,7 @@ def _pipelines(state: _Repository) -> tuple[dict[str, Any], str | None]:
     complete = (
         read.cut is None and not read.truncated and (read.total is None or len(runs) >= read.total)
     )
-    liveness = summarize_liveness(files, last, today, silent_days)
+    liveness = summarize_liveness(files, last, today, silent_days, len(unchecked))
     data: dict[str, Any] = {
         "source": "actions",
         "window": {
@@ -1339,7 +1390,9 @@ def _pipelines(state: _Repository) -> tuple[dict[str, Any], str | None]:
                 for w, on in files.items()
                 if on and w in last and (today - last[w]).days <= silent_days
             ),
-            "never_ran": sum(1 for w, on in files.items() if on and w not in last),
+            "never_ran": sum(
+                1 for w, on in files.items() if on and w not in last and w not in unchecked
+            ),
         },
         "basis": f"GitHub Actions workflow runs created in the last {WINDOW_DAYS} days, read "
         f"in created-date slices because GitHub returns at most {RESULT_CAP:,} runs for one "
@@ -1348,7 +1401,9 @@ def _pipelines(state: _Repository) -> tuple[dict[str, Any], str | None]:
         "workflow is a file under .github/workflows; GitHub-managed dynamic workflows (for "
         "example Copilot code review or Dependabot updates) are counted separately and not "
         "judged for liveness. A workflow's last run is its newest run in the window, else its "
-        "newest run ever. Default-branch runs are completed non-pull-request runs on the "
+        "newest run ever; liveness.unchecked counts the workflows whose newest run could not be "
+        "looked up before collection stopped, which are neither silent nor never run. "
+        "Default-branch runs are completed non-pull-request runs on the "
         "default branch of this repository, dated by creation. Queue time is run start minus "
         "creation; run duration is approximate (last update minus start, which includes "
         "environment approval waits; values over GitHub's 35-day run limit are dropped "
@@ -1412,9 +1467,9 @@ _PULLS_QUERY = """
 query($owner:String!,$name:String!,$cursor:String){ rateLimit{cost remaining limit}
 repository(owner:$owner,name:$name){ pullRequests(first:__PAGE__,after:$cursor,states:[MERGED],
 orderBy:{field:CREATED_AT,direction:DESC}){ pageInfo{hasNextPage endCursor}
-nodes{ createdAt mergedAt isCrossRepository baseRefName authorAssociation
+nodes{ createdAt mergedAt isCrossRepository baseRefName authorAssociation mergeCommit{oid}
 author{__typename login}
-commits(last:1){nodes{commit{statusCheckRollup{contexts(first:50){nodes{__typename
+commits(last:1){totalCount nodes{commit{statusCheckRollup{contexts(first:50){nodes{__typename
 ... on CheckRun{name status conclusion completedAt checkSuite{app{slug} workflowRun{event}}}
 ... on StatusContext{context state createdAt}}}}}}}
 reviews(first:50){nodes{state submittedAt author{login}}}
@@ -1579,6 +1634,7 @@ def summarize_pull_checks(
 def _pr_checks(state: _Repository) -> tuple[dict[str, Any], str | None]:
     nodes = state.merged_pulls("pr-checks")
     data = summarize_pull_checks(nodes, state.default_branch)
+    data["change_path"] = state.change_path()
     days = state.thresholds.integer("pr_checks.window_days")
     data.update(
         window_days=days,
@@ -1587,7 +1643,9 @@ def _pr_checks(state: _Repository) -> tuple[dict[str, Any], str | None]:
         "the merge: passed (at least one success and none failed or pending), failing, no "
         "checks, or checks not completed at merge. A failed check that was re-run and passed "
         "counts as its latest attempt. Check and job names are matched for test wording in "
-        "memory and never stored.",
+        "memory and never stored. change_path: the share of the branch's first-parent commits "
+        "in the window, read from the scanned checkout, that a merged pull request put there; "
+        "commit ids are compared in memory only.",
     )
     return data, state.pulls_note()
 
@@ -1666,6 +1724,7 @@ def _reviews(state: _Repository) -> tuple[dict[str, Any], str | None]:
         if node.get("baseRefName") == state.default_branch
     ]
     data = summarize_review_concerns(nodes)
+    data["change_path"] = state.change_path()
     days = state.thresholds.integer("pr_checks.window_days")
     data.update(
         window_days=days,
@@ -1990,7 +2049,13 @@ def _alert_tool(
         if error.status in {403, 404}:
             return {"status": "not_permitted"}, permission
         raise
+    custom: list[Mapping[str, Any]] = []
+    if tool == "secret_scanning":  # custom patterns match any text, not credentials (issue #77)
+        custom = [row for row in rows if is_custom_pattern(row)]
+        rows = [row for row in rows if not is_custom_pattern(row)]
     summary = _alert_counts(state, tool, rows)
+    if custom:
+        summary["custom_pattern"] = custom_pattern_summary(custom)
     if tool == "code_scanning":  # one summary per code-scanning tool (CodeQL or another)
         by_tool: dict[str, list[Mapping[str, Any]]] = {}
         for row in rows:
@@ -2180,7 +2245,9 @@ def _advanced_security(state: _Repository) -> tuple[dict[str, Any], str | None]:
         "(Dependabot; code scanning per tool, such as CodeQL; secret scanning), never as one "
         "merged count: open_by_severity is the combined Dependabot and code-scanning total, and "
         "open_by_source has each source's own counts. Secret-scanning alerts have no severity "
-        "and are counted on their own. Each Dependabot and code-scanning alert is classified "
+        "and are counted on their own; alerts from custom patterns, which match text an "
+        "organisation defined, are counted apart (custom_pattern) and never graded as "
+        "credentials. Each Dependabot and code-scanning alert is classified "
         "by where its file (or manifest) lives, with the scan's own path rules: application, "
         "test, script or tooling, generated, or vendored and third-party; only application "
         "code (and, for Dependabot, runtime or unknown scope) is graded, and the rest is "
@@ -2728,16 +2795,22 @@ def _group_stub(group: str, status: str, reason: str) -> dict[str, Any]:
 
 
 def _run_groups(state: _Repository, selected: Sequence[str]) -> dict[str, dict[str, Any]]:
-    """Each selected group in turn; once the time budget is spent the rest are skipped.
+    """Each selected group in turn, each with an even share of the time left.
 
-    The group in progress when the time ran out keeps what it read and says so (partial).
+    A group that reaches its share keeps what it read and says so (partial), and the groups
+    after it still run. Once the whole time budget is spent the rest are skipped.
     """
+    session = state.session
     results: dict[str, dict[str, Any]] = {}
-    for group in selected:
-        if state.session.time_up():
-            results[group] = _group_stub(group, "skipped", _skipped_reason(state.session))
-        else:
+    for position, group in enumerate(selected):
+        if session.time_up():
+            results[group] = _group_stub(group, "skipped", _skipped_reason(session))
+            continue
+        session.begin_group(len(selected) - position)
+        try:
             results[group] = _run_group(state, group)
+        finally:
+            session.end_group()
     return results
 
 
@@ -2779,10 +2852,11 @@ def _read_repository(
 
 
 _FACT_KEYS = {"pr_checks": ("into_default", "passed", "failing", "no_checks",
-                            "not_completed_at_merge", "unchecked_share", "window_days"),
+                            "not_completed_at_merge", "unchecked_share", "window_days",
+                            "change_path"),
               "reviews": ("merged", "open_concern", "open_concern_share",
                           "merged_with_changes_requested", "unresolved_threads_share",
-                          "window_days")}  # fmt: skip
+                          "window_days", "change_path")}  # fmt: skip
 
 
 def _repository_facts(

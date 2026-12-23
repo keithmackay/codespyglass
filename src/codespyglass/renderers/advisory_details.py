@@ -76,7 +76,7 @@ def render_advisory_preview(
             [
                 f'<tr id="{advisory_anchor(item)}">',
                 f'<th scope="row">{e(item.package)}@{e(item.version)}<br><small>{e(item.ecosystem)}</small></th>',
-                f"<td>{e(item.severity or 'Not supplied')}</td><td>{cves}</td>",
+                f"<td>{e(item.severity or 'Unrated')}</td><td>{cves}</td>",
                 f"<td>{e(', '.join(item.fixed_versions) or 'No fixed version supplied')}</td>",
                 f'<td><span class="path">{e(item.source_path or "Source manifest not supplied")}</span>'
                 + ("<br><strong>In vendored code</strong>" if item.vendored else "")

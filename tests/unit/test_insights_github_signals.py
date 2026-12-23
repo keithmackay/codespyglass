@@ -17,6 +17,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from codespyglass.cli import build_parser
+from codespyglass.insights.ado_pipelines import summarize_liveness
 from codespyglass.insights.brief import build_brief
 from codespyglass.insights.brief_pipelines import (
     annotate_ci_evidence,
@@ -27,6 +28,7 @@ from codespyglass.insights.brief_pipelines import (
 from codespyglass.insights.github_signals import (
     ALL_GROUPS,
     GROUPS,
+    _Session,
     classify_pull_checks,
     collect_github_signals,
     summarize_protection,
@@ -44,6 +46,7 @@ from codespyglass.insights.hosted import (
     collect_hosted_activity,
     summarize_issues,
 )
+from codespyglass.insights.security_alerts import merge_sources
 from codespyglass.insights.thresholds import ThresholdsError, merge_overrides
 from codespyglass.renderers.brief import render_brief
 
@@ -818,6 +821,26 @@ def test_too_few_merged_pull_requests_are_not_graded():
     assert not any("pull requests" in title.casefold() for title in levels)
 
 
+def test_pull_request_groups_measure_the_share_of_changes_that_use_pull_requests(tmp_path):
+    from codespyglass.insights.github_signals import _PULLS_QUERY
+
+    assert "mergeCommit{oid}" in _PULLS_QUERY and "totalCount nodes{commit" in _PULLS_QUERY
+    report = _hosted(tmp_path, FakeGitHub())
+    for group in ("pr-checks", "reviews"):  # the fixture checkout has no commits
+        assert _group(report, group)["change_path"] == {
+            "status": "unavailable", "window_days": 90,
+            "reason": "the default branch is not in the scanned checkout",
+        }  # fmt: skip
+    assert _facts(report)["pr_checks"]["change_path"]["status"] == "unavailable"
+    tile = next(t for t in pipeline_tiles(report) if t["id"] == "gh-pr-checks")
+    assert "share of changes that use pull requests is unknown" in tile["detail"]
+    facts = _facts(report)["pr_checks"]["change_path"]
+    facts.update(status="measured", mainline_commits=400, through_pull_requests=12, share=0.03)
+    _facts(report)["pr_checks"].update(into_default=12, passed=6, unchecked_share=0.5)
+    signal = next(s for s in pipeline_signals(report) if "without passing checks" in s.title)
+    assert "12 of 400 first-parent commits" in signal.detail and "minority" in signal.detail
+
+
 def test_review_concern_boundary_and_override():
     title = "Pull requests merge with open review concerns"
     assert title not in _levels(_github(total=100, passed=100, concern=10))
@@ -1256,6 +1279,28 @@ def test_quiet_workflow_lookups_draw_from_the_budget(tmp_path):
         "budget (24 requests, --hosted-max-requests)."
     )
     assert pipelines["log_retention_days"] is None  # optional, not requested once stopped
+    # The 23 workflows never looked up are unknown: not silent, not "never ran".
+    live = pipelines["liveness"]
+    assert live["unchecked"] == 23 and live["never_ran"] == 3
+    assert _facts(report)["pipelines"]["never_ran"] == 3
+    signal = next(s for s in pipeline_signals(report) if "no longer run" in s.title)
+    assert (
+        "The last run of 23 more workflow(s) could not be looked up before collection stopped, "
+        "so they are not counted either way." in signal.detail
+    )
+
+
+def test_unchecked_workflows_never_read_as_every_pipeline_ran_recently():
+    today = NOW.date()
+    files = {1: True, 2: True, 3: True, 4: False}
+    live = summarize_liveness(files, {1: today}, today, 90, unchecked=2)
+    assert (live["silent"], live["never_ran"], live["unchecked"]) == (0, 0, 2)
+    whole = summarize_liveness(files, {1: today}, today, 90)
+    assert whole["never_ran"] == 2 and "unchecked" not in whole
+    hosted = _github()
+    repository = hosted["github"]["repositories"][0]
+    repository.setdefault("groups", {})["pipelines"] = {"status": "partial", "liveness": live}
+    assert not any("pipeline" in s.title for s in pipeline_signals(hosted))
 
 
 def test_flow_requests_share_the_budget(tmp_path):
@@ -1387,6 +1432,71 @@ def test_only_dependabot_high_alerts_name_dependabot_alone(tmp_path):
     )
     assert signal.action == "Resolve open Dependabot (dependencies) alerts"
     assert "fix the flagged code" not in signal.how and "merge the Dependabot" in signal.how
+
+
+def _secret_alert(days_ago, secret_type, **fields):
+    return {"state": "open", "created_at": _iso(days_ago), "secret": PLANTED[12],
+            "secret_type": secret_type, **fields}  # fmt: skip
+
+
+def _custom_alert(days_ago, name="PII (e-mail address)"):
+    return _secret_alert(days_ago, "pii_email", secret_type_display_name=name,
+                         provider="", provider_slug=None)  # fmt: skip
+
+
+def _secrets_report(tmp_path, secrets):
+    return _hosted(
+        tmp_path,
+        FakeGitHub({"/secret-scanning/alerts": {"value": secrets},
+                    "/dependabot/alerts": {"value": []}}),
+    )  # fmt: skip
+
+
+def test_custom_pattern_secret_alerts_are_counted_apart_from_credentials(tmp_path):
+    token = _secret_alert(3, "github_personal_access_token", provider="GitHub",
+                          provider_slug="github")  # fmt: skip
+    report = _secrets_report(tmp_path, [token, _custom_alert(90), _custom_alert(80)])
+    alerts = _facts(report)["advanced_security"]["alerts"]
+    assert alerts["open_secrets"] == 1 and alerts["oldest_graded_high_days"] == 3.0
+    source = next(s for s in alerts["open_by_source"] if s["source"] == "secret_scanning")
+    assert source["open"] == 1 and source["oldest_open_days"] == 3.0
+    assert source["custom_pattern"] == {"open": 2, "by_type": {"PII (e-mail address)": 2}}
+    signal = next(s for s in pipeline_signals(report) if s.title.startswith("Open critical"))
+    assert (
+        'secret scanning 1 open, plus 2 from custom patterns (for example "PII (e-mail '
+        'address)"), which match text an organisation defined and are not credential alerts; '
+        "not graded" in signal.detail
+    )
+    assert "revoke and rotate" in signal.how
+    assert PLANTED[12] not in json.dumps(report)
+
+
+def test_only_custom_pattern_alerts_are_not_graded_as_exposed_credentials(tmp_path):
+    report = _secrets_report(tmp_path, [_custom_alert(90)])
+    signals = pipeline_signals(report)
+    assert not any(s.title.startswith("Open critical") for s in signals)
+    signal = next(s for s in signals if s.title == "No open high-severity security alerts")
+    assert "secret scanning 0 open, plus 1 from custom patterns" in signal.detail
+    assert not any("revoke and rotate" in (s.how or "") for s in signals)
+
+
+@pytest.mark.parametrize("fields", [{}, {"provider": "", "provider_slug": None}])
+def test_generic_private_keys_and_missing_provider_stay_credentials(tmp_path, fields):
+    report = _secrets_report(tmp_path, [_secret_alert(3, "rsa_private_key", **fields)])
+    alerts = _facts(report)["advanced_security"]["alerts"]
+    assert alerts["open_secrets"] == 1
+    assert all("custom_pattern" not in source for source in alerts["open_by_source"])
+
+
+def test_custom_pattern_counts_merge_across_repositories():
+    def entry(opened, names):
+        return [{"source": "secret_scanning", "label": "secret scanning", "open": opened,
+                 "custom_pattern": {"open": sum(names.values()), "by_type": names}}]  # fmt: skip
+
+    merged = merge_sources([entry(1, {"A": 1}), entry(0, {"B": 3, "A": 1})])
+    assert merged[0]["open"] == 1
+    assert merged[0]["custom_pattern"] == {"open": 5, "by_type": {"B": 3, "A": 2}}
+    assert list(merged[0]["custom_pattern"]["by_type"]) == ["B", "A"]
 
 
 def test_older_alert_facts_without_sources_keep_a_labelled_combined_total():
@@ -2503,12 +2613,67 @@ def test_run_cap_below_the_total_is_not_reached_when_the_window_fits(tmp_path):
     assert window["runs_read"] == 2500
 
 
+def test_a_slow_group_stops_at_its_share_and_later_groups_still_run(tmp_path):
+    # Every GitHub request takes 10 seconds and the workflow runs alone need over 160 seconds.
+    report = _limited(
+        tmp_path, BusyGitHub(quiet=0), groups=("pipelines", "deploys", "governance"),
+        clock=_Clock(step=10.0), max_seconds=300,
+    )  # fmt: skip
+    groups = report["github"]["repositories"][0]["groups"]
+    assert groups["pipelines"]["status"] == "partial"
+    assert (
+        "stopped by this group's share of the time budget (300 seconds, --hosted-max-seconds)"
+        in groups["pipelines"]["reason"]
+    )
+    assert groups["deploys"]["status"] == groups["governance"]["status"] == "completed"
+    # Collection as a whole was not stopped: the budget had time left.
+    assert report["github"]["request_budget"]["stopped_by"] is None
+
+
+def test_unused_time_passes_to_the_groups_after_it():
+    clock = _Clock()
+    session = _Session(TOKEN, lambda *_: {}, max_seconds=300, clock=clock)
+    session.begin_group(3)
+    assert session.limit_seconds == 100
+    clock.now += 20
+    session.end_group()
+    session.begin_group(2)
+    assert session.limit_seconds == 160  # 20 used, then half of the 280 left
+    clock.now += 140
+    assert session.time_up() and session.share_spent()
+    session.end_group()
+    assert not session.stopped
+    session.begin_group(1)
+    assert session.limit_seconds == 300
+    clock.now += 140
+    assert session.time_up() and not session.share_spent()
+    session.end_group()
+    assert session.stop == "time"  # a spent budget stays stopped
+
+
+def test_shared_pull_request_list_names_the_group_whose_share_ran_out(tmp_path):
+    report = _limited(
+        tmp_path, BusyGitHub(quiet=0, pull_pages=6), groups=("pr-checks", "reviews"),
+        clock=_Clock(step=10.0), max_seconds=60,
+    )  # fmt: skip
+    groups = report["github"]["repositories"][0]["groups"]
+    for name in ("pr-checks", "reviews"):
+        assert "the pr-checks group's share of the time budget" in groups[name]["reason"]
+
+
 def test_time_budget_keeps_read_groups_and_skips_the_rest_with_reasons(tmp_path):
-    # Every GitHub request takes 10 seconds; the budget of 200 seconds runs out while the
-    # workflow runs are read.
-    clock = _Clock(step=10.0)
+    # Every GitHub request takes 10 seconds, until one slow answer while the workflow runs are
+    # read uses up the whole budget.
+    clock = _Clock(step=2.0)
     lines = []
-    fake = BusyGitHub(quiet=0)
+
+    class SlowRuns(BusyGitHub):
+        def _meta(self):
+            if len(self.calls) == 20:
+                clock.now += 300
+            return super()._meta()
+
+    fake = SlowRuns(quiet=0)
     report = _limited(
         tmp_path, fake, groups=("branch-policies", "pipelines", "pr-checks", "governance"),
         clock=clock, lines=lines, max_seconds=200,

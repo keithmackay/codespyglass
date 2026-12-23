@@ -107,3 +107,34 @@ const plain = (value: number): number => value;
     assert [asdict(item) for item in functions] == [
         {"line": 4, "end_line": 4, "cyclomatic": 1, "nesting": 0}
     ]
+
+
+@pytest.mark.parametrize("language", ["javascript", "typescript"])
+def test_suite_containers_are_not_measured_but_their_contents_are(language):
+    source = b"""describe("x", () => {
+  it("a", () => { if (a) b(); });
+  function helper() { return 1; }
+});
+describe.only("x", function () {
+  test("b", () => {});
+});
+describe.each(rows)("x", () => {
+  it("c", () => {});
+});
+describe.skip.each(rows)("x", () => {
+  context("y", () => {
+    it("d", () => {});
+  });
+});
+register("x", () => {
+  run();
+});
+describe.custom("x", () => {});
+api.describe("x", () => {});
+"""
+    root = parse_source(language, source)
+    complexity = import_module(f"codespyglass.languages.{language}.complexity")
+    functions = complexity.measure_functions(root, source)
+    assert [(item.line, item.cyclomatic) for item in functions] == [
+        (2, 2), (3, 1), (6, 1), (9, 1), (13, 1), (16, 1), (19, 1), (20, 1),
+    ]  # fmt: skip
