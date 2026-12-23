@@ -320,6 +320,10 @@ _CONTROLLER = r"""
     return value;
   };
   const packageKey = (system,name,version) => { system=scalar(system || '').toLowerCase(); name=scalar(name || ''); if (system === 'nuget') name=name.toLowerCase(); if (system === 'pypi') name=name.toLowerCase().replace(/[-_.]+/g,'-'); return JSON.stringify([system,name,version]); };
+  // License-visibility join only (#159), matching priorities._package_key: an exact PyPI "==" pin and
+  // its release agree (trailing zeros ignored), and a Go "v" prefix is dropped. Ranges never match.
+  const licenseKey = (system,name,version) => { const lower=scalar(system || '').toLowerCase(); let text=scalar(version || ''); if (lower === 'pypi') { const pin=text.trim().replace(/\\$/,'').trim().replace(/^==(?!=)\s*/,''); if (/^[0-9]+(\.[0-9]+)*$/.test(pin)) text=pin.replace(/(\.0+)+$/,''); } else if (lower === 'go' && /^v[0-9]/.test(text)) text=text.slice(1); return packageKey(system,name,text); };
+  const gemBase = version => { const match=/^([0-9]+(?:\.[0-9A-Za-z]+)*)-(?:x86_64|x86|x64|i[3-6]86|aarch64|arm64|arm|universal|java|jruby|mingw|mswin|darwin|linux)(?:[-_][A-Za-z0-9_.]+)*$/.exec(scalar(version || '')); return match ? match[1] : null; };
   const packagePaths = () => { if (provenanceCache) return provenanceCache; provenanceCache=new Map(); for (const item of arr(data.dependencies)) { const key=packageKey(item.ecosystem,item.name,item.version), paths=provenanceCache.get(key) || new Set(); for (const path of recordPaths(item)) paths.add(path); provenanceCache.set(key,paths); } return provenanceCache; };
   const withPackagePaths = record => { const supplied=recordPaths(record), indexed=packagePaths().get(packageKey(record.ecosystem,record.package || record.name,record.version)) || []; const paths=[...new Set([...supplied,...indexed])]; return paths.length > supplied.length ? {...record,source_paths:paths,provenance_basis:'Supplied manifest paths plus exact ecosystem/package/version locations in the dependency inventory; no source values were changed.'} : record; };
   const dataset = key => {
@@ -336,8 +340,8 @@ _CONTROLLER = r"""
       case 'source': records = sourceFiles(); break;
       case 'inventory': records = inventoryOrder(arr(data.files)); break;
       case 'licenses': {
-        records = arr(data.package_licenses).map(withPackagePaths); const returned = new Set(records.map(record => packageKey(record.ecosystem,record.package,record.version)));
-        for (const dependency of arr(data.dependencies)) { const key=packageKey(dependency.ecosystem,dependency.name,dependency.version); if (!returned.has(key)) { records.push({package:dependency.name,version:dependency.version,ecosystem:dependency.ecosystem,source_path:dependency.source_path,source_paths:dependency.source_paths,licenses:[],evidence_origin:'Inventory visibility gap: no registry license response was supplied for this package version.',version_kind:dependency.version_kind}); returned.add(key); } }
+        records = arr(data.package_licenses).map(withPackagePaths); const returned = new Set(records.map(record => licenseKey(record.ecosystem,record.package,record.version)));
+        for (const dependency of arr(data.dependencies)) { if (dependency.version_kind === 'non_registry') continue; const key=licenseKey(dependency.ecosystem,dependency.name,dependency.version), base=scalar(dependency.ecosystem).toLowerCase() === 'rubygems' ? gemBase(dependency.version) : null; if (base !== null && returned.has(licenseKey(dependency.ecosystem,dependency.name,base))) continue; if (!returned.has(key)) { records.push({package:dependency.name,version:dependency.version,ecosystem:dependency.ecosystem,source_path:dependency.source_path,source_paths:dependency.source_paths,licenses:[],evidence_origin:'Inventory visibility gap: no registry license response was supplied for this package version.',version_kind:dependency.version_kind}); returned.add(key); } }
         break;
       }
       case 'declarations': records = arr(data.declared_package_licenses); break;

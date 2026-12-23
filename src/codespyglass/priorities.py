@@ -353,8 +353,11 @@ def _pypi_key_version(version: str) -> str:
 
 
 # Bundler writes platform gems as "<version>-<platform>", e.g. "1.19.4-x86_64-linux-gnu".
+# Only known platform names count, so prerelease suffixes such as "-beta" or "-rc1" never do.
 _GEM_PLATFORM_VERSION = re.compile(
-    r"(?P<base>[0-9]+(?:\.[0-9A-Za-z]+)*)-[A-Za-z0-9_]*[A-Za-z][A-Za-z0-9_]*(?:-[A-Za-z0-9_.]+)*"
+    r"(?P<base>[0-9]+(?:\.[0-9A-Za-z]+)*)-"
+    r"(?:x86_64|x86|x64|i[3-6]86|aarch64|arm64|arm|universal|java|jruby|mingw|mswin|darwin|linux)"
+    r"(?:[-_][A-Za-z0-9_.]+)*"
 )
 
 

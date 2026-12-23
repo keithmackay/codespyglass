@@ -671,3 +671,15 @@ def test_package_key_drops_go_v_prefix_consistently():
     assert _package_key("Go", "example.com/m", "v1.2.3") == ("go", "example.com/m", "1.2.3")
     assert _package_key("Go", "example.com/m", "1.2.3") == ("go", "example.com/m", "1.2.3")
     assert _package_key("npm", "m", "v1.2.3") == ("npm", "m", "v1.2.3")
+
+
+def test_gem_prerelease_suffixes_are_not_platforms():
+    from codespyglass.priorities import _rubygems_base_key
+
+    assert _rubygems_base_key(("rubygems", "n", "1.19.4-x86_64-linux-gnu")) == (
+        "rubygems",
+        "n",
+        "1.19.4",
+    )
+    for version in ("1.0.0-beta", "2.0.0-rc1", "1.0.0-pre", "1.2.3-1"):
+        assert _rubygems_base_key(("rubygems", "n", version)) is None
