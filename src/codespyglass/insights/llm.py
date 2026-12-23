@@ -52,7 +52,10 @@ MODULE_LIMIT = 24
 MODULES_PER_CALL = 6
 HOTSPOT_LIMIT = 6
 TRIAGE_LIMIT = 15
-SUBJECT_LIMIT = 200
+SUBJECT_LIMIT = 1000
+SUBJECT_BATCH = 250
+THEME_LIMIT = 4
+WINDOW_KEYS = ("window_days", "commits_in_window", "history_covers_window", "from", "to")
 ROLES = frozenset(
     {
         "entry point",
@@ -669,29 +672,70 @@ def _triage(session: _Session, analysis: Sequence[Mapping[str, Any]]) -> list[di
     return triaged
 
 
-def _work_mix(session: _Session, subjects: Sequence[str]) -> dict[str, Any] | None:
+def _merge_themes(session: _Session, themes: Sequence[str]) -> list[str]:
+    """At most THEME_LIMIT themes; more are merged by one extra request, else cut."""
+    if len(themes) <= THEME_LIMIT:
+        return list(themes)
+    payload = session.ask(
+        "work themes",
+        "These phrases name what one team has been working on, taken from separate samples of "
+        f"its commits. Merge them into at most {THEME_LIMIT} short phrases covering the main "
+        'ones.\nReply as {"themes":["<short phrase>"]}\n\n' + "\n".join(themes),
+    )
+    return _theme_list(payload) or list(themes[:THEME_LIMIT])
+
+
+def _theme_list(payload: Mapping[str, Any] | None) -> list[str]:
+    raw = payload.get("themes") if payload else None
+    cleaned = [_clean(theme, 140) for theme in raw[:THEME_LIMIT]] if isinstance(raw, list) else []
+    return [theme for theme in cleaned if theme]
+
+
+def _work_mix(
+    session: _Session, subjects: Sequence[str], window: Mapping[str, Any] | None = None
+) -> dict[str, Any] | None:
     sample = [redact(subject[:160]) for subject in subjects[:SUBJECT_LIMIT]]
     if len(sample) < 10:
         session.status["work_mix"] = "no_input"
         return None
-    payload = session.ask(
-        "work mix",
-        f"Classify each of these {len(sample)} recent commit subjects into exactly one of: "
-        + ", ".join(WORK_TYPES)
-        + '.\nReply as {"counts":{"feature":0,...},"themes":["<up to 4 short phrases naming what '
-        'the team has been working on>"]}\n\n' + "\n".join(sample),
+    # Every batch takes each nth subject, so each spans the whole period and a failed batch
+    # thins the sample evenly instead of leaving out part of the period.
+    parts = -(-len(sample) // SUBJECT_BATCH)
+    totals: dict[str, int] = {}
+    themes: dict[str, str] = {}
+    answered = classified = 0
+    for batch in (sample[part::parts] for part in range(parts)):
+        payload = session.ask(
+            "work mix",
+            f"Classify each of these {len(batch)} recent commit subjects into exactly one of: "
+            + ", ".join(WORK_TYPES)
+            + '.\nReply as {"counts":{"feature":0,...},"themes":["<up to 4 short phrases naming '
+            'what the team has been working on>"]}\n\n' + "\n".join(batch),
+        )
+        counts = payload.get("counts") if payload else None
+        if not isinstance(counts, dict):
+            continue
+        answered += 1
+        classified += len(batch)
+        for kind in WORK_TYPES:
+            count = counts.get(kind)
+            if isinstance(count, int) and not isinstance(count, bool) and count >= 0:
+                totals[kind] = totals.get(kind, 0) + count
+        for theme in _theme_list(payload):
+            themes.setdefault(theme.casefold(), theme)
+    session.status["work_mix"] = (
+        "completed" if answered == parts else "partial" if answered else "failed"
     )
-    session.status["work_mix"] = "failed" if payload is None else "completed"
-    counts = payload.get("counts") if payload else None
-    if not isinstance(counts, dict):
+    if not answered:
         return None
-    mix = {kind: counts[kind] for kind in WORK_TYPES if isinstance(counts.get(kind), int)}
-    themes = payload.get("themes") if payload else None
-    return {
-        "commits_classified": len(sample),
-        "counts": mix,
-        "themes": [_clean(theme, 140) for theme in themes[:4]] if isinstance(themes, list) else [],
+    mix: dict[str, Any] = {
+        "commits_classified": classified,
+        "counts": {kind: totals[kind] for kind in WORK_TYPES if kind in totals},
+        "themes": _merge_themes(session, list(themes.values())),
     }
+    if window:
+        mix["window"] = {key: window[key] for key in WINDOW_KEYS if key in window}
+    return mix
 
 
 def _narrative(session: _Session, facts: Mapping[str, Any]) -> dict[str, Any] | None:
@@ -739,6 +783,7 @@ def run_llm_analysis(
     language_files: Sequence[Mapping[str, Any]],
     commit_subjects: Sequence[str],
     facts: Callable[[Mapping[str, Any]], Mapping[str, Any]],
+    commit_window: Mapping[str, Any] | None = None,
     cache_dir: Path | None = None,
     send_excerpts: bool = False,
 ) -> dict[str, Any]:
@@ -757,7 +802,7 @@ def run_llm_analysis(
         "modules": _modules(session, module_graph, source, module_assignments),
         "hotspots": _hotspots(session, language_files),
         "security_triage": _triage(session, language_files),
-        "work_mix": _work_mix(session, commit_subjects),
+        "work_mix": _work_mix(session, commit_subjects, commit_window),
     }
     partial: dict[str, Any] = dict(report)
     if session.status.get("security_triage") == "skipped_needs_excerpts":
