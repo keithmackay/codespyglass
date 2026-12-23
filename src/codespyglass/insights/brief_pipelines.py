@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from datetime import date
 from typing import Any
 
+from codespyglass.coverage_wording import unchecked_text
 from codespyglass.insights.alert_context import context_sentences
 from codespyglass.insights.brief import Signal, _days, _num, _pct, _share
 from codespyglass.insights.github_signals import LONG_WINDOW_DAYS
@@ -239,9 +240,12 @@ _COVERAGE_HOW = {
 
 
 def _coverage_signal(hosted: Mapping[str, Any] | None, t: Thresholds) -> list[Signal]:
-    rows = _evidence(hosted, "pipelines")
+    found = _evidence(hosted, "pipelines")
+    # No known recent run and an incomplete lookup: unknown, so not judged either way.
+    rows = [pair for pair in found if pair[1]["ran_recently"] or not pair[1].get("unchecked")]
     if not rows:
         return []
+    unknown = len(found) - len(rows)
     provider = _provider([row for row, _ in rows])
     pipeline, definition = _TERMS[provider]
     days = t.integer("ci_runs.silent_days")
@@ -257,6 +261,11 @@ def _coverage_signal(hosted: Mapping[str, Any] | None, t: Thresholds) -> list[Si
         + (f" (CI configuration files exist in {len(configured)} of them)" if configured else "")
         + f", and {len(quiet)} have only {pipeline}s that are disabled or have not run. A CI "
         f"file in the repository proves nothing about runs; this is what {_who(provider)} ran."
+        + (
+            f" Not judged because their last-run lookup was incomplete: {unknown} more."
+            if unknown
+            else ""
+        )
     )
     low = t.number("ci_runs.repo_active_share_low")
     best = t.number("ci_runs.repo_active_share_best")
@@ -264,6 +273,8 @@ def _coverage_signal(hosted: Mapping[str, Any] | None, t: Thresholds) -> list[Si
         f"At least {_share(best)} of repositories with code have a pipeline that ran in the last "
         f"{days} days."
     )
+    if share >= best and unknown:  # not all are known, so "every repository" is not claimed
+        return []
     if share >= best:
         return [Signal("delivery", 5, "Pipelines run for every repository with code", detail,
                        anchor=ANCHOR, target=target)]  # fmt: skip
@@ -1259,7 +1270,8 @@ def _github_liveness_tile(found: Found, many: bool) -> dict[str, Any]:
         f"{live.get('ran_within_90_days', 0)} of {live.get('enabled', 0)} ran in 90 days",
         _prefix(found.label, many)
         + f"{live.get('definitions', 0)} workflow files ({live.get('disabled', 0)} disabled, "
-        f"{live.get('never_ran', 0)} never ran) and {result.get('github_managed_workflows', 0)} "
+        f"{live.get('never_ran', 0)} never ran{unchecked_text(live.get('unchecked') or 0)}) and "
+        f"{result.get('github_managed_workflows', 0)} "
         f"GitHub-managed workflow(s). {result.get('runs', 0)} runs since "
         f"{(result.get('window') or {}).get('from') or 'the window start'}, "
         f"{result.get('pull_request_runs', 0)} of them for pull requests; median queue "

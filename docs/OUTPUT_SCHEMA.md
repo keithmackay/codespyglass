@@ -407,6 +407,10 @@ Contract 1.3 changes what `live_looking` means: it is true only for `assessment`
 
 CVE recognition uses an exact, case-insensitive ASCII `CVE-[0-9]{4}-[0-9]{4,}` match. Original IDs and aliases remain unchanged. A malformed value cannot become a clickable URL. An advisory without a CVE has empty CVE arrays and `cve_status: "not_supplied"`; it is not omitted or assigned an invented CVE. Its supported advisory page remains a fallback where available. Critical-first reader views keep the affected package version, overview link, supplied description, fixed-version evidence and source manifest together. Overview URLs are derived from validated identifier syntax; building a URL does not fetch the page or verify its publication status. A match does not establish reachability or deployed exposure.
 
+## What was examined
+
+`insights.examined` holds the rows of the report's **What was examined** table: `version`, `clone_notices` (text naming shallow or partial clones and the sections they limit) and `rows`. Each row has `id`, `analysis`, `unit`, `areas` (the brief areas it feeds), `examined` and `total` (each nullable; `total` is `null` when unknown and never below `examined`), `status` (`complete` or `partial`), `skipped` (what was left out and why) and `widen` (the option that would cover more, or `null`). `insights.brief.areas[].partial_rows` lists the ids of the partial rows behind a graded area; ungraded areas have none.
+
 ## Embedded evidence browser
 
 The separate evidence.html browser reads the same normalized result used for the static report. Friendly dataset views, search/filter counts, pagination and record details let readers inspect every supplied record without parsing JSON syntax. The raw JSON view is secondary. Complete nested structures remain accessible even when no specialized table covers a field.

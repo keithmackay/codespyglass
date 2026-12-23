@@ -9,6 +9,7 @@ with synthetic values. No test makes a network call.
 import copy
 import io
 import json
+import re
 import subprocess
 import urllib.error
 import urllib.parse
@@ -1275,8 +1276,8 @@ def test_quiet_workflow_lookups_draw_from_the_budget(tmp_path):
     pipelines = report["github"]["repositories"][0]["groups"]["pipelines"]
     assert pipelines["status"] == "partial" and pipelines["runs"] == 1200
     assert pipelines["reason"] == (
-        "The last run was looked up for 4 of 27 quiet workflows; stopped by the request "
-        "budget (24 requests, --hosted-max-requests)."
+        "Lookup incomplete: the last run was looked up for 4 of 27 workflows with no run among "
+        "those read; stopped by the request budget (24 requests, --hosted-max-requests)."
     )
     assert pipelines["log_retention_days"] is None  # optional, not requested once stopped
     # The 23 workflows never looked up are unknown: not silent, not "never ran".
@@ -2621,9 +2622,11 @@ def test_a_slow_group_stops_at_its_share_and_later_groups_still_run(tmp_path):
     )  # fmt: skip
     groups = report["github"]["repositories"][0]["groups"]
     assert groups["pipelines"]["status"] == "partial"
-    assert (
-        "stopped by this group's share of the time budget (300 seconds, --hosted-max-seconds)"
-        in groups["pipelines"]["reason"]
+    # The reason gives the time really used against the share, not only the whole budget.
+    assert re.search(
+        r"stopped by this group's share of the time budget \(used \d+ of its \d+ seconds; "
+        r"\d+ of 300 seconds used overall, --hosted-max-seconds\)",
+        groups["pipelines"]["reason"],
     )
     assert groups["deploys"]["status"] == groups["governance"]["status"] == "completed"
     # Collection as a whole was not stopped: the budget had time left.
