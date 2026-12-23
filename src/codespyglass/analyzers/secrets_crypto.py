@@ -46,7 +46,7 @@ from codespyglass.file_classification import (
 from codespyglass.git_stream import git_command, git_environment
 from codespyglass.models import AnalyzerState, AnalyzerStatus, Evidence, Finding
 
-CONTRACT_VERSION = "1.1"
+CONTRACT_VERSION = "1.2"
 MAX_SECRET_ROWS = 500
 MAX_CRYPTO_ROWS = 1_000
 MAX_KEY_MATERIAL_ROWS = 200
@@ -77,6 +77,10 @@ REMEDIATION = {
     "history": (
         "The value is no longer in the working tree but stays exposed in history: rotate it, "
         "then purge the history and force-update every clone and fork you control."
+    ),
+    "secret_name": (
+        "The value reads as an identifier or the name of a secret kept elsewhere. Confirm that; "
+        "nothing needs rotating if it is a name."
     ),
     "placeholder": (
         "Confirm privately that this is a test or placeholder value; keep real values out of "
@@ -451,6 +455,15 @@ def _merge_secret_matches(
     return sorted(merged, key=_secret_sort_key), repeated
 
 
+def secret_assessment(row: Mapping[str, Any]) -> str:
+    """What a secret row is taken for, in the words every report uses."""
+    if row.get("live_looking") is True:
+        return "live-looking"
+    if row.get("test_or_example") is not True and row.get("secret_name") is True:
+        return "name of a secret, not a value"
+    return "test, example or placeholder"
+
+
 def _secret_row(match: SecretMatch) -> dict[str, Any]:
     return {
         "rule_id": match.rule_id,
@@ -465,6 +478,7 @@ def _secret_row(match: SecretMatch) -> dict[str, Any]:
         "fingerprint": match.fingerprint,
         "likely_placeholder": match.likely_placeholder,
         "test_or_example": match.test_or_example,
+        "secret_name": match.secret_name,
         "live_looking": match.live_looking,
         **origin_fields(match.path),
     }
@@ -479,7 +493,7 @@ def _secret_detail(match: SecretMatch) -> str:
     flags = [
         _origin_detail(match.path),
         "confirmed pattern" if match.confidence == "confirmed_pattern" else "heuristic",
-        "live-looking" if match.live_looking else "test, example or placeholder",
+        secret_assessment(_secret_row(match)),
     ]
     if match.fingerprint:
         flags.append(f"fingerprint {match.fingerprint}")
@@ -505,7 +519,8 @@ def _secret_findings(matches: Sequence[SecretMatch], rules: SecretRules) -> list
                 title=first.title,
                 summary=(
                     f"{len(group)} location(s) matched ({live} live-looking, "
-                    f"{len(group) - live} marked test, example or placeholder; {history} only in "
+                    f"{len(group) - live} marked test, example, placeholder or secret name; "
+                    f"{history} only in "
                     f"Git history; {_origin_summary(match.path for match in group)}). A secret "
                     "is rated the same in any origin. The value is never recorded."
                 ),
@@ -646,6 +661,7 @@ def _secrets_section(
     tracked: TrackedFiles,
 ) -> dict[str, Any]:
     live = [match for match in merged if match.live_looking]
+    names = sum(match.secret_name and not match.test_or_example for match in merged)
     by_category = Counter(match.category for match in merged)
     limitations = list(_SECRET_LIMITATIONS)
     if not include_hidden:
@@ -696,7 +712,8 @@ def _secrets_section(
             "live_looking_confirmed_critical": sum(
                 m.confidence == "confirmed_pattern" and m.severity == "critical" for m in live
             ),
-            "placeholder_or_test": len(merged) - len(live),
+            "secret_name": names,
+            "placeholder_or_test": len(merged) - len(live) - names,
             "working_tree": sum(m.source == "working_tree" for m in merged),
             "history_only": sum(m.source == "history" for m in merged),
             "by_category": dict(sorted(by_category.items())),
@@ -900,7 +917,8 @@ def review_secrets_and_crypto(
         f"Checked {working.files_scanned} text file(s) with secret catalogue "
         f"{secrets.catalogue.version} ({secrets.catalogue.reviewed}); {counts['total']} "
         f"candidate(s): {counts['confirmed_pattern']} confirmed pattern, {counts['heuristic']} "
-        f"heuristic, {counts['placeholder_or_test']} marked test, example or placeholder."
+        f"heuristic, {counts['secret_name']} marked as the name of a secret, "
+        f"{counts['placeholder_or_test']} marked test, example or placeholder."
         + (
             f" {len(working.skipped_size)} oversized and {len(working.unreadable)} unreadable "
             "file(s) were not checked."

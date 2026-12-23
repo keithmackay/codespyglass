@@ -10,7 +10,7 @@ from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
-from codespyglass.analyzers.secrets_crypto import balanced_rows
+from codespyglass.analyzers.secrets_crypto import balanced_rows, secret_assessment
 from codespyglass.file_classification import CODE_ORIGINS
 from codespyglass.renderers.origin_labels import (
     ORIGIN_STYLE,
@@ -52,11 +52,16 @@ def _location(row: Mapping[str, Any]) -> str:
     return f"{row.get('path')}:{line}" if isinstance(line, int) else str(row.get("path"))
 
 
+def _assessment(row: Mapping[str, Any]) -> str:
+    return secret_assessment(row).capitalize()
+
+
 def _secret_remedy(
     row: Mapping[str, Any], remediation: Mapping[str, Any], by_origin: Mapping[str, Any]
 ) -> str:
     if row.get("live_looking") is not True:
-        text = str(remediation.get("placeholder", ""))
+        key = "secret_name" if secret_assessment(row).startswith("name") else "placeholder"
+        text = str(remediation.get(key, ""))
     else:
         text = str(remediation.get("history" if row.get("source") == "history" else "live", ""))
     return _with_origin_remedy(text, row, by_origin)
@@ -193,8 +198,9 @@ def _secrets_html(
     shown = _report_rows(rows)
     out.append(
         f"<p>{counts.get('total', len(rows))} candidate(s): {counts.get('live_looking', 0)} "
-        f"live-looking, {counts.get('placeholder_or_test', 0)} marked test, example or "
-        f"placeholder; {counts.get('confirmed_pattern', 0)} confirmed pattern, "
+        f"live-looking, {counts.get('secret_name', 0)} marked as the name of a secret, "
+        f"{counts.get('placeholder_or_test', 0)} marked test, example or placeholder; "
+        f"{counts.get('confirmed_pattern', 0)} confirmed pattern, "
         f"{counts.get('heuristic', 0)} heuristic.</p>"
     )
     out.extend(
@@ -216,7 +222,7 @@ def _secrets_html(
         flag = (
             '<span class="sc-flag sc-flag--live">Live-looking</span>'
             if live
-            else '<span class="sc-flag">Test, example or placeholder</span>'
+            else f'<span class="sc-flag">{escape(_assessment(row))}</span>'
         )
         out.append(
             f'<tr><td><a class="path" href="{escape(href(str(row.get("rule_id"))))}">'
@@ -449,11 +455,7 @@ def render_secrets_crypto_markdown(
                         cell(origin_text(row_origin(row), row.get("origin_reason"))),
                         code(str(row.get("rule_id"))),
                         cell(str(row.get("confidence", "")).replace("_", " ")),
-                        cell(
-                            "Live-looking"
-                            if row.get("live_looking") is True
-                            else "Test, example or placeholder"
-                        ),
+                        cell(_assessment(row)),
                         cell(_secret_where(row)),
                         code(str(row.get("fingerprint") or "n/a")),
                         cell(_secret_remedy(row, remediation, by_origin_remedy)),

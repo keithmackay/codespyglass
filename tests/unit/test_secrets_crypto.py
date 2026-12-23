@@ -30,7 +30,6 @@ from codespyglass.analyzers.review_rules import (
 from codespyglass.analyzers.secret_scan import (
     HistoryResult,
     build_secret_rules,
-    is_word_structured,
     scan_history,
     scan_secret_lines,
     scan_working_tree,
@@ -213,6 +212,8 @@ def test_names_of_secrets_are_listed_but_not_rated_live(line, path):
 
 
 def test_random_values_and_word_passwords_stay_live_looking():
+    from codespyglass.analyzers.secret_values import is_word_structured
+
     for seed in range(200):
         value = pseudo_random(f"live-{seed}", 32)
         for name in ("storageKey", "key", "signing_key_material"):
@@ -659,17 +660,17 @@ def _levels(section) -> dict[str, int | None]:
         (
             {"total": 2302, "live_looking": 817},
             (
-                "2302 secret candidate(s): 817 live-looking and 1485 marked test, example or "
-                "placeholder (the 500 highest-priority are listed)"
+                "2302 secret candidate(s): 817 live-looking and 1485 marked test, example, "
+                "placeholder or secret name (the 500 highest-priority are listed)"
             ),
         ),
         (
             None,
-            "500 secret candidate(s): 500 live-looking and 0 marked test, example or placeholder.",
+            "500 secret candidate(s): 500 live-looking and 0 marked test, example, placeholder or secret name.",
         ),
         (
             {"total": True, "live_looking": 1},
-            "500 secret candidate(s): 500 live-looking and 0 marked test, example or placeholder.",
+            "500 secret candidate(s): 500 live-looking and 0 marked test, example, placeholder or secret name.",
         ),
     ],
 )

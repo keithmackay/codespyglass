@@ -34,6 +34,14 @@ from codespyglass.analyzers.review_rules import (
     read_text_file,
     shannon_entropy,
 )
+from codespyglass.analyzers.secret_values import (
+    cannot_be_secret,
+    is_file_checksum,
+    is_identifier,
+    is_lock_file,
+    names_a_secret,
+    value_parts,
+)
 from codespyglass.git_stream import git_command, git_environment
 
 SECRET_CATALOGUE = "secret-rules-v1.json"
@@ -45,10 +53,6 @@ MAX_MATCHES_COLLECTED = 5_000
 _HISTORY_CHUNK_LINES = 5_000
 _UUID = re.compile(r"(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 _HUNK = re.compile(r"^@@ -\S+ \+(\d+)")
-_FILE_NAME_VALUE = re.compile(
-    r"(?i)^[\w.-]+\.(?:json|ya?ml|toml|txt|md|py|js|ts|pem|key|crt|cfg|ini|xml|html?|csv|lock|env|sh)$"
-)
-
 HistoryState = Literal[
     "completed",
     "no_commits",
@@ -118,10 +122,11 @@ class SecretMatch:
     likely_placeholder: bool
     test_or_example: bool
     commit: str | None = None
+    secret_name: bool = False  # the value names a secret kept elsewhere, or is an identifier
 
     @property
     def live_looking(self) -> bool:
-        return not (self.likely_placeholder or self.test_or_example)
+        return not (self.likely_placeholder or self.test_or_example or self.secret_name)
 
 
 @dataclass
@@ -235,75 +240,31 @@ def _normalized_name(value: str) -> str:
     return re.sub(r"[^a-z0-9]", "", value.casefold())
 
 
-_WORD_SEPARATORS = re.compile(r"[-_.]+")
-_CAMEL_PARTS = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|[0-9]+|[^A-Za-z0-9]+")
-_VOWEL = re.compile(r"(?i)[aeiouy]")
-_CONSONANT_RUN = re.compile(r"(?i)[bcdfghjklmnpqrstvwxz]{5,}|[^aeiouy]{4}$|^[^aeiouy]{4}")
-# The value names a secret held elsewhere, as deployment values do (app-admin-password).
-_SECRET_OBJECT_NAME = re.compile(
-    r"(?i)^[a-z0-9]+(?:[-_.][a-z0-9]+)*[-_.](?:password|secret|key|token)$"
-)
-_LOCK_FILE = re.compile(
-    r"(?i)(?:(?:^|[-_.])lock(?:\.(?:json|ya?ml|toml))?|^npm-shrinkwrap\.json|^go\.sum)$"
-)
 _PASSWORD_WORDS = ("pass", "pwd", "cred")
 _SECRET_WORDS = ("secret", "token", "private", "auth")
 _STYLE_WORDS = frozenset({"style", "design", "theme", "color", "colour", "css", "font", "spacing"})
 
 
-def _parts(value: str) -> list[str]:
-    """``orderMatchKey`` and ``order-match-key`` as their words and numbers."""
-    return [part for piece in _WORD_SEPARATORS.split(value) if piece
-            for part in _CAMEL_PARTS.findall(piece)]  # fmt: skip
-
-
-def is_word_structured(value: str) -> bool:
-    """Words joined by ``-``, ``_``, ``.`` or camelCase, perhaps with short numbers.
-
-    Such a value is an identifier (``disk-usage-warning``), not random key material. Random
-    text breaks into very short parts, long numbers or unpronounceable runs.
-    """
-    words = []
-    for part in _parts(value):
-        if part.isdigit():
-            if len(part) > 6:
-                return False
-        elif part.isascii() and part.isalpha():
-            words.append(part)
-        else:
-            return False
-    numbers = len(_parts(value)) - len(words)
-    short = sum(len(word) < 3 for word in words)
-    return (
-        bool(words)
-        and numbers <= max(1, len(words) // 3)
-        and short <= len(words) // 4
-        and sum(map(len, words)) >= 4 * len(words)
-        and all(
-            len(word) <= 15 and _VOWEL.search(word) and not _CONSONANT_RUN.search(word)
-            for word in words
-        )
-    )
-
-
 def _is_style_token(name: str) -> bool:
     """``styleToken`` and ``color_token`` are design tokens, not credentials."""
-    parts = [part.casefold() for part in _parts(name)]
+    parts = [part.casefold() for part in value_parts(name)]
     return len(parts) > 1 and parts[-1] == "token" and parts[-2] in _STYLE_WORDS
 
 
 def _names_not_holds_a_secret(rule: SecretRule, name: str, value: str) -> bool:
-    """Heuristic rows that are kept but not rated live-looking."""
+    """Heuristic rows whose value is a name: kept, but not rated live-looking."""
     if rule.confidence != "heuristic":
         return False
-    if _SECRET_OBJECT_NAME.match(value) and is_word_structured(value):
+    if names_a_secret(value):
         return True
     if any(word in name for word in _PASSWORD_WORDS):
         return False  # people do choose words as passwords
-    return is_word_structured(value)
+    return is_identifier(value)
 
 
-def _accept_value(rule: SecretRule, match: re.Match[str], value: str, rules: SecretRules) -> bool:
+def _accept_value(
+    rule: SecretRule, match: re.Match[str], value: str, rules: SecretRules, path: str
+) -> bool:
     if is_reference_value(value):
         return False
     if "name" in rule.regex.groupindex:
@@ -321,17 +282,20 @@ def _accept_value(rule: SecretRule, match: re.Match[str], value: str, rules: Sec
         if (
             rule.min_entropy is not None
             and not any(word in name for word in (*_PASSWORD_WORDS, *_SECRET_WORDS))
-            and is_word_structured(value)
+            and is_identifier(value)
         ):
             return False  # "key": "disk-usage-warning" is a dictionary key or registry id
+        before = match.string[max(match.start() - 1, 0) : match.start()]
+        if rule.confidence == "heuristic" and is_file_checksum(name, before, value):
+            return False
     if rule.confidence == "heuristic" and (
         value.casefold() in rules.common_values
-        or _FILE_NAME_VALUE.match(value)
+        or cannot_be_secret(value, path)
         or ("{" in value and "}" in value)
     ):
         return False
     if rule.min_entropy is not None:
-        if _UUID.match(value) or value.startswith(("http:", "https:")):
+        if _UUID.match(value):
             return False
         if shannon_entropy(value) < rule.min_entropy:
             return False
@@ -362,8 +326,8 @@ def scan_secret_lines(
         if rule.path_regex is not None and not rule.path_regex.search(path):
             continue
         heuristic = rule.confidence == "heuristic"
-        if rule.min_entropy is not None and _LOCK_FILE.search(PurePosixPath(path).name):
-            continue  # lock files are full of checksums
+        if heuristic and is_lock_file(path):
+            continue  # package names, versions and checksums
         for match in rule.regex.finditer(text):
             position = index.position(match.start())
             if heuristic and (position in confirmed_positions or position in heuristic_positions):
@@ -371,9 +335,10 @@ def scan_secret_lines(
             if (position, rule.id) in found:
                 continue
             value = match.group("value") if "value" in rule.regex.groupindex else match.group(0)
-            if value is None or not _accept_value(rule, match, value, rules):
+            if value is None or not _accept_value(rule, match, value, rules, path):
                 continue
             following = list(lines[position + 1 : position + 1 + rule.following_lines])
+            reference = False
             if rule.following_lines:
                 body = "".join(part.strip() for part in following)
                 placeholder = not body or looks_like_placeholder(body, rules.placeholder_markers)
@@ -381,9 +346,10 @@ def scan_secret_lines(
             else:
                 judged = match.group(0) if rule.placeholder_scope == "match" else value
                 name = match.group("name") if "name" in rule.regex.groupindex else ""
-                placeholder = looks_like_placeholder(
-                    judged, rules.placeholder_markers
-                ) or _names_not_holds_a_secret(rule, (name or "").casefold(), value)
+                placeholder = looks_like_placeholder(judged, rules.placeholder_markers)
+                reference = not placeholder and _names_not_holds_a_secret(
+                    rule, (name or "").casefold(), value
+                )
                 fingerprint_value = value
             found[(position, rule.id)] = SecretMatch(
                 rule_id=rule.id,
@@ -398,6 +364,7 @@ def scan_secret_lines(
                 likely_placeholder=placeholder,
                 test_or_example=test_path,
                 commit=commit,
+                secret_name=reference,
             )
             (heuristic_positions if heuristic else confirmed_positions).add(position)
     return sorted(found.values(), key=lambda item: (item.line or 0, item.rule_id))
