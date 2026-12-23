@@ -446,6 +446,11 @@ _DOCUMENT_NAMES = {
     "codeowners",
     "security",
 }
+TEST_SNAPSHOT_SUFFIXES = (".snap", ".snap.new", ".snapshot")
+TEST_SNAPSHOT_REASON = (
+    "Test snapshot: serialized expectations written by the test runner (a __snapshots__ "
+    "folder or a .snap, .snap.new or .snapshot file)."
+)
 _GENERATED_DIRS = {
     "__pycache__",
     ".next",
@@ -587,6 +592,13 @@ def classify_file(item: FileInventory) -> FileClassification:
         return result("third_party", reason or "Conventional third-party directory path.")
     if origin == "generated":
         return result("generated_build", reason or "Conventional generated artifact filename/path.")
+    if not item.is_binary and (
+        "__snapshots__" in directories or filename.endswith(TEST_SNAPSHOT_SUFFIXES)
+    ):
+        # Jest/Vitest `__snapshots__/*.snap`, Insta `*.snap` / `*.snap.new`, turbopack
+        # `*.snapshot`: expectations the test runner writes, not hand-written code (#199).
+        file_format = "Test snapshot"
+        return result("generated_build", TEST_SNAPSHOT_REASON)
     if (
         directories & _GENERATED_DIRS
         or filename.endswith(

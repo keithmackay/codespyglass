@@ -226,3 +226,28 @@ def test_pnpm_branch_lockfiles_keep_yaml_format_and_dependency_purpose(path):
 )
 def test_nearby_pnpm_names_do_not_expand_the_reviewed_lockfile_pattern(path):
     assert classify_file(file(path)).category != "dependency_metadata"
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "packages/excalidraw/tests/__snapshots__/history.test.tsx.snap",
+        "src/__snapshots__/Button.test.js.snap",
+        "crates/parser/tests/snapshots/parser__expr.snap",
+        "crates/parser/tests/snapshots/parser__expr.snap.new",
+        "turbopack/tests/analyzer/graph/react-dom/resolved-effects.snapshot",
+        "web/__snapshots__/page.html",
+    ],
+)
+def test_test_snapshots_are_generated_not_unrecognized_source(path):
+    """#199: 51,685 snapshot lines read as `Unrecognized`, the #2 format on excalidraw."""
+    result = classify_file(file(path, loc=23_420))
+    assert result.category == "generated_build"
+    assert result.file_format == "Test snapshot"
+    assert "Test snapshot" in result.basis
+
+
+def test_a_binary_snap_package_is_not_a_test_snapshot():
+    assert classify_file(file("dist/app_1.0_amd64.snap", binary=True)).file_format != (
+        "Test snapshot"
+    )

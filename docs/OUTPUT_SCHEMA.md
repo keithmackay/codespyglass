@@ -207,7 +207,11 @@ Exclusive category IDs are `source_code`, `configuration_data`,
 `dependency_metadata`, `documentation`, `generated_build`, `third_party`,
 `assets_binary` and `unknown`. Categories use reviewed filename/path/binary-flag
 rules, not verified authorship or runtime use. The classifier never reads source
-contents. Raw file/LOC/byte totals are preserved, including zero-line binaries.
+contents. Test snapshots (any file under a `__snapshots__` folder, and text
+`.snap`, `.snap.new` and `.snapshot` files from Jest, Vitest, Insta or turbopack) are
+`generated_build` with the format `Test snapshot` (issue #199), so they leave source-code
+LOC and no longer read as `Unrecognized`; the headline nonblank-line total still counts
+every text file. Raw file/LOC/byte totals are preserved, including zero-line binaries.
 
 System and project composition add `categories`, `source_loc`, `source_files`
 and `category_classifier`. Each present category includes ID/label, file/LOC/byte
