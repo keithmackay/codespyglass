@@ -29,7 +29,7 @@ _ITEM_START = re.compile(
     r"(?:pub\s*+(?:\([^)]{0,40}\)\s*+)?+)?+"
     r"(?:(?:async|unsafe|default|extern(?:\s*+\"[^\"]{0,20}\")?+)\s++){0,8}+"
     r"(?:union\s++(?=[A-Za-z_])"
-    r"|(?:mod|fn|impl|use|const|static|struct|enum|type|trait|crate|macro_rules!)(?![A-Za-z0-9_]))"
+    r"|(?:mod|fn|impl|use|const|static|struct|enum|type|trait|macro_rules!)(?![A-Za-z0-9_]))"
 )
 # A file-level `#![cfg(test)]` before any item makes the whole file test code.
 _FILE_TEST = re.compile(r"(?:\s*+#!\[[^\]]{0,200}\]){0,32}?\s*+#!\[\s*cfg\s*\(\s*test\s*\)\s*\]")

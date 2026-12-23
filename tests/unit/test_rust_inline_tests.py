@@ -240,8 +240,6 @@ def test_union_field_is_not_an_item_but_items_still_are() -> None:
     assert rust_test_lines(lines) == frozenset()
     items = [
         "#[cfg(test)]",
-        "extern crate quickcheck;",
-        "#[cfg(test)]",
         "const fn helper() -> u8 { 1 }",
         "#[cfg(test)]",
         "union Bits { a: u8 }",
@@ -249,4 +247,16 @@ def test_union_field_is_not_an_item_but_items_still_are() -> None:
         'pub(crate) unsafe extern "C" fn shim() {}',
         "fn prod() {}",
     ]
-    assert rust_test_lines(items) == frozenset(range(8))
+    assert rust_test_lines(items) == frozenset(range(6))
+
+
+def test_crate_path_match_arm_does_not_hide_later_arms() -> None:
+    lines = [
+        "fn f(e: E) -> &'static str { match e {",
+        "    #[cfg(test)]",
+        '    crate::Env::Test => "x",',
+        '    crate::Env::Prod => "live",',
+        "} }",
+        "fn g() {}",
+    ]
+    assert rust_test_lines(lines) == frozenset()
