@@ -86,6 +86,8 @@ _ACTION_TITLES = {
     "dependencies.license_visibility": "Resolve unidentified dependency licenses",
     "infrastructure.configuration": "Fix flagged infrastructure settings",
 }
+# Levels 1 and 2 need a confirmed credential pattern; below that nothing is known to be exposed.
+_UNCONFIRMED_SECRETS_TITLE = "Check the possible secrets and rotate any real credential"
 # What has to be measured before an area with no evidence can be graded.
 _MEASURE_TO_GRADE = {
     "security": "Run the secret-file, source-pattern and infrastructure checks over the project "
@@ -816,7 +818,9 @@ def _priority_signals(
                 level,
                 str(item.get("title")),
                 str(item.get("summary")),
-                action=_ACTION_TITLES.get(metric_id, str(item.get("title"))),
+                action=_UNCONFIRMED_SECRETS_TITLE
+                if metric_id == "security.exposed_secrets" and level >= 3
+                else _ACTION_TITLES.get(metric_id, str(item.get("title"))),
                 how=str(item.get("action") or ""),
                 effort=effort,
                 anchor=priority_anchor(metric_id),

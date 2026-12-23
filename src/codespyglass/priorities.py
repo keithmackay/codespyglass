@@ -1142,6 +1142,17 @@ def _origin_breakdown(counts: object, key: str) -> str:
     )
 
 
+def _confirmed_breakdown(counts: object, live: int) -> str:
+    """`` (2 confirmed credential patterns and 815 heuristic candidates)``, when counted."""
+    confirmed = counts.get("live_looking_confirmed") if isinstance(counts, Mapping) else None
+    if type(confirmed) is not int or not 0 <= confirmed <= live or not live:
+        return ""
+    return (
+        f" ({confirmed} confirmed credential pattern(s) and {live - confirmed} heuristic "
+        "candidate(s))"
+    )
+
+
 def _secret_totals(
     part: Mapping[str, Any], rows: Sequence[object], live: Sequence[object]
 ) -> tuple[int, int, int]:
@@ -1203,8 +1214,9 @@ def _exposed_secrets(review: Mapping[str, Any] | None) -> PriorityAssessment:
     elif rows:
         total, looking, marked = _secret_totals(part, rows, live)
         summary = (
-            f"{total} secret candidate(s): {looking} live-looking and "
-            f"{marked} marked test, example or placeholder"
+            f"{total} secret candidate(s): {looking} live-looking"
+            + _confirmed_breakdown(part.get("counts"), looking)
+            + f" and {marked} marked test, example or placeholder"
             + (f" (the {len(rows)} highest-priority are listed)" if len(rows) < total else "")
             + _origin_breakdown(part.get("counts"), "by_origin")
             + ". A secret is rated the same in team, vendored, generated or unknown-origin "
@@ -1212,8 +1224,10 @@ def _exposed_secrets(review: Mapping[str, Any] | None) -> PriorityAssessment:
         )
     else:
         summary = "No secret candidate in the working tree. " + str(history.get("message", ""))
-    if live:
-        action = "Rotate or revoke each live-looking credential first, then remove it from the code and purge it from Git history; load secrets from a secrets manager."
+    if live and not any(row.get("confidence") == "confirmed_pattern" for row in live):
+        action = "Check each live-looking heuristic candidate, since some are ordinary identifiers. Rotate or revoke any real credential, then remove it from the code and purge it from Git history."
+    elif live:
+        action = "Start with the confirmed patterns, then check the heuristic candidates. Rotate or revoke each live-looking credential first, then remove it from the code and purge it from Git history; load secrets from a secrets manager."
     elif rows:
         action = "Confirm the marked rows privately, keep real values out of examples and scan the full history before release."
     else:

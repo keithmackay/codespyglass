@@ -635,6 +635,7 @@ def _secrets_section(
             "confirmed_pattern": sum(m.confidence == "confirmed_pattern" for m in merged),
             "heuristic": sum(m.confidence == "heuristic" for m in merged),
             "live_looking": len(live),
+            "live_looking_confirmed": sum(m.confidence == "confirmed_pattern" for m in live),
             "live_looking_confirmed_critical": sum(
                 m.confidence == "confirmed_pattern" and m.severity == "critical" for m in live
             ),
