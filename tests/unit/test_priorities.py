@@ -91,7 +91,7 @@ def test_missing_checks_are_neutral_and_all_risk_metrics_have_five_criteria():
 
 @pytest.mark.parametrize(
     "severity,level",
-    [("CRITICAL", 1), ("high", 2), ("MODERATE", 3), ("medium", 3), (None, 3), ("LOW", 4)],
+    [("CRITICAL", 1), ("high", 2), ("MODERATE", 3), ("medium", 3), (None, 2), ("LOW", 4)],
 )
 def test_published_advisory_severity_sets_priority_without_claiming_reachability(severity, level):
     row = _row(
@@ -122,7 +122,7 @@ def test_advisories_deduplicate_aliases_paths_and_package_versions_deterministic
     assert first == second
     assert first.level == 2
     assert "3 distinct package-version/advisory matches" in first.summary
-    assert "0 critical, 1 high, 1 medium or unclassified, 1 low" in first.summary
+    assert "0 critical, 1 high, 1 medium, 1 low, 0 unrated" in first.summary
 
 
 def test_clean_advisory_grade_requires_inventory_and_lookup_completion():

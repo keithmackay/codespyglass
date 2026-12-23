@@ -318,6 +318,11 @@ def build_dependency_usage(
         for row in rows
         if row["matches"]["critical"] or row["matches"]["high"]
     }
+    unrated = {
+        (row["ecosystem"], name_key(row["ecosystem"], row["name"]))
+        for row in rows
+        if row["matches"]["unknown"]
+    }
     produced = {
         (row["ecosystem"], name_key(row["ecosystem"], row["name"]))
         for row in rows
@@ -326,6 +331,7 @@ def build_dependency_usage(
     summary |= {
         "responsible_direct_dependencies": len(distinct),
         "responsible_for_critical_or_high": len(severe),
+        "responsible_for_unrated": len(unrated),
         "responsible_imported_by_production": len(produced),
     }
     lockfile_rows = [
@@ -458,10 +464,12 @@ def usage_statement(usage: Mapping[str, Any] | None) -> str | None:
     produced = int(summary.get("responsible_imported_by_production") or 0)
     lead = f"{traced:,} of {total:,}" if traced != total else f"{total:,}"
     severe = int(summary.get("responsible_for_critical_or_high") or 0)
+    unrated = int(summary.get("responsible_for_unrated") or 0)
+    unrated_text = f", {unrated:,} behind unrated matches" if unrated else ""
     return (
         f"{lead} advisory matches trace to {direct:,} direct "
         f"dependenc{'y' if direct == 1 else 'ies'} ({severe:,} behind critical or high "
-        f"matches); {produced:,} of them {'is' if produced == 1 else 'are'} imported by "
+        f"matches{unrated_text}); {produced:,} of them {'is' if produced == 1 else 'are'} imported by "
         "production code."
     )
 
@@ -471,7 +479,11 @@ def responsible_examples(usage: Mapping[str, Any] | None, limit: int = 3) -> lis
     examples = []
     for row in ((usage or {}).get("responsible") or [])[:limit]:
         matches = row["matches"]
-        parts = [f"{matches[name]} {name}" for name in SEVERITIES if matches.get(name)]
+        parts = [
+            f"{matches[name]} {'unrated' if name == 'unknown' else name}"
+            for name in SEVERITIES
+            if matches.get(name)
+        ]
         imports = row["imports"]
         examples.append(
             {

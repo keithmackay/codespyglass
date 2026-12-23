@@ -456,7 +456,7 @@ def _responsible_lines(usage: Mapping[str, Any] | None) -> list[str]:
         + EVIDENCE_ANCHOR
         + "). An import shows use, not that the vulnerable code is called.",
         "",
-        "| Direct dependency | Project | Kind | Critical | High | Medium | Low | Unclassified | Matches | Imported by (production / test / tooling) |",
+        "| Direct dependency | Project | Kind | Critical | High | Medium | Low | Unrated | Matches | Imported by (production / test / tooling) |",
         "|---|---|---|---:|---:|---:|---:|---:|---:|---|",
     ]
     for row in rows[:MAX_MARKDOWN_RESPONSIBLE]:

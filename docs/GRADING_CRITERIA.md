@@ -30,8 +30,8 @@ These grade repository-level evidence (dependencies, tests, CI, documentation, s
 |---|---|
 | A | The advisory lookup completed and returned no matches for the inventoried scope. |
 | B | Only low-severity advisory matches remain. |
-| C | No critical/high match; a medium/moderate or unknown-severity advisory matches. |
-| D | No critical match; at least one published high-severity advisory matches. |
+| C | No critical/high or unrated match; a medium/moderate-severity advisory matches. |
+| D | No critical match; at least one published high-severity or unrated advisory matches. |
 | F | At least one published critical-severity advisory matches an inventoried package version. |
 
 ### Package license visibility (`dependencies.license_visibility`)
