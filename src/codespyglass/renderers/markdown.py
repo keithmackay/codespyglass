@@ -41,6 +41,7 @@ from codespyglass.renderers.origin_labels import origin_text
 from codespyglass.renderers.priority_dashboard import priority_anchor
 from codespyglass.renderers.secrets_crypto import render_secrets_crypto_markdown
 from codespyglass.renderers.sonarqube import render_sonarqube_markdown, sonarqube_block
+from codespyglass.renderers.vendored_candidates import render_vendored_candidates_markdown
 from codespyglass.renderers.work_estimate import work_estimate_markdown
 from codespyglass.run_contact import RunContact, mailto_href
 from codespyglass.sql_dialect_inference import scope_dialect_text
@@ -587,6 +588,7 @@ def render_report(
     work_mix_estimate: Mapping[str, Any] | None = None,
     insights: Mapping[str, Any] | None = None,
     secrets_crypto: Mapping[str, Any] | None = None,
+    vendored_candidates: Sequence[Mapping[str, Any]] = (),
     ai_readiness: Mapping[str, Any] | None = None,
     folder_selection: Mapping[str, Any] | None = None,
     ai_attribution: Mapping[str, Any] | None = None,
@@ -889,6 +891,11 @@ def render_report(
             lines.append(
                 f"| {_table_cell(layer)} | {values['files']} | {_table_cell(format_kloc(values['loc']))} |"
             )
+    lines.extend(
+        render_vendored_candidates_markdown(
+            vendored_candidates, scan_scope.folder_decisions, cell=_table_cell
+        )
+    )
     lines.extend(
         render_secrets_crypto_markdown(secrets_crypto, cell=_table_cell, code=_inline_code)
     )
