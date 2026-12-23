@@ -644,9 +644,15 @@ def collect_repository_activity(
         since,
         until,
     )
-    if any("limit was reached" in (record.reason or "") for record in records):
+    limited = [record for record in records if "limit was reached" in (record.reason or "")]
+    if any(record.commits is None for record in limited):
         report.limitations.append(
             "Some discovered repositories were not reviewed because collection limits were reached."
+        )
+    if any(record.commits is not None for record in limited):
+        report.limitations.append(
+            "Some repositories were reviewed only in part because a collection limit was reached; "
+            "the records name what was read and what was not."
         )
     return report
 

@@ -17,6 +17,7 @@ from codespyglass.insights.thresholds import (
     merge_overrides,
 )
 from codespyglass.renderers.brief import render_brief, render_thresholds
+from codespyglass.renderers.markdown_brief import render_markdown_brief
 
 SECRET = "sk-live-DO-NOT-ECHO"
 
@@ -385,3 +386,64 @@ def test_insights_and_report_carry_effective_thresholds(tmp_path):
 
     defaults = build_insights(project, {"files": []}, [], InsightOptions(delivery=False))
     assert defaults["thresholds"]["overrides_applied"] is False
+
+
+CREDITED_SECURITY = [
+    _priority("security.exposed_secrets", 3, "Secrets in code and history"),
+    _priority("security.cryptography", 4, "Cryptography at risk"),
+    _priority("security.source_patterns", 4, "Risky source patterns"),
+    _priority("security.secret_files", 5, "Secret-like files"),
+]
+
+
+def test_credited_area_says_it_is_above_its_worst_signal_everywhere_it_is_shown():
+    brief = build_brief(CREDITED_SECURITY, hosted=HOSTED)
+    security = next(area for area in brief["areas"] if area["id"] == "security")
+    assert security["grade"] == "B" and security["headline"] == "Secrets in code and history"
+    assert security["credit"] == {"worst_grade": "C", "healthy_signals": 3, "graded_signals": 4}
+    note = "One step above its worst signal (C): 3 of 4 graded signals are B or better."
+    assert security["credit_note"] == note
+    basis = brief["overall"]["basis"]
+    assert "raised one step (up to A) when it has at least 3 graded signals" in basis
+    assert "at least 60% of them are B or better" in basis
+
+    markdown = "\n".join(render_markdown_brief({"brief": brief}, {}))
+    md_note = note.replace("(C)", "\\(C\\)")
+    assert f"| Security | B | Secrets in code and history — {md_note} |" in markdown
+    assert f"#### Security (now B)\n\n{md_note}" in markdown
+    assert "raised one step \\(up to A\\)" in markdown
+    assert f'<span class="score-limit">{note}</span>' in render_brief({"brief": brief})
+
+
+def test_uncredited_area_has_no_credit_note_and_basis_follows_thresholds(tmp_path):
+    signals = [*CREDITED_SECURITY[:1], _priority("security.cryptography", 2, "Cryptography")]
+    security = next(
+        a for a in build_brief(signals, hosted=HOSTED)["areas"] if a["id"] == "security"
+    )
+    assert security["grade"] == "D" and "credit" not in security and "credit_note" not in security
+    markdown = "\n".join(render_markdown_brief({"brief": build_brief(signals, hosted=HOSTED)}, {}))
+    assert "One step above" not in markdown
+
+    path = _write(
+        tmp_path, json.dumps({"grade.credit_min_signals": 1, "grade.credit_healthy_share": 0.475})
+    )
+    brief = build_brief(CREDITED_SECURITY[:2], hosted=HOSTED, thresholds=load_thresholds(path))
+    assert "at least 1 graded signal and at least 47.5% of them" in brief["overall"]["basis"]
+    security = next(a for a in brief["areas"] if a["id"] == "security")
+    assert security["grade"] == "B" and security["credit"]["healthy_signals"] == 1
+
+
+def test_credit_note_is_absent_for_a_grade_areas_and_hidden_grade_tiles():
+    healthy = [_priority(f"security.{key}", 5, key) for key in ("a", "b", "c")]
+    security = next(
+        a for a in build_brief(healthy, hosted=HOSTED)["areas"] if a["id"] == "security"
+    )
+    assert security["grade"] == "A" and "credit_note" not in security
+
+    brief = build_brief(CREDITED_SECURITY, hosted=HOSTED)
+    for area in brief["areas"]:
+        if area["id"] == "security":
+            area["show_grade"] = False  # as for the ungraded-tile areas
+    assert next(a for a in brief["areas"] if a["id"] == "security")["credit_note"]
+    assert "One step above" not in "\n".join(render_markdown_brief({"brief": brief}, {}))
+    assert "One step above" not in render_brief({"brief": brief})

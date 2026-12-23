@@ -45,6 +45,49 @@ def tool_name(row: Mapping[str, Any]) -> str | None:
     return text or None
 
 
+# GitHub's documented generic and AI-detected secret types. They are credentials even if the
+# API names no provider for them, so they are never taken for an organisation's own pattern.
+_GENERIC_SECRET_TYPES = frozenset(
+    {
+        "ec_private_key",
+        "generic_private_key",
+        "http_basic_authentication_header",
+        "http_bearer_authentication_header",
+        "mongodb_connection_string",
+        "mysql_connection_url",
+        "openssh_private_key",
+        "password",
+        "pgp_private_key",
+        "postgres_connection_string",
+        "rsa_private_key",
+    }
+)
+
+
+def is_custom_pattern(row: Mapping[str, Any]) -> bool:
+    """A secret-scanning alert from a pattern an organisation defined, not a credential alert.
+
+    GitHub names no provider on these. A response without the field stays a credential alert.
+    """
+    return (
+        "provider" in row
+        and not row.get("provider")
+        and not row.get("provider_slug")
+        and row.get("secret_type") not in _GENERIC_SECRET_TYPES
+    )
+
+
+def custom_pattern_summary(rows: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
+    """Open custom-pattern alerts by pattern name (never the matched text), most common first."""
+    names = Counter(
+        _text(row.get("secret_type_display_name"), 80)
+        or _text(row.get("secret_type"), 80)
+        or "unnamed"
+        for row in rows
+    )
+    return {"open": sum(names.values()), "by_type": dict(names.most_common())}
+
+
 _TRIAGE_KEYS = ("graded", "not_graded", "by_rule", "rules_total")
 
 
@@ -109,13 +152,18 @@ def source_entries(
                 "label": SECRET_LABEL,
                 "open": secrets.get("open", 0),
                 "oldest_open_days": secrets.get("oldest_open_high_days"),
+                **(
+                    {"custom_pattern": secrets["custom_pattern"]}
+                    if "custom_pattern" in secrets
+                    else {}
+                ),
             }
         )
     return entries
 
 
 def high_count(entry: Mapping[str, Any]) -> int:
-    """Graded critical plus high alerts of a source; every open secret-scanning alert counts.
+    """Graded critical plus high alerts of a source; every open credential alert counts.
 
     Facts without a triage (older reports) count every open alert.
     """
@@ -145,6 +193,11 @@ def merge_sources(groups: Iterable[Sequence[Mapping[str, Any]]]) -> list[dict[st
             into["open"] += int(entry.get("open") or 0)
             into["open_by_severity"].update(entry.get("open_by_severity") or {})
             _merge_triage(into, entry)
+            custom = entry.get("custom_pattern")
+            if isinstance(custom, Mapping):
+                mine = into.setdefault("custom_pattern", {"open": 0, "by_type": Counter()})
+                mine["open"] += int(custom.get("open") or 0)
+                mine["by_type"].update(custom.get("by_type") or {})
             for age_key in ("oldest_open_high_days", "oldest_open_days"):
                 age = entry.get(age_key)
                 if isinstance(age, (int, float)):
@@ -160,6 +213,9 @@ def merge_sources(groups: Iterable[Sequence[Mapping[str, Any]]]) -> list[dict[st
         }
         if source == "secret_scanning":
             entry.pop("open_by_severity")
+        if "custom_pattern" in entry:
+            names = entry["custom_pattern"]["by_type"]
+            entry["custom_pattern"]["by_type"] = dict(names.most_common())
         if "graded" in entry:
             entry["graded"]["open_by_severity"] = _ordered(entry["graded"]["open_by_severity"])
         if "by_rule" in entry:
@@ -210,6 +266,18 @@ def severity_text(severity: Mapping[str, Any]) -> str:
     return ", ".join(parts)
 
 
+def _custom_pattern_text(entry: Mapping[str, Any]) -> str:
+    custom = entry.get("custom_pattern")
+    if not isinstance(custom, Mapping) or not custom.get("open"):
+        return ""
+    name = next(iter(custom.get("by_type") or {}), None)
+    example = f' (for example "{name}")' if name else ""
+    return (
+        f", plus {int(custom['open'])} from custom patterns{example}, which match text an "
+        "organisation defined and are not credential alerts; not graded"
+    )
+
+
 def describe_source(entry: Mapping[str, Any]) -> str:
     """'code scanning (CodeQL) 253 open: 2 critical, 146 high, 105 medium'.
 
@@ -218,7 +286,7 @@ def describe_source(entry: Mapping[str, Any]) -> str:
     label = str(entry.get("label") or entry.get("source"))
     count = int(entry.get("open") or 0)
     if entry.get("source") == "secret_scanning":
-        return f"{label} {count} open"
+        return f"{label} {count} open{_custom_pattern_text(entry)}"
     graded = entry.get("graded")
     if isinstance(graded, Mapping):
         where = (

@@ -14,7 +14,9 @@ from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
+from codespyglass.insights.activity_period import bracketed
 from codespyglass.insights.thresholds import Thresholds, default_thresholds
+from codespyglass.priorities import SECRETS_TO_CHECK
 
 CONTRACT_VERSION = "1.0"
 GRADES = {1: "F", 2: "D", 3: "C", 4: "B", 5: "A"}
@@ -86,6 +88,8 @@ _ACTION_TITLES = {
     "dependencies.license_visibility": "Resolve unidentified dependency licenses",
     "infrastructure.configuration": "Fix flagged infrastructure settings",
 }
+# Levels 1 and 2 need a confirmed credential pattern; below that nothing is known to be exposed.
+_UNCONFIRMED_SECRETS_TITLE = "Check the possible secrets and move any real one to a secret store"
 # What has to be measured before an area with no evidence can be graded.
 _MEASURE_TO_GRADE = {
     "security": "Run the secret-file, source-pattern and infrastructure checks over the project "
@@ -198,11 +202,20 @@ def primary_hosted(hosted: Mapping[str, Any] | None) -> Mapping[str, Any] | None
     return max(rows, key=lambda row: row["pull_requests"].get("total", 0), default=None)
 
 
+def _inline_tests_hidden(tests: Mapping[str, Any], t: Thresholds) -> bool:
+    """True when most source commits change Rust, whose inline tests a file list cannot see."""
+    source = tests.get("source_commits") or 0
+    rust = tests.get("rust_source_commits") or 0
+    return bool(source) and rust / source >= t.number("tests.inline_language_share")
+
+
 def delivery_signals(
     delivery: Mapping[str, Any] | None,
     hosted: Mapping[str, Any] | None,
     thresholds: Thresholds | None = None,
 ) -> list[Signal]:
+    from codespyglass.insights.brief_pipelines import change_path_text
+
     t = thresholds or default_thresholds()
     review_low = t.number("review.independent_share_low")
     review_ok = t.number("review.independent_share_consistent")
@@ -229,7 +242,7 @@ def delivery_signals(
         reviewed = pulls.get("independent_review_share") or 0.0
         detail = (
             f"{_pct(reviewed)} of {merged} merged pull requests had a review from someone other "
-            f"than the author; {_self_merged_clause(pulls)}."
+            f"than the author; {_self_merged_clause(pulls)}." + change_path_text(hosted, t)
         )
         if reviewed < review_low:
             signals.append(
@@ -456,7 +469,10 @@ def delivery_signals(
             f"{_pct(share)} of {tests['source_commits']} commits that change source code also "
             "change a test file."
         )
-        if share < t.number("tests.share_rare"):
+        # Rust unit tests live inline in the source file (#225), so a low share there
+        # says nothing about testing: only the strength below is still raised.
+        hidden = _inline_tests_hidden(tests, t)
+        if share < t.number("tests.share_rare") and not hidden:
             signals.append(
                 Signal(
                     "testing",
@@ -472,7 +488,7 @@ def delivery_signals(
                     target=tests_target,
                 )
             )
-        elif share < t.number("tests.share_some"):
+        elif share < t.number("tests.share_some") and not hidden:
             signals.append(
                 Signal(
                     "testing",
@@ -523,16 +539,18 @@ def delivery_signals(
     recent = people.get("recent") or {}
     accounts, bus_factor = recent.get("author_accounts"), recent.get("bus_factor")
     window = _window(t.integer("history.recent_days"))
+    periods = (delivery or {}).get("activity_periods") or {}
     bus_best = t.integer("team.bus_factor_best")
     team_target = (
         f"At least {bus_best} author accounts are needed to cover half of the commits in {window}."
     )
     if accounts:
         detail = (
-            f"In {window} {accounts} author account(s) committed; the top account wrote "
+            f"In {window}{bracketed(periods.get('contributors'))} {accounts} author account(s) "
+            "committed; the top account wrote "
             f"{_pct(recent.get('top_author_share'))} of commits, and "
             f"{people.get('active_last_90_days', 0)} were active in the final "
-            f"{t.integer('team.active_days')} days."
+            f"{t.integer('team.active_days')} days{bracketed(periods.get('active_accounts'))}."
         )
         if bus_factor == 1:
             signals.append(
@@ -588,8 +606,9 @@ def delivery_signals(
                 2,
                 "Most of the code was written by people who are no longer active",
                 f"{_pct(inactive)} of changed lines came from accounts with no commit in the last "
-                f"{inactive_days} days of history. Aliases are not merged, so a changed e-mail can "
-                "inflate this.",
+                f"{inactive_days} days of history{bracketed(periods.get('inactive_accounts'))}. "
+                f"Lines are counted over all history read{bracketed(periods.get('history'))}. "
+                "Aliases are not merged, so a changed e-mail can inflate this.",
                 basis="heuristic",
                 action="Recover knowledge of inherited code",
                 how="Identify the areas the current team has not touched, schedule walkthroughs "
@@ -707,8 +726,8 @@ def structure_signals(
                 2 if len(hotspots) >= t.integer("hotspots.many_files") else 3,
                 "Complex files are also the most frequently changed",
                 f"{len(hotspots)} file(s) combine high complexity with frequent change; "
-                f"{worst['path']} changed {worst['recent_commits']} times in {window} with "
-                f"a decision score of {worst['max_decision_score']}. This is where defects are "
+                f"{worst['path']} changed {worst['recent_commits']} times in {window}"
+                f"{bracketed(worst.get('period'))} with a decision score of {worst['max_decision_score']}. This is where defects are "
                 "most likely.",
                 action="Stabilize the high-churn, high-complexity files first",
                 how="Before refactoring, pin current behaviour with tests; then extract the "
@@ -816,7 +835,9 @@ def _priority_signals(
                 level,
                 str(item.get("title")),
                 str(item.get("summary")),
-                action=_ACTION_TITLES.get(metric_id, str(item.get("title"))),
+                action=_UNCONFIRMED_SECRETS_TITLE
+                if metric_id == "security.exposed_secrets" and level >= 3
+                else _ACTION_TITLES.get(metric_id, str(item.get("title"))),
                 how=str(item.get("action") or ""),
                 effort=effort,
                 anchor=priority_anchor(metric_id),
@@ -1128,13 +1149,23 @@ def shop_profile(
     tests = aggregate.get("test_discipline") or {}
     if tests.get("source_commits"):
         share = tests.get("share") or 0.0
+        hidden = _inline_tests_hidden(tests, t)
         tile(
             "tests",
             "Tests change with code",
             _pct(share),
             f"Of {tests['source_commits']} commits that change source code, this share also "
-            "changes a test file.",
-            "bad"
+            "changes a test file."
+            + (
+                f" {tests.get('rust_source_commits')} of them change Rust source, whose unit "
+                "tests usually sit inline in the same file under #[cfg(test)], so this share "
+                "undercounts them and is not graded."
+                if hidden
+                else ""
+            ),
+            "neutral"
+            if hidden
+            else "bad"
             if share < t.number("tests.share_rare")
             else "warn"
             if share < t.number("tests.share_some")
@@ -1155,6 +1186,7 @@ def shop_profile(
         )
     people = aggregate.get("people") or {}
     recent = people.get("recent") or {}
+    periods = (delivery or {}).get("activity_periods") or {}
     if recent.get("author_accounts"):
         bus = recent.get("bus_factor")
         tile(
@@ -1162,8 +1194,10 @@ def shop_profile(
             "Who does the work",
             f"{bus} account(s) make half of commits" if bus else "Unknown",
             f"{recent['author_accounts']} author accounts in "
-            f"{_window(t.integer('history.recent_days'))}; "
-            f"{people.get('active_last_90_days', 0)} active in the final "
+            f"{_window(t.integer('history.recent_days'))}"
+            f"{bracketed(periods.get('contributors'))}; "
+            f"{people.get('active_last_90_days', 0)} active"
+            f"{bracketed(periods.get('active_accounts'))} in the final "
             f"{t.integer('team.active_days')} days. Top account: "
             f"{_pct(recent.get('top_author_share'))} of commits.",
             "bad" if bus == 1 else "warn" if bus == 2 else "good",
@@ -1362,11 +1396,19 @@ def build_brief(
             continue
         # The worst signal sets the grade; one more level of credit if most others are healthy.
         level = mine[0].level
-        if (
-            len(mine) >= credit_signals
-            and sum(s.level >= 4 for s in mine) / len(mine) >= credit_share
-        ):
-            level = min(5, level + 1)
+        healthy = sum(s.level >= 4 for s in mine)
+        credit: dict[str, Any] = {}
+        if len(mine) >= credit_signals and healthy / len(mine) >= credit_share and level < 5:
+            level += 1
+            credit = {
+                "credit": {
+                    "worst_grade": GRADES[mine[0].level],
+                    "healthy_signals": healthy,
+                    "graded_signals": len(mine),
+                },
+                "credit_note": f"One step above its worst signal ({GRADES[mine[0].level]}): "
+                f"{healthy} of {len(mine)} graded signals are {GRADES[4]} or better.",
+            }
         levels.append(level)
         areas.append(
             {
@@ -1381,6 +1423,7 @@ def build_brief(
                 else _area_path_to_a(area, mine, unmeasured_by_area),
                 "limitations": area_limitations.get(area, []),
                 "show_grade": area not in UNGRADED_TILE_AREAS,
+                **credit,
                 **({"grade_note": UNGRADED_TILE_NOTE} if area in UNGRADED_TILE_AREAS else {}),
             }
         )
@@ -1413,7 +1456,15 @@ def build_brief(
         strengths += [s for s in signals if s.level == 4 and s.basis != "heuristic"][
             : 3 - len(strengths)
         ]
-    actions = sorted((s for s in merged if s.level <= 3 and s.action), key=order)
+    # Unconfirmed secrets are level 4, so never a top risk, but someone still has to check them.
+    actions = sorted(
+        (
+            s
+            for s in merged
+            if s.action and (s.level <= 3 or (s.how or "").startswith(SECRETS_TO_CHECK))
+        ),
+        key=order,
+    )
     return {
         "version": CONTRACT_VERSION,
         "overall": {
@@ -1421,7 +1472,10 @@ def build_brief(
             "label": GRADE_LABELS.get(overall or "", "Not enough evidence to grade"),
             "areas_graded": len(levels),
             "areas_total": len(AREAS),
-            "basis": "Heuristic roll-up: each area takes its worst graded signal, and the overall "
+            "basis": "Heuristic roll-up: each area takes its worst graded signal, raised one "
+            f"step (up to {GRADES[5]}) when it has at least {credit_signals} graded "
+            f"signal{'' if credit_signals == 1 else 's'} and at least "
+            f"{_share(credit_share)} of them are {GRADES[4]} or better. The overall "
             "grade is the average of graded areas, held to within "
             f"{spread} step{'' if spread == 1 else 's'} of the weakest. "
             "Unmeasured areas are excluded, not assumed healthy.",

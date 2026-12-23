@@ -26,7 +26,10 @@ from codespyglass.priorities import (
     PriorityAssessment,
     build_priority_assessments,
 )
+from codespyglass.renderers.advisory_exceptions import accepted_count, exceptions_markdown
+from codespyglass.renderers.advisory_fixes import fix_text, ready_markdown, relation_text
 from codespyglass.renderers.ai_attribution import render_ai_attribution_markdown
+from codespyglass.renderers.ai_readiness import render_ai_readiness_markdown
 from codespyglass.renderers.composition_formats import (
     FORMAT_GROUPING_DESCRIPTION,
     group_composition_formats,
@@ -37,9 +40,11 @@ from codespyglass.renderers.line_units import LINE_UNITS_NOTE, format_kloc, form
 from codespyglass.renderers.markdown_brief import render_markdown_brief
 from codespyglass.renderers.markdown_text import escape_markdown, inline_code
 from codespyglass.renderers.origin_labels import origin_text
+from codespyglass.renderers.origin_trees import render_vendored_trees_markdown
 from codespyglass.renderers.priority_dashboard import priority_anchor
 from codespyglass.renderers.secrets_crypto import render_secrets_crypto_markdown
 from codespyglass.renderers.sonarqube import render_sonarqube_markdown, sonarqube_block
+from codespyglass.renderers.vendored_candidates import render_vendored_candidates_markdown
 from codespyglass.renderers.work_estimate import work_estimate_markdown
 from codespyglass.run_contact import RunContact, mailto_href
 from codespyglass.sql_dialect_inference import scope_dialect_text
@@ -190,6 +195,64 @@ def _priority_sections(assessments: Sequence[PriorityAssessment]) -> list[str]:
     return lines
 
 
+# report.md lists at most this many subprojects per table (#174), as report.html does.
+# A large monorepo has hundreds; every project stays in results.json and evidence.html.
+MAX_REPORT_PROJECTS = 30
+
+
+def _largest_projects(structure: dict[str, Any]) -> list[dict[str, Any]]:
+    """The projects with the most nonblank lines, in their original order."""
+    projects = list(structure.get("projects", []))
+    if len(projects) <= MAX_REPORT_PROJECTS:
+        return projects
+    ranked = sorted(
+        range(len(projects)), key=lambda index: (-int(projects[index].get("loc") or 0), index)
+    )
+    keep = set(ranked[:MAX_REPORT_PROJECTS])
+    return [project for index, project in enumerate(projects) if index in keep]
+
+
+def _has_priorities(project: dict[str, Any]) -> bool:
+    return any(row.get("priority_assessments") for row in project.get("language_metrics", []))
+
+
+def _prioritized_projects(projects: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Projects with language priorities; past the cap, the most urgent ones (#174).
+
+    Up to the cap every such project is kept in its original order. Past it, projects
+    rank by how many red, then orange, yellow and light-green ratings they have (more
+    first); best-practice and "Needs evidence" ratings do not raise a project's rank.
+    """
+    candidates = [index for index, project in enumerate(projects) if _has_priorities(project)]
+    if len(candidates) <= MAX_REPORT_PROJECTS:
+        return [projects[index] for index in candidates]
+
+    def rank(index: int) -> tuple[int, ...]:
+        levels = Counter(
+            assessment.get("level")
+            for row in projects[index].get("language_metrics", [])
+            for assessment in row.get("priority_assessments", [])
+        )
+        return (*(-levels[level] for level in (1, 2, 3, 4)), index)
+
+    keep = sorted(candidates, key=rank)[:MAX_REPORT_PROJECTS]
+    return [projects[index] for index in keep]
+
+
+def _project_overflow(shown: int, total: int, ranking: str) -> list[str]:
+    if total <= shown:
+        return []
+    return [
+        "",
+        (
+            f"Showing {shown} of {total} subprojects, {ranking}. Every subproject is in "
+            "evidence.html (Project / application composition) and in results.json under "
+            "project_structure.projects; --report-layout subprojects or both writes one report "
+            "per subproject."
+        ),
+    ]
+
+
 def _composition_sections(structure: dict[str, Any]) -> list[str]:
     lines = [
         "## 1. Composition",
@@ -260,7 +323,9 @@ def _composition_sections(structure: dict[str, Any]) -> list[str]:
             "|---|---|---:|---:|---:|---:|",
         ]
     )
-    for project in structure.get("projects", []):
+    all_projects = structure.get("projects", [])
+    shown_projects = _largest_projects(structure)
+    for project in shown_projects:
         grouped = group_composition_formats(
             project.get("languages", []),
             system_loc=structure.get("loc", 0),
@@ -272,7 +337,7 @@ def _composition_sections(structure: dict[str, Any]) -> list[str]:
             lines.append(
                 f"| {_table_cell(str(project['name']))} ({_inline_code(str(project['path']))}) | {_table_cell(str(language['language']))} | {language['files']} | {_table_cell(format_kloc(language['loc']))} | {language['percentage']:.2f}% | {language['percentage_of_system']:.2f}% |"
             )
-    for project in structure.get("projects", []):
+    for project in shown_projects:
         grouped = group_composition_formats(
             project.get("languages", []),
             system_loc=structure.get("loc", 0),
@@ -296,6 +361,7 @@ def _composition_sections(structure: dict[str, Any]) -> list[str]:
                 f"| {_table_cell(str(row['language']))} | {row['files']} | {_table_cell(format_kloc(row['loc']))} | {row['percentage']:.2f}% | {row['percentage_of_system']:.2f}% |"
             )
         lines.extend(["", "</details>"])
+    lines.extend(_project_overflow(len(shown_projects), len(all_projects), "largest first"))
     lines.extend(
         [
             "",
@@ -305,11 +371,12 @@ def _composition_sections(structure: dict[str, Any]) -> list[str]:
             "|---|---|---:|---:|---:|",
         ]
     )
-    for project in structure.get("projects", []):
+    for project in shown_projects:
         for row in project.get("categories", []):
             lines.append(
                 f"| {_table_cell(str(project['name']))} | {_table_cell(str(row['label']))} | {row['files']} | {_table_cell(format_kloc(row['loc']))} | {row['percentage']:.2f}% |"
             )
+    lines.extend(_project_overflow(len(shown_projects), len(all_projects), "largest first"))
     return lines + [""]
 
 
@@ -333,19 +400,24 @@ def _language_metric_sections(structure: dict[str, Any]) -> list[str]:
         "| Scope | Language | Project files completed / selected | Project functions | Max decision score | Max function lines | Max nesting | Source candidates |",
         "|---|---|---:|---:|---:|---:|---:|---:|",
     ]
+    all_projects = structure.get("projects", [])
+    shown_projects = _largest_projects(structure)
+    overall = ("Overall", structure.get("language_metrics", []))
     metric_scopes = [
-        ("Overall", structure.get("language_metrics", [])),
-        *[
-            (project["name"], project.get("language_metrics", []))
-            for project in structure.get("projects", [])
-        ],
+        overall,
+        *[(project["name"], project.get("language_metrics", [])) for project in shown_projects],
     ]
     for title, rows in metric_scopes:
         for row in rows:
             lines.append(
                 f"| {_table_cell(str(title))} | {_table_cell(str(row['name']))} | {row['project_files_completed']}/{row['project_files_total']} | {_metric_text(row, 'project_functions')} | {_metric_text(row, 'branching_max')} | {_metric_text(row, 'function_length_max')} | {_metric_text(row, 'nesting_max')} | {_metric_text(row, 'project_security_candidates')} |"
             )
-    for title, rows in metric_scopes:
+    lines.extend(_project_overflow(len(shown_projects), len(all_projects), "largest first"))
+    prioritized = _prioritized_projects(all_projects)
+    for title, rows in [
+        overall,
+        *[(project["name"], project.get("language_metrics", [])) for project in prioritized],
+    ]:
         assessed = [
             (row, assessment) for row in rows for assessment in row.get("priority_assessments", [])
         ]
@@ -364,6 +436,14 @@ def _language_metric_sections(structure: dict[str, Any]) -> list[str]:
             lines.append(
                 f"| {_table_cell(str(language['name']))} | {_table_cell(str(assessment['title']))} | {_table_cell(_priority_label(assessment.get('level')))} | {_table_cell(format_line_prose(str(assessment['summary'])))} {_table_cell(str(assessment['action']))} |"
             )
+    with_priorities = sum(1 for project in all_projects if _has_priorities(project))
+    lines.extend(
+        _project_overflow(
+            len(prioritized),
+            with_priorities,
+            "with language-specific priorities, most urgent first",
+        )
+    )
     return lines + [""]
 
 
@@ -456,7 +536,7 @@ def _responsible_lines(usage: Mapping[str, Any] | None) -> list[str]:
         + EVIDENCE_ANCHOR
         + "). An import shows use, not that the vulnerable code is called.",
         "",
-        "| Direct dependency | Project | Kind | Critical | High | Medium | Low | Unclassified | Matches | Imported by (production / test / tooling) |",
+        "| Direct dependency | Project | Kind | Critical | High | Medium | Low | Unrated | Matches | Imported by (production / test / tooling) |",
         "|---|---|---|---:|---:|---:|---:|---:|---:|---|",
     ]
     for row in rows[:MAX_MARKDOWN_RESPONSIBLE]:
@@ -540,7 +620,11 @@ def _finding_lines(findings: Sequence[Finding], limit: int | None) -> list[str]:
     return lines
 
 
-def render_findings_report(root_label: str, findings: Sequence[Finding] = ()) -> str:
+def render_findings_report(
+    root_label: str,
+    findings: Sequence[Finding] = (),
+    analyzers: Sequence[AnalyzerStatus] = (),
+) -> str:
     """Every finding with its complete evidence list, kept apart from report.md."""
     lines = [
         "# CodeSpyglass findings: complete evidence",
@@ -559,6 +643,17 @@ def render_findings_report(root_label: str, findings: Sequence[Finding] = ()) ->
         lines.extend(_finding_lines(findings, None))
     else:
         lines.append("No findings were produced by the enabled analyzers.")
+    unfinished = [analyzer for analyzer in analyzers if analyzer.status in {"partial", "failed"}]
+    if unfinished:
+        # A finding an analyzer could not produce is named here, not silently left out.
+        lines.extend(["", "## Analyzers with incomplete results", ""])
+        lines.extend(
+            f"- {_inline_code(analyzer.name)} ({analyzer.status}): "
+            + _prose(
+                analyzer.message or "Review the check scope and complete the missing evidence."
+            )
+            for analyzer in unfinished
+        )
     return "\n".join(lines) + "\n"
 
 
@@ -569,6 +664,7 @@ def render_report(
     findings: Sequence[Finding] = (),
     dependencies: Sequence[Dependency] = (),
     vulnerabilities: Sequence[Vulnerability] = (),
+    advisory_exceptions: Mapping[str, Any] | None = None,
     analyzers: Sequence[AnalyzerStatus] = (),
     package_licenses: Sequence[PackageLicense] = (),
     declared_package_licenses: Sequence[DeclaredPackageLicense] = (),
@@ -586,6 +682,8 @@ def render_report(
     work_mix_estimate: Mapping[str, Any] | None = None,
     insights: Mapping[str, Any] | None = None,
     secrets_crypto: Mapping[str, Any] | None = None,
+    vendored_candidates: Sequence[Mapping[str, Any]] = (),
+    ai_readiness: Mapping[str, Any] | None = None,
     folder_selection: Mapping[str, Any] | None = None,
     ai_attribution: Mapping[str, Any] | None = None,
 ) -> str:
@@ -888,8 +986,14 @@ def render_report(
                 f"| {_table_cell(layer)} | {values['files']} | {_table_cell(format_kloc(values['loc']))} |"
             )
     lines.extend(
+        render_vendored_candidates_markdown(
+            vendored_candidates, scan_scope.folder_decisions, cell=_table_cell
+        )
+    )
+    lines.extend(
         render_secrets_crypto_markdown(secrets_crypto, cell=_table_cell, code=_inline_code)
     )
+    lines.extend(render_ai_readiness_markdown(ai_readiness, cell=_table_cell))
     lines.extend(["", "## Findings", ""])
     if findings:
         lines.extend(
@@ -906,6 +1010,11 @@ def render_report(
         lines.extend(_finding_lines(findings, MAX_MARKDOWN_EXAMPLES))
     else:
         lines.append("No findings were produced by the enabled analyzers.")
+    lines.extend(
+        render_vendored_trees_markdown(
+            (project_structure or {}).get("vendored_trees"), cell=_table_cell
+        )
+    )
     lines.extend(["", "## Dependency inventory", ""])
     if dependencies:
         lines.extend(["| Ecosystem | Packages |", "|---|---:|"])
@@ -938,7 +1047,7 @@ def render_report(
     if vulnerabilities:
         lines.extend(
             [
-                "| Advisory | CVE overview | Package | Version | What is wrong | Affected range(s) | Severity | Fixed version(s) | Advisory updated | Source |",
+                "| Advisory | CVE overview | Package | Version | What is wrong | Affected range(s) | Severity | Fixed release | Advisory updated | Source |",
                 "|---|---|---|---|---|---|---|---|---|---|",
             ]
         )
@@ -956,7 +1065,10 @@ def render_report(
                 "; ".join(f"[{overview.id}]({overview.url})" for overview in item.cve_overviews)
                 or "No CVE ID supplied; review the advisory."
             )
-            fixed = _table_cell(", ".join(item.fixed_versions) or "Not provided")
+            fixed = _table_cell(
+                fix_text(item.fix_status, item.fixed_version, item.bump_kind, item.fixed_versions)
+                + f"; {relation_text(item.direct)}"
+            )
             affected = _table_cell("; ".join(item.affected_ranges) or "Not provided")
             source = _table_cell(
                 (item.source_path or "Not provided")
@@ -986,11 +1098,15 @@ def render_report(
                     "",
                 ]
             )
+        lines.extend(ready_markdown(dependency_usage))
         lines.extend(_responsible_lines(dependency_usage))
     else:
         lines.append(
             "No vulnerability results are available; see analyzer status for whether scanning was disabled or incomplete."
+            if not accepted_count(advisory_exceptions)
+            else "No open advisory matches; every match is accepted (recorded)."
         )
+    lines.extend(exceptions_markdown(advisory_exceptions))
     lines.extend(["", "## Analyzer status", "", "| Analyzer | Status | Details |", "|---|---|---|"])
     for analyzer in analyzers:
         detail = _table_cell(analyzer.message or "")

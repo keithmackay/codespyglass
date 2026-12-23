@@ -524,3 +524,84 @@ def test_cli_fails_fast_without_an_api_key(tmp_path, capsys, monkeypatch):
 
 def test_cli_offers_both_providers():
     assert set(llm.PROVIDERS) == {"claude-cli", "anthropic-api"}
+
+
+WINDOW = {
+    "window_days": 90,
+    "commits_in_window": 9400,
+    "history_covers_window": True,
+    "from": "2026-03-03",
+    "to": "2026-06-01",
+    "commits_sampled": 600,
+}
+
+
+class BatchProvider(FakeProvider):
+    """Answers each work-mix batch in turn, then merges themes."""
+
+    def __init__(self, batches, merged):
+        super().__init__(
+            {**RESPONSES, "Merge them into at most": merged, "Classify each of these": ""}
+        )
+        self.batches = list(batches)
+
+    def complete(self, system, prompt):
+        if "Classify each of these" in prompt:
+            self.responses["Classify each of these"] = self.batches.pop(0)
+        return super().complete(system, prompt)
+
+    def sent(self):
+        return [
+            [line for line in prompt.splitlines() if line.startswith("fix: thing ")]
+            for prompt in self.prompts
+            if "Classify each of these" in prompt
+        ]
+
+
+def _batch_inputs(tmp_path):
+    subjects = [f"fix: thing {i}" for i in range(600)]
+    return {**_inputs(tmp_path), "commit_subjects": subjects, "commit_window": WINDOW}
+
+
+def test_large_subject_samples_go_out_in_batches_that_each_span_the_period(tmp_path):
+    batches = [
+        {"counts": {"fix": 150, "docs": 50}, "themes": ["Billing", "Search"]},
+        {"counts": {"fix": 200}, "themes": ["billing", "Exports", "Login"]},
+        {"counts": {"feature": 200, "chore": -4, "test": True}, "themes": ["Mobile"]},
+    ]
+    provider = BatchProvider(batches, {"themes": ["Billing", "Search and exports"]})
+    report = run_llm_analysis(tmp_path, provider, **_batch_inputs(tmp_path))
+
+    sent = provider.sent()
+    assert max(map(len, sent)) <= llm.SUBJECT_BATCH
+    assert sorted(line for batch in sent for line in batch) == sorted(
+        f"fix: thing {i}" for i in range(600)
+    )
+    assert all(int(b[0].split()[-1]) < 3 and int(b[-1].split()[-1]) >= 597 for b in sent)
+    mix = report["work_mix"]
+    assert mix["counts"] == {"feature": 200, "fix": 350, "docs": 50}
+    assert mix["commits_classified"] == 600
+    assert mix["themes"] == ["Billing", "Search and exports"]
+    assert mix["window"] == {k: v for k, v in WINDOW.items() if k != "commits_sampled"}
+    assert report["task_status"]["work_mix"] == "completed"
+
+
+def test_failed_batch_and_failed_theme_merge_keep_the_rest(tmp_path):
+    batches = [
+        {"counts": {"fix": 200}, "themes": ["A", "B", "C"]},
+        LlmError("The model request timed out."),
+        {"counts": {"docs": 200}, "themes": ["D", "E"]},
+    ]
+    provider = BatchProvider(batches, LlmError("The model request timed out."))
+    report = run_llm_analysis(tmp_path, provider, **_batch_inputs(tmp_path))
+
+    assert report["task_status"]["work_mix"] == "partial" and report["status"] == "partial"
+    assert report["work_mix"]["commits_classified"] == 400
+    assert report["work_mix"]["counts"] == {"fix": 200, "docs": 200}
+    assert report["work_mix"]["themes"] == ["A", "B", "C", "D"]
+
+
+def test_work_mix_fails_when_no_batch_has_counts(tmp_path):
+    provider = BatchProvider([{"themes": ["A"]}] * 3, {})
+    report = run_llm_analysis(tmp_path, provider, **_batch_inputs(tmp_path))
+    assert report["work_mix"] is None and report["task_status"]["work_mix"] == "failed"
