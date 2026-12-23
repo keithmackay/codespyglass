@@ -921,12 +921,13 @@ still take their top-level folder's name (a file under `scripts/` is in module `
 `crate::`, `super::`, workspace crates), Python, JavaScript/TypeScript (relative, `@/`, workspace
 packages), C#, Java/Kotlin/Scala, PHP, Go and C/C++. A C/C++ `#include "name.h"` is looked up
 next to the including file first. Both quoted and `<dir/name.h>` includes are then looked up under
-the repository root and under every folder named `include` (`include/`, `src/include/`,
-`arch/x86/include/`). The include root that shares the most leading folders with the including
-file wins, then the shallowest one (`include/` before `include/uapi/`). An include that two
-equally near roots both hold (`arch/x86/include/` and `arch/arm/include/`) is left unresolved
-rather than guessed, and system headers such as `<stdio.h>` count as external. Resolved call
-sites from the existing code map are added where available.
+the repository root, under every folder named `include` and under its `uapi` folder. A folder
+`X/include/` serves only files under `X/` (`arch/x86/include/` serves `arch/x86/...`), while the
+root and a top-level `include/` serve every file. The most specific folder wins, then the
+shallowest (`include/` before `include/uapi/`). An include that cannot be pinned to one header, or
+that names the including file itself, is left unresolved rather than guessed, and system headers
+such as `<stdio.h>` count as external. Resolved call sites from the existing code map are added
+where available.
 
 The map is layered: modules nothing depends on are at the top and shared foundations at the
 bottom. Modules in a dependency cycle have a red outline. Red arrows are the lightest set of

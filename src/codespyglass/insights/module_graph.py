@@ -200,9 +200,9 @@ class _Resolver:
                     self.packages[directory] = package["name"]
                     self.package_names[package["name"]] = directory
         self.namespaces: dict[tuple[str, str], list[str]] = defaultdict(list)
-        # Headers by their path under each include root: the repository root and every
-        # folder named `include` (`include/`, `src/include/`, `arch/x86/include/`, ...),
-        # where `#include <dir/name.h>` paths usually start.
+        # Headers by their path under each include root: the repository root, every
+        # folder named `include` (`include/`, `src/include/`, `arch/x86/include/`, ...) and
+        # its `uapi` folder, where `#include <dir/name.h>` paths usually start.
         self.headers: dict[str, list[tuple[str, str]]] = defaultdict(list)
         for path in paths:
             if PurePosixPath(path).suffix.lower() not in _C_FAMILY:
@@ -210,9 +210,14 @@ class _Resolver:
             parts = PurePosixPath(path).parts
             self.headers[path].append((".", path))
             for index, part in enumerate(parts[:-1]):
-                if part == "include":
-                    self.headers["/".join(parts[index + 1 :])].append(
-                        ("/".join(parts[: index + 1]), path)
+                if part != "include":
+                    continue
+                self.headers["/".join(parts[index + 1 :])].append(
+                    ("/".join(parts[: index + 1]), path)
+                )
+                if index + 2 < len(parts) and parts[index + 1] == "uapi":
+                    self.headers["/".join(parts[index + 2 :])].append(
+                        ("/".join(parts[: index + 2]), path)
                     )
 
     def read(self, path: str) -> str | None:
@@ -452,31 +457,27 @@ class _Resolver:
         return "/".join(resolved) or None
 
     def _include_lookup(self, path: str, spec: str) -> str | None:
-        """The header an include root holds, nearest the including file; None if unclear.
+        """The header an include root holds for this file; None when unclear.
 
-        Roots sharing more leading folders with the including file win (`tools/include`
-        for `tools/...`), then shallower roots (`include` before `include/uapi`). A tie
-        between different headers (`arch/x86/include` and `arch/arm/include`) is left
-        unresolved rather than guessed.
+        A root under `X/` serves only files under `X/` (`tools/include` for `tools/...`,
+        `arch/x86/include` for `arch/x86/...`); the repository root and a top-level
+        `include` serve every file. The most specific root wins, then the shallowest
+        (`include` before `include/uapi`). A tie between different headers, or a match
+        on the including file itself, is left unresolved rather than guessed.
         """
-        key = self._normal(spec)
         own = PurePosixPath(path).parts
         ranked: list[tuple[int, int, str]] = []
-        for root, candidate in self.headers.get(key or "", ()):
-            if candidate == path:
-                continue
+        for root, candidate in self.headers.get(self._normal(spec) or "", ()):
             parts = () if root == "." else PurePosixPath(root).parts
-            shared = 0
-            for left, right in zip(parts, own, strict=False):
-                if left != right:
-                    break
-                shared += 1
-            ranked.append((-shared, len(parts), candidate))
+            owner = parts[: parts.index("include")] if "include" in parts else ()
+            if own[: len(owner)] != owner:
+                continue  # another subtree's include folder
+            ranked.append((-len(owner), len(parts), candidate))
         if not ranked:
             return None
         ranked.sort()
-        best = [item for item in ranked if item[:2] == ranked[0][:2]]
-        return best[0][2] if len({item[2] for item in best}) == 1 else None
+        best = {item[2] for item in ranked if item[:2] == ranked[0][:2]}
+        return next(iter(best)) if len(best) == 1 and path not in best else None
 
     def c_family(self, path: str, text: str) -> tuple[list[str], list[_External]]:
         directory = str(PurePosixPath(path).parent)

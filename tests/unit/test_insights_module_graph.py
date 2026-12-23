@@ -273,6 +273,9 @@ def test_c_includes_resolve_against_include_roots_and_link_their_modules(tmp_pat
             "include/linux/proc_fs.h": "#include <linux/types.h>\n",
             "include/linux/types.h": "",
             "include/uapi/linux/types.h": "",
+            "include/uapi/linux/magic.h": "",
+            "fs/super.c": "#include <linux/magic.h>\n",
+            "vendor/include/stdio.h": "",
             "tools/include/linux/types.h": "",
             "fs/proc/internal.h": "#include <linux/proc_fs.h>\n",
             "fs/proc/generic.c": '#include <linux/proc_fs.h>\n#  include "internal.h"\n'
@@ -303,27 +306,35 @@ def test_c_includes_resolve_against_include_roots_and_link_their_modules(tmp_pat
     scan = collect_imports(tmp_path, files, structure)
     assert scan.targets["include/linux/proc_fs.h"] == ["include/linux/types.h"]
     assert ("lib/util.cpp", "src/core.hpp") in examples
+    # `include/uapi` is a root too, for headers that exist only there.
+    assert scan.targets["fs/super.c"] == ["include/uapi/linux/magic.h"]
+    # Another subtree's include folder never serves this file: <stdio.h> stays external.
+    assert scan.targets["fs/proc/generic.c"] == ["include/linux/proc_fs.h", "fs/proc/internal.h"]
     assert graph["coverage"]["files_unsupported_language"] == 1  # only the SQL file
     assert graph["coverage"]["imports_external_or_unresolved"] == 1  # <stdio.h>
     assert (modules["fs/proc/generic.c"], modules["include/linux/proc_fs.h"]) in _edges(graph)
 
 
-def test_c_include_held_by_two_sibling_include_roots_is_left_unresolved(tmp_path):
+def test_c_include_uses_only_include_folders_that_serve_the_including_file(tmp_path):
     files = _project(
         tmp_path,
         {
             "arch/x86/include/asm/io.h": "",
             "arch/arm/include/asm/io.h": "",
-            "kernel/core.c": "#include <asm/io.h>\n",
+            "arch/x86/include/asm/only_x86.h": "",
+            "include/asm/io.h": "",
+            "include/linux/a.h": "#include <linux/a.h>\n",
+            "tools/include/linux/a.h": "",
+            "kernel/core.c": "#include <asm/io.h>\n#include <asm/only_x86.h>\n",
             "arch/x86/boot/setup.c": "#include <asm/io.h>\n",
         },
     )
 
-    graph = build_module_graph(tmp_path, files, STRUCTURE)
-    examples = {
-        (example["from"], example["to"]) for edge in graph["edges"] for example in edge["examples"]
-    }
+    scan = collect_imports(tmp_path, files, STRUCTURE)
 
-    assert not any(source == "kernel/core.c" for source, _ in examples)
-    assert graph["coverage"]["imports_external_or_unresolved"] == 1
-    assert graph["coverage"]["imports_resolved_in_project"] == 1  # arch/x86 is nearest
+    # A top-level `include` serves every file; `arch/x86/include` only `arch/x86/...`.
+    assert scan.targets["kernel/core.c"] == ["include/asm/io.h"]
+    assert scan.external_counts["kernel/core.c"] == 1  # only_x86.h is not its header
+    assert scan.targets["arch/x86/boot/setup.c"] == ["arch/x86/include/asm/io.h"]
+    # A header that includes its own path is not linked to another tree's copy.
+    assert scan.targets["include/linux/a.h"] == []
