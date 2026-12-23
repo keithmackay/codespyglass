@@ -26,7 +26,9 @@ Online mode sends package names, versions, and ecosystems to OSV.dev. Package-li
 codespyglass scan ./project --no-license-scan
 ```
 
-`--lookup-timeout SECONDS` (default 600, at most 86400) bounds the OSV-Scanner run and each deps.dev HTTP fallback request. If OSV-Scanner does not finish in time, the advisory lookup is reported partial and the message names the limit that was hit.
+When package-license lookup is enabled, CodeSpyglass runs OSV-Scanner twice: first an advisory scan without `--licenses`, then a separate `--licenses --all-packages` run whose license records are used. Each run has its own time limit, so a slow deps.dev license lookup across many transitive packages cannot discard the advisory results. If the license run times out, cannot start or returns unusable output, CodeSpyglass queries the already-inventoried dependencies through the deps.dev HTTP fallback described below and reports the license lookup partial or completed on its own.
+
+`--lookup-timeout SECONDS` (default 600, at most 86400) bounds each OSV-Scanner run (advisory and license) and each deps.dev HTTP fallback request, so a scan with license lookup can spend up to about twice the limit in OSV-Scanner. If a run does not finish in time, the affected lookup (`vulnerability_lookup` or `package_license_lookup`) is reported partial with the limit named, and a `codespyglass: warning:` line is printed to stderr so the timeout also appears in a captured scan log.
 
 With OSV-Scanner 2.x, CodeSpyglass always passes `--no-call-analysis=all`. Call analysis (Go reachability through govulncheck) loads and builds the scanned project's packages with the Go toolchain and can download modules, and CodeSpyglass never builds or runs scanned code. Advisories are matched by package version only, so a reported advisory may be unreachable from the project's code. OSV-Scanner 1.x ran call analysis only when explicitly requested, so its command is unchanged.
 
