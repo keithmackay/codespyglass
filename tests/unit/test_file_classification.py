@@ -286,3 +286,33 @@ def test_test_class_suffix_needs_a_capital_test_word(path, expected):
     from codespyglass.file_classification import is_test_path
 
     assert is_test_path(path) is expected
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "archify/renderers/shared/generated-validators.mjs",
+        "archify/renderers/shared/generated-brand-marks.mjs",
+        "app/generated_config.ts",
+    ],
+)
+def test_generated_filename_prefix_is_generated_build(path):
+    """#211: a generated- or generated_ basename is generated output, not team code."""
+    classified = classify_file(file(path, "JavaScript", 342))
+    assert classified.category == "generated_build"
+    assert counts_as_team_code(path) is False
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "src/generator.py",
+        "src/generate_report.py",
+        "src/regenerated-cache.ts",
+        "src/not_generated_yet.ts",
+        "generated/helpers.py",
+        "src/generated-",
+    ],
+)
+def test_generated_needs_a_leading_prefix_on_the_filename(path):
+    assert classify_file(file(path, "Python", 10)).category != "generated_build"

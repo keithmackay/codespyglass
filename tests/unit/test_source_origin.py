@@ -17,6 +17,8 @@ from codespyglass.languages.source_origin import ROOT_DEPS_REASON, classify_sour
         ("public/jquery.min.js", "generated"),
         ("src/Api.g.cs", "generated"),
         ("src/model_pb2.py", "generated"),
+        ("archify/renderers/shared/generated-validators.mjs", "generated"),
+        ("app/Generated_Config.ts", "generated"),
         ("frontend/node_modules/module/index.js", "vendor"),
         ("Api/wwwroot/lib/jquery/jquery.js", "vendor"),
         ("public/lib/charts.js", "vendor"),
@@ -51,6 +53,8 @@ def test_explicit_generated_and_vendor_paths_have_explainable_labels(path, expec
         "src/obj/models.cs",
         "src/bin/Debug/helpers.cs",
         "src/assets/index-A1b2C3d4.js",
+        "src/generate_report.py",
+        "src/regenerated-cache.ts",
         "",
     ],
 )

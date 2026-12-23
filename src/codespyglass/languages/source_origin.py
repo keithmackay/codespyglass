@@ -157,6 +157,8 @@ def classify_source_origin(path: str) -> tuple[SourceOrigin, str | None]:
         )
     ):
         return "generated", "Conventional generated-code filename."
+    if filename.startswith(("generated-", "generated_")) and len(filename) > len("generated-"):
+        return "generated", "Filename starts with a generated- or generated_ prefix."
     if relative.suffix.lower() in _SCRIPT_SUFFIXES:
         for index, directory in enumerate(directories):
             if directory in {"dist", "distreference", ".next", ".nuxt", ".output"} and not any(
