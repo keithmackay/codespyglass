@@ -10,6 +10,7 @@ import shutil
 import webbrowser
 from collections import Counter
 from collections.abc import Callable, Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, cast
 
@@ -35,6 +36,7 @@ from codespyglass.folder_prompt import (
     guided_folder_choices,
     remember_guided_folders,
 )
+from codespyglass.folder_selection import FolderSelection
 from codespyglass.insights.enrich import InsightOptions
 from codespyglass.languages.registry import manifest
 from codespyglass.project_preferences import (
@@ -63,6 +65,11 @@ from codespyglass.setup_preferences import (
     setup_preferences_path,
 )
 from codespyglass.subprojects import SubprojectDiscovery, discover_subprojects
+from codespyglass.vendored_candidates import (
+    signal_summary,
+    suggest_for_folder,
+    suggested_pattern,
+)
 
 Input = Callable[[str], str]
 Output = Callable[[str], None]
@@ -250,6 +257,57 @@ def _reporting(
             else "separate"
         )
     return ProjectPreferences(cast(ReportLayout, answer), activity)
+
+
+def _saved_upstream_folders(root: Path) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Vendored and excluded patterns remembered for this project (none if unreadable)."""
+    try:
+        saved = load_project_preferences(root)
+    except ProjectPreferencesError:
+        return (), ()  # _reporting says so
+    return (saved.vendored, saved.excludes) if saved else ((), ())
+
+
+def _upstream_notes(rows: Sequence[dict[str, Any]]) -> dict[str, str]:
+    """The tree's remark for each folder that looks like an upstream copy."""
+    return {
+        str(row["path"]): f"{row['confidence']} confidence, {row['loc']:,} lines: "
+        + signal_summary(row)
+        for row in rows
+    }
+
+
+def _upstream_decisions(
+    selection: FolderSelection,
+    rows: Sequence[dict[str, Any]],
+    saved_vendored: Sequence[str],
+) -> tuple[tuple[str, ...], dict[str, str]]:
+    """Vendored patterns from the folder tree: nothing is declared without a choice.
+
+    A suggested folder counts only when it started checked and the person (now, or in a
+    remembered choice) unchecked it. A remembered vendored folder checked again is dropped.
+    """
+    vendored: list[str] = []
+    notes: dict[str, str] = {}
+    for pattern in saved_vendored:
+        state = selection.states.get(pattern.removesuffix("/**"))
+        if state is not None and state.checked:
+            continue
+        vendored.append(pattern)
+        notes[pattern] = "Chosen in guided setup (saved choice kept)."
+    for row in rows:
+        state = selection.states.get(str(row["path"]))
+        if state is None or state.checked or not state.default_checked:
+            continue
+        pattern = suggested_pattern(str(row["path"]))
+        if pattern in notes:
+            continue
+        vendored.append(pattern)
+        notes[pattern] = (
+            "Unchecked in the guided folder tree, where it was suggested as an upstream copy "
+            f"({row['confidence']} confidence: {signal_summary(row)})."
+        )
+    return tuple(vendored), notes
 
 
 def _choose_tools(
@@ -722,8 +780,25 @@ def run_setup_wizard(
                 + (", …" if len(discovery.projects) > 8 else "")
                 + "."
             )
-        folder_choices, folder_view = guided_folder_choices(root, ask, tell)
-        reporting = _reporting(root, discovery, ask, tell)
+        saved_vendored, excludes = _saved_upstream_folders(root)
+        if excludes:
+            files = discover_files(root, excludes=excludes)
+            discovery = discover_subprojects(root, excludes=excludes)
+        suggestions = suggest_for_folder(root, files, discovery, vendored=saved_vendored)
+        for note in suggestions.notes:
+            tell(note)
+        folder_choices, folder_view = guided_folder_choices(
+            root,
+            ask,
+            tell,
+            excludes=excludes,
+            vendored=saved_vendored,
+            suggestions=_upstream_notes(suggestions.rows),
+        )
+        vendored, folder_notes = _upstream_decisions(folder_view, suggestions.rows, saved_vendored)
+        reporting = replace(
+            _reporting(root, discovery, ask, tell), vendored=vendored, excludes=excludes
+        )
         prepare_website_tools = False
         if websites:
             prepare_website_tools = _yes_no(
@@ -910,6 +985,8 @@ def run_setup_wizard(
             "analysis_profile": "custom",
             "external_tool_preparations": tuple(prepared),
             "insight_options": insight_options,
+            "vendored": vendored,
+            "folder_notes": folder_notes,
             "folder_choices": folder_choices,
         }
         online_lookups = bool(osv) and bool(metadata_sections)
@@ -931,6 +1008,7 @@ def run_setup_wizard(
                 ),
                 contact=contact,
                 allow_downloads=prepare_website_tools,
+                excludes=excludes,
                 sql_dialect=dialect,
             )
             try:
@@ -958,6 +1036,7 @@ def run_setup_wizard(
                 vulnerability_mode="online" if online_lookups else None,
                 include_package_licenses=online_lookups and "licenses" in sections,
                 sql_dialect=dialect,
+                excludes=excludes,
                 external_tools=tuple(selected),
                 run_contact=contact,
                 **repository_options,

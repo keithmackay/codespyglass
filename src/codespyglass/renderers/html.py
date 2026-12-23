@@ -76,6 +76,7 @@ from codespyglass.renderers.system_sections import (
     render_repository_activity,
     render_system_overview,
 )
+from codespyglass.renderers.vendored_candidates import render_vendored_candidates_html
 from codespyglass.report_context import build_report_context
 from codespyglass.report_links import SiblingReportLink
 from codespyglass.run_contact import RunContact, RunContactError, parse_run_contact
@@ -457,6 +458,7 @@ def render_html_report(
     insights: Mapping[str, Any] | None = None,
     sibling_links: Sequence[SiblingReportLink] = (),
     dependency_usage: Mapping[str, Any] | None = None,
+    vendored_candidates: Sequence[Mapping[str, Any]] = (),
 ) -> str:
     """Render summary, descriptive inventory, grouped evidence, and limitations."""
     brief_markup = render_brief(insights) if insights else ""
@@ -743,6 +745,9 @@ def render_html_report(
         ),
         render_system_overview(
             project_structure, repository_activity, composition_graph=composition_graph, escape=_e
+        ),
+        render_vendored_candidates_html(
+            vendored_candidates, scan_scope.folder_decisions, escape=_e
         ),
         render_repository_activity(repository_activity, escape=_e),
         render_developer_activity(developer_activity, escape=_e),
