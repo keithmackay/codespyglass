@@ -928,5 +928,9 @@ def test_unreadable_github_protection_tile_is_neutral_not_ungated():
     tile = _github_gate_tile(Found("repo", result, "github"), many=False)
     assert tile["value"] == "Protected; settings not readable"
     assert tile["tone"] == "neutral" and "need repository admin" in tile["detail"]
+    result["merge_gates"]["build"] = True
+    detail = _github_gate_tile(Found("repo", result, "github"), many=False)["detail"]
+    assert "0 active ruleset rule(s); visible requirements: status checks" in detail
+    result["merge_gates"]["build"] = False
     result["merge_gates"]["classic_not_permitted"] = False
     assert _github_gate_tile(Found("repo", result, "github"), many=False)["tone"] == "bad"

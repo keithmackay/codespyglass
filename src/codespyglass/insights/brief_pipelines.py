@@ -1158,9 +1158,9 @@ def _github_gate_tile(found: Found, many: bool) -> dict[str, Any]:
             _prefix(found.label, many)
             + f"The default branch is protected, with {result.get('ruleset_rules', 0)} active "
             "ruleset rule(s)"
-            + (f" that require {', '.join(required)}" if required else "")
+            + (f"; visible requirements: {', '.join(required)}" if required else "")
             + ". Its classic branch-protection settings need repository admin to read, so "
-            "the required checks and reviews are unknown and not graded.",
+            "the full set of required checks and reviews is unknown and not graded.",
             "neutral",
             "measured",
         )
