@@ -116,3 +116,28 @@ def test_invalid_coverage_artifact_is_partial_and_does_not_invent_a_percentage(t
     coverage = next(item for item in findings if item.id == "COVERAGE-ARTIFACT-001")
     assert status == "partial"
     assert "percentages are unavailable" in coverage.summary
+
+
+def test_test_discovery_counts_unit_test_sources_not_spec_docs_or_images(tmp_path):
+    # Issue #214: ``doc/specs`` prose and images were test files; ``ut_*`` C++ tests were not.
+    files = {
+        "doc/specs/#1 - Marks/spec.md": "# design",
+        "doc/specs/#1 - Marks/diagram.png": "png",
+        "tests/fixtures/data.json": "{}",
+        "src/host/ut_host/ScreenBufferTests.cpp": "int x;",
+        "src/adapter/ut_adapter/adapterTest.cpp": "int y;",
+        "src/host/utils.cpp": "int z;",
+        "src/host/output.c": "int w;",
+        "tests/test_core.py": "def test_ok(): pass",
+    }
+    for relative, text in files.items():
+        path = tmp_path / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    findings, _ = analyze_tests_docs(tmp_path)
+    discovered = next(item for item in findings if item.id == "TESTS-DISCOVERED-001")
+    assert sorted(item.path for item in discovered.evidence) == [
+        "src/adapter/ut_adapter/adapterTest.cpp",
+        "src/host/ut_host/ScreenBufferTests.cpp",
+        "tests/test_core.py",
+    ]
