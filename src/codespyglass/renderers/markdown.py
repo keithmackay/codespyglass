@@ -540,7 +540,11 @@ def _finding_lines(findings: Sequence[Finding], limit: int | None) -> list[str]:
     return lines
 
 
-def render_findings_report(root_label: str, findings: Sequence[Finding] = ()) -> str:
+def render_findings_report(
+    root_label: str,
+    findings: Sequence[Finding] = (),
+    analyzers: Sequence[AnalyzerStatus] = (),
+) -> str:
     """Every finding with its complete evidence list, kept apart from report.md."""
     lines = [
         "# CodeSpyglass findings: complete evidence",
@@ -559,6 +563,19 @@ def render_findings_report(root_label: str, findings: Sequence[Finding] = ()) ->
         lines.extend(_finding_lines(findings, None))
     else:
         lines.append("No findings were produced by the enabled analyzers.")
+    unfinished = [
+        (analyzer.name, analyzer.status, analyzer.message)
+        for analyzer in analyzers
+        if analyzer.status in {"partial", "failed"} and analyzer.message
+    ]
+    if unfinished:
+        # A finding an analyzer could not produce is named here, not silently left out.
+        lines.extend(["", "## Analyzers with incomplete results", ""])
+        lines.extend(
+            f"- {_inline_code(name)} ({status}): {_prose(format_line_prose(message))}"
+            for name, status, message in unfinished
+            if message
+        )
     return "\n".join(lines) + "\n"
 
 

@@ -1877,7 +1877,7 @@ def write_scan(
             ),
             False,
         ),
-        output / "findings.md": (render_findings_report(root_label, findings), False),
+        output / "findings.md": (render_findings_report(root_label, findings, analyzers), False),
         output / "files.csv": (render_inventory_csv(items), False),
         output / "results.json": (serialized_results, False),
     }
