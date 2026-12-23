@@ -347,12 +347,22 @@ def _developer_window(report: Mapping[str, Any]) -> str:
 
 
 def _dependency_inventory_message(
-    in_scope: int, skipped_hidden: int, skipped_other: int, parse_errors: int
+    in_scope: int,
+    skipped_hidden: int,
+    skipped_other: int,
+    parse_errors: int,
+    unpinned: int = 0,
+    includes_not_followed: int = 0,
 ) -> str | None:
     """Count-only scope statement for the dependency inventory status."""
     parts: list[str] = []
     if parse_errors:
         parts.append(f"{parse_errors} manifest parse error(s).")
+    if includes_not_followed:
+        parts.append(
+            f"{includes_not_followed} requirements include(s) not followed (remote, missing "
+            "or outside the scan scope); their packages are not inventoried."
+        )
     if in_scope:
         parts.append(f"{in_scope} manifest(s) in scope.")
     elif not (skipped_hidden or skipped_other):
@@ -368,6 +378,12 @@ def _dependency_inventory_message(
                 "use --include-hidden to include them)"
             )
         parts.append(detail + ".")
+    if unpinned:
+        parts.append(
+            f"{unpinned} declared requirement(s) name no version (unpinned); they are "
+            "inventoried with an empty version, and advisory and license lookups cannot "
+            "match them to an exact release."
+        )
     return " ".join(parts)
 
 
@@ -995,6 +1011,7 @@ def write_scan(
                 skipped_other += 1
         return in_scope, skipped_hidden, skipped_other
 
+    dependency_notes: list[str] = []
     dependency_result, dependency_failure_status, dependency_failure = run_selected(
         "dependency_inventory",
         lambda: (
@@ -1007,6 +1024,7 @@ def write_scan(
                     exclude_paths=analyzer_excluded_paths,
                     include_hidden=include_hidden,
                     scope_paths=dependency_scope,
+                    notes=dependency_notes,
                 ),
             ),
             count_dependency_manifests(),
@@ -1384,13 +1402,17 @@ def write_scan(
         or AnalyzerStatus(
             name="dependency_inventory",
             status=(
-                "partial" if dependency_errors else ("completed" if manifest_count else "skipped")
+                "partial"
+                if dependency_errors or dependency_notes
+                else ("completed" if manifest_count else "skipped")
             ),
             message=_dependency_inventory_message(
                 manifest_count,
                 manifests_skipped_hidden,
                 manifests_skipped_other,
                 len(dependency_errors),
+                sum(item.version_kind == "unpinned" for item in dependencies),
+                len(dependency_notes),
             ),
         ),
         vulnerability_error
