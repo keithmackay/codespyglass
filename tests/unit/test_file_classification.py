@@ -286,3 +286,23 @@ def test_test_class_suffix_needs_a_capital_test_word(path, expected):
     from codespyglass.file_classification import is_test_path
 
     assert is_test_path(path) is expected
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "thirdparty/accesskit/include/accesskit.h",
+        "thirdparty/freetype/src/base/md5.c",
+        "engine/ThirdParty/zstd/lib/zstd.c",
+    ],
+)
+def test_thirdparty_folders_without_a_separator_are_third_party(path):
+    selected = classify_file(file(path, "C", 10))
+    assert selected.category == "third_party"
+    assert counts_as_team_code(path) is False
+
+
+@pytest.mark.parametrize("path", ["src/thirdparty_api.c", "thirdparty.c", "src/mythirdparty/a.c"])
+def test_thirdparty_outside_a_folder_segment_stays_team_code(path):
+    assert classify_file(file(path, "C", 10)).category == "source_code"
+    assert counts_as_team_code(path) is True

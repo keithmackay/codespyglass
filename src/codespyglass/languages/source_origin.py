@@ -18,7 +18,14 @@ from codespyglass.path_globs import matches_glob_subtree
 
 SourceOrigin = Literal["project", "generated", "vendor", "unknown"]
 _SCRIPT_SUFFIXES = {".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx"}
-_VENDOR_DIRECTORIES = {"node_modules", "vendor", "third_party", "third-party", "3rdparty"}
+_VENDOR_DIRECTORIES = {
+    "node_modules",
+    "vendor",
+    "third_party",
+    "third-party",
+    "thirdparty",
+    "3rdparty",
+}
 # ``deps/`` is a common name for vendored upstream projects in C/C++ (Node.js,
 # Redis), Erlang and Elixir, but also a plausible first-party folder name. It
 # therefore counts only at the scan root and only for files inside a
