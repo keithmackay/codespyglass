@@ -10,7 +10,7 @@ CodeSpyglass turns measured evidence into a five-level order for review and repa
 | 4 | light-green | Improve for best practice |
 | 5 | dark-green | Best practice |
 
-A lower number means a higher remediation priority. Priority levels are **not averaged into a project score**: a small, well-documented project can still have an urgent dependency vulnerability. They are separate from the executive brief's area grades and overall grade at the top of `report.html` and `report.md`, which are a heuristic roll-up of these levels (each area takes its worst graded signal; see [EXECUTIVE_BRIEF.md](EXECUTIVE_BRIEF.md)). `null` means **Needs evidence** and appears in gray. Unknown, unsupported and inapplicable checks do not earn green results. Size, LOC, function totals, SQL statement/query shapes and resource totals are descriptive context rather than risk grades.
+A lower number means a higher remediation priority. Priority levels are **not averaged into a project score**: a small, well-documented project can still have an urgent dependency vulnerability. They are separate from the executive brief's area grades and overall grade at the top of `report.html` and `report.md`, which are a heuristic roll-up of these levels (each area takes its worst graded signal, raised one step when most of its signals are healthy; see [EXECUTIVE_BRIEF.md](EXECUTIVE_BRIEF.md)). `null` means **Needs evidence** and appears in gray. Unknown, unsupported and inapplicable checks do not earn green results. Size, LOC, function totals, SQL statement/query shapes and resource totals are descriptive context rather than risk grades.
 
 ## Scope and interpretation
 

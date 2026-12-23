@@ -1362,11 +1362,19 @@ def build_brief(
             continue
         # The worst signal sets the grade; one more level of credit if most others are healthy.
         level = mine[0].level
-        if (
-            len(mine) >= credit_signals
-            and sum(s.level >= 4 for s in mine) / len(mine) >= credit_share
-        ):
-            level = min(5, level + 1)
+        healthy = sum(s.level >= 4 for s in mine)
+        credit: dict[str, Any] = {}
+        if len(mine) >= credit_signals and healthy / len(mine) >= credit_share and level < 5:
+            level += 1
+            credit = {
+                "credit": {
+                    "worst_grade": GRADES[mine[0].level],
+                    "healthy_signals": healthy,
+                    "graded_signals": len(mine),
+                },
+                "credit_note": f"One step above its worst signal ({GRADES[mine[0].level]}): "
+                f"{healthy} of {len(mine)} graded signals are {GRADES[4]} or better.",
+            }
         levels.append(level)
         areas.append(
             {
@@ -1381,6 +1389,7 @@ def build_brief(
                 else _area_path_to_a(area, mine, unmeasured_by_area),
                 "limitations": area_limitations.get(area, []),
                 "show_grade": area not in UNGRADED_TILE_AREAS,
+                **credit,
                 **({"grade_note": UNGRADED_TILE_NOTE} if area in UNGRADED_TILE_AREAS else {}),
             }
         )
@@ -1421,7 +1430,10 @@ def build_brief(
             "label": GRADE_LABELS.get(overall or "", "Not enough evidence to grade"),
             "areas_graded": len(levels),
             "areas_total": len(AREAS),
-            "basis": "Heuristic roll-up: each area takes its worst graded signal, and the overall "
+            "basis": "Heuristic roll-up: each area takes its worst graded signal, raised one "
+            f"step (up to {GRADES[5]}) when it has at least {credit_signals} graded "
+            f"signal{'' if credit_signals == 1 else 's'} and at least "
+            f"{round(credit_share * 100)}% of them are {GRADES[4]} or better. The overall "
             "grade is the average of graded areas, held to within "
             f"{spread} step{'' if spread == 1 else 's'} of the weakest. "
             "Unmeasured areas are excluded, not assumed healthy.",

@@ -94,6 +94,8 @@ def _path_to_a(area: Mapping[str, Any], path: Mapping[str, Any]) -> list[str]:
     lines = [f"#### {_text(area.get('title'))}{suffix}", ""]
     if not show and area.get("grade_note"):
         lines.extend([_text(area["grade_note"]), ""])
+    if _credit_note(area):
+        lines.extend([_credit_note(area), ""])
     if path.get("measure"):
         lines.extend([f"Measure first: {_text(path['measure'])}", ""])
     steps = path.get("steps") or []
@@ -108,6 +110,13 @@ def _path_to_a(area: Mapping[str, Any], path: Mapping[str, Any]) -> list[str]:
             ]
         )
     return [*lines, ""] if steps else lines
+
+
+def _credit_note(area: Mapping[str, Any]) -> str:
+    """The roll-up credit that put a shown grade above the area's worst signal, if any."""
+    if area.get("show_grade", True) is False or not area.get("credit_note"):
+        return ""
+    return _text(area["credit_note"])
 
 
 def _table_grade(area: Mapping[str, Any]) -> str:
@@ -194,7 +203,9 @@ def render_markdown_brief(
     lines.extend(["| Area | Grade | Headline |", "|---|---|---|"])
     for area in areas:
         lines.append(
-            f"| {_text(area.get('title'))} | {_table_grade(area)} | {_text(area.get('headline'))} |"
+            f"| {_text(area.get('title'))} | {_table_grade(area)} | {_text(area.get('headline'))}"
+            + (f". {_credit_note(area)}" if _credit_note(area) else "")
+            + " |"
         )
     lines.append("")
     lines.extend(_overall_path(overall))

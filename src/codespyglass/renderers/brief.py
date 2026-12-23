@@ -430,6 +430,8 @@ def _scorecard(brief: Mapping[str, Any]) -> str:
             if area.get("grade_note") and grade
             else ""
         )
+        if show_grade and area.get("credit_note"):
+            note += f'<span class="score-limit">{_e(area["credit_note"])}</span>'
         row = (
             f'<span class="score-row">{letter}'
             f'<span class="score-text"><strong>{_e(area.get("title"))}</strong>'
