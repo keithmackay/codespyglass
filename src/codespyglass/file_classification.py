@@ -208,6 +208,13 @@ _SOURCE_FORMATS = {
     ".gql": "GraphQL",
     ".proto": "Protocol Buffers",
 }
+
+
+def source_format_languages() -> dict[str, str]:
+    """Extension to language name for recognised source formats (a copy)."""
+    return dict(_SOURCE_FORMATS)
+
+
 _CONFIG_FORMATS = {
     ".json": "JSON",
     ".jsonc": "JSON with comments",
