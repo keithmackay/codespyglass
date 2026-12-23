@@ -214,6 +214,13 @@ _SOURCE_FORMATS = {
     ".nim": "Nim",
     ".sol": "Solidity",
 }
+
+
+def source_format_languages() -> dict[str, str]:
+    """Extension to language name for recognised source formats (a copy)."""
+    return dict(_SOURCE_FORMATS)
+
+
 _CONFIG_FORMATS = {
     ".json": "JSON",
     ".jsonc": "JSON with comments",
