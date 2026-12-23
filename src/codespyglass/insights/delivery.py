@@ -913,6 +913,8 @@ def collect_delivery_insights(
     now: datetime | None = None,
     thresholds: Thresholds | None = None,
     work_mix_exclude: Sequence[str] = (),
+    separate_paths: Iterable[str] = (),
+    separate_stats: dict[str, FileStat] | None = None,
 ) -> DeliveryCollection:
     """Collect aggregate working-practice signals for each repository and overall."""
     from codespyglass.insights.activity_period import activity_periods, history_span
@@ -922,6 +924,9 @@ def collect_delivery_insights(
     stamp = int((now or datetime.now(UTC)).timestamp())
     repos = [_collect_repo(root, path, since, until, stamp) for path in repository_paths]
     usable = [repo for repo in repos if repo.commits]
+    if separate_stats is not None and (separate := frozenset(separate_paths)):
+        # Filled in place, never mixed into the team's statistics.
+        separate_stats.update(_file_stats(usable, separate, limits)[0])
     for repo in usable:
         repo.reviewed, repo.reviewed_status = reviewed_labels(
             root if repo.path == "." else root / repo.path
