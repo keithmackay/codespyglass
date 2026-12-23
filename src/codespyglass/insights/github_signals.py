@@ -1175,8 +1175,8 @@ def _span_note(read: _RunWindow, today: date, covered_days: int) -> str:
     else:
         total = f" of the {read.total:,} GitHub reported"
     bound = (
-        f" GitHub's total_count stops at {TOTAL_COUNT_CEILING:,} for one query, so that "
-        "total is a lower bound."
+        f" GitHub's total_count appears to stop at {TOTAL_COUNT_CEILING:,} for one query, so "
+        "that total is a lower bound."
         if read.total_at_least and isinstance(read.total, int)
         else ""
     )
@@ -1237,6 +1237,7 @@ def _run_coverage(
         covered_to=today if covered_from is not None else None,
         stop=stop,
         limit=limit,
+        matched_at_least=read.total_at_least,
     )
     return record.record("workflow runs")
 
