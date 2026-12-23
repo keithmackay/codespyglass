@@ -345,48 +345,53 @@ class _Resolver:
         external: list[_External] = []
         for match in _JS_IMPORT.finditer(text):
             spec = next(group for group in match.groups() if group)
-            found: str | None = None
-            if spec.startswith("."):
-                parts = [part for part in PurePosixPath(directory, spec).parts if part != "."]
-                resolved: list[str] = []
-                for part in parts:
-                    if part == "..":
-                        if not resolved:
-                            break
-                        resolved.pop()
-                    else:
-                        resolved.append(part)
-                else:
-                    found = self._js_lookup("/".join(resolved) or ".")
-            elif spec.startswith(("@/", "~/")):
-                found = self._js_lookup(self._join(package, "src", spec[2:])) or self._js_lookup(
-                    self._join(package, spec[2:])
-                )
-            else:
-                owner = next(
-                    (
-                        name
-                        for name in self.package_names
-                        if spec == name or spec.startswith(name + "/")
-                    ),
-                    None,
-                )
-                if owner:
-                    base, rest = self.package_names[owner], spec[len(owner) :].lstrip("/")
-                    found = (
-                        self._js_lookup(self._join(base, "src", rest or "index"))
-                        or self._js_lookup(self._join(base, rest or "index"))
-                        or self._js_lookup(self._join(base, "src", rest))
-                    )
-                elif "/" in spec and not spec.startswith("@"):
-                    # Possible tsconfig baseUrl import such as `components/Button`.
-                    found = self._js_lookup(self._join(package, "src", spec))
+            found = self.javascript_spec(spec, directory, package)
             if found and found != path:
                 targets.append(found)
             elif not found:
                 type_only = bool(match.group(1)) and bool(_JS_TYPE_ONLY.match(match.group(0)))
                 external.append((spec, match.start(), type_only))
         return targets, external
+
+    def javascript_spec(self, spec: str, directory: str, package: str) -> str | None:
+        """The in-project file a JavaScript/TypeScript import specifier names, if any."""
+        found: str | None = None
+        if spec.startswith("."):
+            parts = [part for part in PurePosixPath(directory, spec).parts if part != "."]
+            resolved: list[str] = []
+            for part in parts:
+                if part == "..":
+                    if not resolved:
+                        break
+                    resolved.pop()
+                else:
+                    resolved.append(part)
+            else:
+                found = self._js_lookup("/".join(resolved) or ".")
+        elif spec.startswith(("@/", "~/")):
+            found = self._js_lookup(self._join(package, "src", spec[2:])) or self._js_lookup(
+                self._join(package, spec[2:])
+            )
+        else:
+            owner = next(
+                (
+                    name
+                    for name in self.package_names
+                    if spec == name or spec.startswith(name + "/")
+                ),
+                None,
+            )
+            if owner:
+                base, rest = self.package_names[owner], spec[len(owner) :].lstrip("/")
+                found = (
+                    self._js_lookup(self._join(base, "src", rest or "index"))
+                    or self._js_lookup(self._join(base, rest or "index"))
+                    or self._js_lookup(self._join(base, "src", rest))
+                )
+            elif "/" in spec and not spec.startswith("@"):
+                # Possible tsconfig baseUrl import such as `components/Button`.
+                found = self._js_lookup(self._join(package, "src", spec))
+        return found
 
     # Namespace languages (C#, JVM, PHP) -----------------------------------
     def declare(self, path: str, text: str) -> None:

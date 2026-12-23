@@ -94,7 +94,9 @@ def test_files_without_imports_are_measured_clean(tmp_path):
     _write(tmp_path, "b.go", "package main\n")
     signal = _signal(tmp_path)
     assert signal["status"] == "met" and signal["points"] == 10
-    assert signal["evidence"]["files"] == 2 and signal["evidence"]["import_edges"] == 0
+    # Go imports name packages, not files: listed, not measured at file level.
+    assert signal["evidence"]["files"] == 1 and signal["evidence"]["import_edges"] == 0
+    assert signal["evidence"]["languages_not_measured_at_file_level"] == {"Go": 1}
     assert signal["actions"] == []
 
 
@@ -105,7 +107,7 @@ def test_languages_without_import_extraction_are_not_assessed(tmp_path):
     signal = next(row for row in section["signals"] if row["id"] == "import_structure")
     assert signal["status"] == "not_assessed" and signal["points"] is None
     measurement = signal["measurement"]
-    assert "No first-party production source in a language with import extraction" in measurement
+    assert "No first-party production source in a language whose imports resolve" in measurement
     assert "Ruby (2)" in measurement
     assert not any(row["signal"] == "import_structure" for row in section["improvements"])
     # Mixed repositories name the languages left out.
@@ -185,3 +187,147 @@ def test_scan_reports_the_signal_without_source_text(tmp_path):
     assert not any("fan-out outliers" in item for item in data["ai_readiness"]["not_measured"])
     assert "SECRET_MARKER" not in text
     assert "Import cycles and hub files" in (output / "report.md").read_text()
+
+
+# Review findings on 720a1257: false edges, deferred imports and package-level imports.
+
+
+def test_stdlib_name_does_not_resolve_to_a_sibling_file(tmp_path):
+    _write(tmp_path, "pyproject.toml", "[project]\nname = 'pkg'\n")
+    _write(tmp_path, "src/pkg/__init__.py", "")
+    _write(tmp_path, "src/pkg/renderers/__init__.py", "")
+    _write(tmp_path, "src/pkg/renderers/html.py", "from pkg.renderers import report\n")
+    _write(tmp_path, "src/pkg/renderers/report.py", "from html import escape\nimport json\n")
+    _write(tmp_path, "src/pkg/renderers/json.py", "from pkg.renderers import report\n")
+    evidence = _signal(tmp_path)["evidence"]
+    assert evidence["import_edges"] == 2
+    assert evidence["cycle_count"] == 0
+
+
+def test_absolute_import_does_not_resolve_from_the_importing_folder(tmp_path):
+    _write(tmp_path, "app/__init__.py", "")
+    _write(tmp_path, "app/util.py", "import app.main\n")
+    _write(tmp_path, "app/main.py", "import util\n")  # Python 3: not app/util.py
+    evidence = _signal(tmp_path)["evidence"]
+    assert evidence["import_edges"] == 1
+    assert evidence["cycle_count"] == 0
+
+
+def test_docstring_text_is_not_an_import(tmp_path):
+    _write(tmp_path, "a.py", '"""Read the imports.\n\nimport b\nfrom b import c\n"""\nX = 1\n')
+    _write(tmp_path, "b.py", "import a\n")
+    evidence = _signal(tmp_path)["evidence"]
+    assert evidence["import_edges"] == 1
+    assert evidence["cycle_count"] == 0
+
+
+def test_type_checking_import_does_not_close_a_cycle(tmp_path):
+    _write(tmp_path, "a.py", "import b\n")
+    _write(
+        tmp_path,
+        "b.py",
+        "from typing import TYPE_CHECKING\nimport typing\n"
+        "if TYPE_CHECKING:\n    import a\nif typing.TYPE_CHECKING:\n    from a import X\n",
+    )
+    signal = _signal(tmp_path)
+    assert signal["evidence"]["import_edges"] == 1
+    assert signal["evidence"]["cycle_count"] == 0
+    assert signal["status"] == "met"
+
+
+def test_function_level_import_does_not_close_a_cycle(tmp_path):
+    _write(tmp_path, "a.py", "import b\n")
+    _write(
+        tmp_path,
+        "b.py",
+        "def late():\n    import a\n    return a\n\nclass K:\n    from a import X\n",
+    )
+    evidence = _signal(tmp_path)["evidence"]
+    assert evidence["import_edges"] == 1
+    assert evidence["cycle_count"] == 0
+
+
+def test_real_module_level_python_cycle_has_an_existing_cut(tmp_path):
+    _write(tmp_path, "pkg/__init__.py", "")
+    _write(tmp_path, "pkg/a.py", "from . import b\n")
+    _write(tmp_path, "pkg/b.py", "try:\n    from .c import thing\nexcept ImportError:\n    pass\n")
+    _write(tmp_path, "pkg/c.py", "from pkg.a import name\n")
+    signal = _signal(tmp_path)
+    evidence = signal["evidence"]
+    assert evidence["cycle_count"] == 1
+    assert evidence["cycles"][0]["files"] == ["pkg/a.py", "pkg/b.py", "pkg/c.py"]
+    real = {("pkg/a.py", "pkg/b.py"), ("pkg/b.py", "pkg/c.py"), ("pkg/c.py", "pkg/a.py")}
+    cuts = evidence["cycles"][0]["cut"]
+    assert len(cuts) == 1 and (cuts[0]["from"], cuts[0]["to"]) in real
+    assert "deferred imports" in signal["measurement"]
+    assert "heuristic" in signal["measurement"].lower()
+
+
+def test_unparsable_python_file_is_counted_not_guessed(tmp_path):
+    _write(tmp_path, "a.py", "import b\n")
+    _write(tmp_path, "b.py", "import a\ndef broken(:\n")
+    signal = _signal(tmp_path)
+    assert signal["evidence"]["files_unparsed"] == 1
+    assert signal["evidence"]["cycle_count"] == 0
+    assert "could not be parsed" in signal["measurement"]
+
+
+def test_js_type_only_imports_do_not_close_a_cycle(tmp_path):
+    _write(tmp_path, "web/a.ts", "import { b } from './b';\nexport const a = b;\n")
+    _write(
+        tmp_path,
+        "web/b.ts",
+        "import type { A } from './a';\nimport { type A2 } from './a';\n"
+        "export type { A3 } from './a';\nexport const b = () => import('./a');\n",
+    )
+    evidence = _signal(tmp_path)["evidence"]
+    assert evidence["import_edges"] == 1
+    assert evidence["cycle_count"] == 0
+
+
+def test_real_js_cycle_is_detected(tmp_path):
+    _write(tmp_path, "web/a.js", "import { b } from './b.js';\n")
+    _write(tmp_path, "web/b.js", "const { a } = require('./a');\n")
+    evidence = _signal(tmp_path)["evidence"]
+    assert evidence["cycle_count"] == 1
+    assert evidence["cycles"][0]["files"] == ["web/a.js", "web/b.js"]
+
+
+def test_go_package_imports_make_no_false_hub(tmp_path):
+    _write(tmp_path, "go.mod", "module ex.com/m\n")
+    _write(tmp_path, "util/doc.go", "package util\n// Package util docs\n")
+    _write(tmp_path, "util/helper.go", "package util\nfunc Helper(){}\n")
+    for index in range(25):
+        _write(
+            tmp_path,
+            f"c{index:02}.go",
+            f'package main\nimport "ex.com/m/util"\nfunc f{index:02}(){{util.Helper()}}\n',
+        )
+    signal = _signal(tmp_path)
+    assert signal["status"] == "not_assessed" and signal["points"] is None
+    assert "doc.go" not in json.dumps(signal)
+    assert "Not measured at file level" in signal["measurement"]
+    assert "Go (27)" in signal["measurement"]
+
+
+def test_csharp_namespace_usings_make_no_false_cycle(tmp_path):
+    _write(tmp_path, "A/A1.cs", "namespace A;\nusing B;\nclass A1{B2 x;}\n")
+    _write(tmp_path, "A/A2.cs", "namespace A;\nclass A2{}\n")
+    _write(tmp_path, "B/B1.cs", "namespace B;\nusing A;\nclass B1{A2 y;}\n")
+    _write(tmp_path, "B/B2.cs", "namespace B;\nclass B2{}\n")
+    _write(tmp_path, "main.py", "x = 1\n")
+    signal = _signal(tmp_path)
+    evidence = signal["evidence"]
+    assert evidence["cycle_count"] == 0 and evidence["import_edges"] == 0
+    assert evidence["languages_not_measured_at_file_level"] == {"C#": 4}
+    assert signal["actions"] == []
+
+
+def test_java_single_type_imports_resolve_and_wildcards_do_not(tmp_path):
+    _write(tmp_path, "src/a/Foo.java", "package a;\nimport b.*;\nclass Foo {}\n")
+    _write(tmp_path, "src/a/Other.java", "package a;\nclass Other {}\n")
+    _write(tmp_path, "src/b/Bar.java", "package b;\nimport a.Foo;\nclass Bar {}\n")
+    evidence = _signal(tmp_path)["evidence"]
+    assert evidence["import_edges"] == 1
+    assert evidence["package_level_imports"] == 1
+    assert evidence["cycle_count"] == 0

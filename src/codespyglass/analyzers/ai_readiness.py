@@ -15,14 +15,20 @@ from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from codespyglass.analyzers.import_edges import (
+    FILE_LEVEL_LANGUAGES,
+    FILE_LEVEL_SUFFIXES,
+    PACKAGE_LEVEL_LANGUAGES,
+    PACKAGE_LEVEL_SUFFIXES,
+    file_import_graph,
+)
 from codespyglass.analyzers.inventory import FileInventory
 from codespyglass.file_classification import classify_file, counts_as_team_code, is_test_path
 from codespyglass.insights.module_graph import (
     MAX_FILES,
-    SUPPORTED_SUFFIXES,
+    MAX_MODULE_GRAPH_BYTES,
     _cycles,
     _feedback_edges,
-    collect_imports,
 )
 from codespyglass.insights.path_roles import PRODUCTION, source_role
 from codespyglass.languages.runner import SourceAnalysis
@@ -45,7 +51,12 @@ FAN_FLOOR = 20
 MAX_CUT_CYCLE = 300
 CUTS_PER_CYCLE = 3
 CYCLE_MEMBERS_SHOWN = 5
-IMPORT_LANGUAGES = "Python, JavaScript/TypeScript, Go, Rust, C#, Java, Kotlin, Scala and PHP"
+IMPORT_CAVEAT = (
+    "Heuristic from static resolution of module-level imports that name one file; "
+    "deferred imports (inside functions or classes, under TYPE_CHECKING, JS/TS type-only "
+    "or dynamic import()) are excluded, and dynamic loading, reflection and dependency "
+    "injection are not seen."
+)
 
 AGENT_GUIDE_NAMES = frozenset(
     {"agents.md", "claude.md", "gemini.md", ".cursorrules", ".windsurfrules"}
@@ -636,8 +647,10 @@ def _outliers(degree: Counter[str], nodes: Sequence[str]) -> tuple[int, list[tup
 def _import_structure(root: Path, items: Sequence[FileInventory]) -> dict[str, Any]:
     """Import cycles and fan-in/fan-out outliers between first-party production files.
 
-    Reuses the module graph's bounded import reader and its iterative Tarjan cycle search;
-    only paths and counts are kept.
+    Edges come from :mod:`codespyglass.analyzers.import_edges`: module-level imports that
+    resolve to one specific file. Package-level languages (Go, C#) are not measured at
+    file level. Cycles use the module graph's iterative Tarjan search; only paths and
+    counts are kept.
     """
     threshold = (
         "No import cycle between first-party production files (half credit while cycles "
@@ -649,38 +662,44 @@ def _import_structure(root: Path, items: Sequence[FileInventory]) -> dict[str, A
         for item in _team_source(items)
         if not is_test_path(item.path) and source_role(item.path) == PRODUCTION
     ]
+
+    def suffix(item: FileInventory) -> str:
+        return PurePosixPath(item.path).suffix.lower()
+
     supported = sorted(
-        (
-            item
-            for item in production
-            if PurePosixPath(item.path).suffix.lower() in SUPPORTED_SUFFIXES
-        ),
+        (item for item in production if suffix(item) in FILE_LEVEL_SUFFIXES),
         key=lambda item: item.path,
     )
-    supported_paths = {item.path for item in supported}
-    skipped = Counter(item.language for item in production if item.path not in supported_paths)
-    skipped_text = (
-        " Not assessed (no import extraction): "
-        + ", ".join(f"{language} ({count})" for language, count in sorted(skipped.items()))
-        + "."
-        if skipped
-        else ""
+    package_level = Counter(
+        item.language for item in production if suffix(item) in PACKAGE_LEVEL_SUFFIXES
     )
+    skipped = Counter(
+        item.language
+        for item in production
+        if suffix(item) not in FILE_LEVEL_SUFFIXES | PACKAGE_LEVEL_SUFFIXES
+    )
+
+    def listed(counts: Counter[str]) -> str:
+        return ", ".join(f"{language} ({count})" for language, count in sorted(counts.items()))
+
+    skipped_text = (
+        f" Not measured at file level (imports name packages or namespaces, not files): "
+        f"{listed(package_level)}."
+        if package_level
+        else ""
+    ) + (f" Not assessed (no import extraction): {listed(skipped)}." if skipped else "")
     if not supported:
         return _signal(
             "import_structure",
             None,
-            "No first-party production source in a language with import extraction "
-            f"({IMPORT_LANGUAGES}).{skipped_text}",
+            "No first-party production source in a language whose imports resolve to files "
+            f"({FILE_LEVEL_LANGUAGES}).{skipped_text} {IMPORT_CAVEAT}",
             threshold,
         )
-    chosen = {item.path for item in supported[:MAX_FILES]}
-    rows: list[dict[str, Any]] = [
-        {"path": item.path, "file_category": "source_code", "loc": item.loc}
-        for item in supported[:MAX_FILES]
-    ] + [{"path": item.path, "file_category": "other"} for item in items if item.path not in chosen]
     try:
-        scan = collect_imports(root, rows, {})
+        graph = file_import_graph(
+            root, [item.path for item in supported[:MAX_FILES]], [item.path for item in items]
+        )
     except Exception as exc:  # noqa: BLE001 - one failed signal must not fail the section
         return _signal(
             "import_structure",
@@ -688,7 +707,7 @@ def _import_structure(root: Path, items: Sequence[FileInventory]) -> dict[str, A
             f"Import extraction failed ({type(exc).__name__}).{skipped_text}",
             threshold,
         )
-    nodes = sorted(scan.targets)
+    nodes = graph.nodes
     if not nodes:
         return _signal(
             "import_structure", None, f"No source file could be read.{skipped_text}", threshold
@@ -696,12 +715,9 @@ def _import_structure(root: Path, items: Sequence[FileInventory]) -> dict[str, A
     node_set = frozenset(nodes)
     # A file importing itself is not a dependency between files and is ignored.
     edges = sorted(
-        {
-            (source, target)
-            for source, targets in scan.targets.items()
-            for target in targets
-            if target != source and target in node_set
-        }
+        (source, target)
+        for source, target in graph.edges
+        if source != target and source in node_set and target in node_set
     )
     fan_in: Counter[str] = Counter(target for _, target in edges)
     fan_out: Counter[str] = Counter(source for source, _ in edges)
@@ -758,15 +774,32 @@ def _import_structure(root: Path, items: Sequence[FileInventory]) -> dict[str, A
     notes = []
     if len(supported) > MAX_FILES:
         notes.append(f" Only the first {MAX_FILES:,} files by path were read.")
-    if scan.unreadable:
-        notes.append(f" {scan.unreadable} file(s) could not be read.")
+    if graph.unreadable:
+        notes.append(f" {graph.unreadable} file(s) could not be read.")
+    if graph.over_budget:
+        notes.append(
+            f" {graph.over_budget} file(s) past the {MAX_MODULE_GRAPH_BYTES // 2**20} MiB "
+            "read budget were not read."
+        )
+    if graph.unparsed:
+        notes.append(
+            f" {graph.unparsed} Python file(s) could not be parsed; their imports are left out."
+        )
+    if graph.package_level_imports:
+        notes.append(
+            f" {graph.package_level_imports:,} wildcard or namespace import(s) name a package, "
+            "not a file, and are not measured."
+        )
     return _signal(
         "import_structure",
         0.6 * cycle_part + 0.4 * outlier_part,
         f"{len(nodes):,} first-party production file(s) ({', '.join(languages)}) with "
         f"{len(edges):,} resolved in-project import(s); {len(cycles)} import cycle(s) covering "
         f"{in_cycles} file(s); {len(hubs)} fan-in outlier(s) (over {in_limit}) and "
-        f"{len(spreaders)} fan-out outlier(s) (over {out_limit})." + "".join(notes) + skipped_text,
+        f"{len(spreaders)} fan-out outlier(s) (over {out_limit})."
+        + "".join(notes)
+        + skipped_text
+        + f" {IMPORT_CAVEAT}",
         threshold,
         actions,
         {
@@ -774,8 +807,12 @@ def _import_structure(root: Path, items: Sequence[FileInventory]) -> dict[str, A
             "import_edges": len(edges),
             "languages": languages,
             "languages_not_assessed": dict(sorted(skipped.items())),
+            "languages_not_measured_at_file_level": dict(sorted(package_level.items())),
+            "package_level_imports": graph.package_level_imports,
             "files_truncated": max(0, len(supported) - MAX_FILES),
-            "files_unreadable": scan.unreadable,
+            "files_unreadable": graph.unreadable,
+            "files_over_read_budget": graph.over_budget,
+            "files_unparsed": graph.unparsed,
             "cycle_count": len(cycles),
             "files_in_cycles": in_cycles,
             "cycles": cycle_rows,
@@ -847,10 +884,12 @@ def analyze_ai_readiness(
                 "instructions are correct."
             ),
             (
-                "Import cycles and hub files come from statically resolved import statements "
-                f"in {IMPORT_LANGUAGES} production files; dynamic imports, reflection and "
-                "dependency injection are not seen; imports inside functions or type-checking "
-                "blocks count; other languages are not assessed."
+                "Import cycles and hub files count module-level imports that resolve to one "
+                f"file in {FILE_LEVEL_LANGUAGES} production files. Deferred imports (inside "
+                "functions or classes, under TYPE_CHECKING, JS/TS type-only and dynamic "
+                f"import()) are excluded; {PACKAGE_LEVEL_LANGUAGES} imports and JVM/PHP "
+                "wildcard imports name packages, not files, and are not measured at file "
+                "level; dynamic loading, reflection and dependency injection are not seen."
             ),
         ],
     }
