@@ -46,6 +46,8 @@ Explicit flags override saved values for that run. Add `--save-project-preferenc
 
 Preferences are local CodeSpyglass configuration, outside the scanned checkout. A SHA-256 filename keys the file to the canonical scan root; the stored JSON contains only `schema_version`, `report_layout`, `activity_view` and, when chosen, the relative `vendored` and `excludes` folder patterns, without the absolute scan path, project name or encryption seed.
 
+An `--ai-delivery` answer of `yes` or `no` that was saved with `--save-project-preferences` is kept in the same file as `ai_delivery`; `auto` is not stored.
+
 | Platform | Default folder |
 |---|---|
 | macOS | `~/Library/Application Support/CodeSpyglass/project-preferences/` |

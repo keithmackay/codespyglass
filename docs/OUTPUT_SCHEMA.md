@@ -356,6 +356,10 @@ Each repository has relative path/name, `status`, nullable `commits`, `file_chan
 
 Aggregate mode adds repositories-total/measured coverage, nullable `commit_records` and file-change totals, observed UTC range, yearly rows and an explicit counting basis. Aggregates count repository-commit records; shared commits in clones/worktrees are not globally deduplicated. Year rows include how many repositories had observed commits that year. `unique_author_accounts` remains null at aggregate and yearly aggregate levels: per-repository accounts are never summed into a unique team size. No names, emails, commit hashes or stable author pseudonyms are emitted by this collector. Detailed encrypted developer activity remains separate.
 
+## AI-assisted delivery
+
+`insights.ai_delivery` (version 1.0, additive) records the AI-assisted delivery inference: `status` (`likely`, `possible`, `not_seen` or `unavailable`), `reading` (`ai_delivery` or `people`, the one the grades use), `set_by` (`detection` or `user`), `choice`, `choice_saved`, `signals` (`id`, `found` as true, false or null when not measured, `detail`), `agent_rule_files` (relative paths; `../` marks the checkout around a scanned subfolder), `repositories_without_agent_rules`, `document_kinds`, `summary` and `basis`. The counts behind it are in `insights.delivery.aggregate.automation`; no account is identified. Hosted `pull_requests` add `automation_authored`, `operator_accounts`, `approving_accounts`, `merging_accounts` (null when not reported), `operator_pull_requests`, `operator_mergers_known` and `operator_since` (what the counts cover), and GitHub `merge_gates` add `merge_queue`. See [AI-assisted delivery](EXECUTIVE_BRIEF.md#ai-assisted-delivery).
+
 ## Hosted request budgets
 
 With `--hosted`, `insights.hosted.github` and `insights.hosted.azure_devops` (present when that provider was selected) each carry a `request_budget` object of the same shape, one per provider:
