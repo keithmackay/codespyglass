@@ -26,6 +26,29 @@ Vulnerability results are absent when scanning is disabled or incomplete; check 
 
 Dependency records include `source_path` for a primary manifest and `source_paths` for all manifests that contributed the same ecosystem/package/version/version-kind record.
 
+## Advisory exceptions contract 1.0
+
+Optional top-level `advisory_exceptions` is present only when the repository or
+`--advisory-exceptions` supplies a record of accepted advisories. `vulnerabilities`
+and every count and grade then hold open matches only. The object contains
+`contract_version`, `checked_on` (the UTC date re-check dates were compared with),
+`files` (path, format, folder covered, number of exceptions, read error),
+`open_count` and `accepted_count` (distinct package-version/advisory pairs, aliases
+counted once), and these lists:
+
+- `accepted`: the match, its `exception` (`advisory_ids`, `package`, `reason`,
+  `recheck_on`, `source`), any `also_recorded` exceptions that accept it too, and the
+  full `vulnerabilities` records it removed.
+- `not_applied`: an exception with `status` (`lapsed`, `no_reason`, `unusable` or
+  `outside_folder`), a `detail` sentence and the `matches` it named.
+- `stale` and `not_checked`: exceptions that matched nothing in a completed lookup,
+  or that an incomplete lookup could not check.
+- `notes`: limits of this run, such as advisories hidden by other scanner settings.
+
+With `--report-layout subprojects`, `collection.json` has an `advisory_exceptions`
+object without counts or `accepted`; its lists hold the repository-wide exceptions
+that no project report could match.
+
 ## Run contact metadata
 
 Optional top-level `run_contact` contains exactly `name`, `email`, and `phone`
@@ -194,9 +217,10 @@ paths, names and source evidence. Catalog-asserted public libraries, exact
 versions, dated references and existing critical/high CVE matches require a
 separate explicit selection. See the [complete field contract and exclusions](BENCHMARK_PREVIEW.md).
 
-## File classification contract 1.0
+## File classification contract 1.1
 
-`category_classifier` identifies `codespyglass.file-classification` version `1.0`, its
+`category_classifier` identifies `codespyglass.file-classification` version `1.1`
+(1.1 adds the `test_fixture` category; 1.0 results have none), its
 filename/path method and limitations. Every file retains its original measured
 `language` and adds `file_format`, `file_category`, `file_category_label` and
 `classification_basis`. Format recognition is independent of analyzer support;
@@ -205,7 +229,13 @@ that their behavior was analyzed.
 
 Exclusive category IDs are `source_code`, `configuration_data`,
 `dependency_metadata`, `documentation`, `generated_build`, `third_party`,
-`assets_binary` and `unknown`. Categories use reviewed filename/path/binary-flag
+`test_fixture`, `assets_binary` and `unknown`. `test_fixture` holds every file under
+a `testdata/`, `test_data/` or `test-data/` folder (the Go convention for test input);
+like generated and third-party files, these are not judged as the team's code
+(`counts_as_team_code`), so they stay out of complexity, nesting, parse-coverage,
+source security-rule, test/documentation evidence, developer-activity and
+AI-attribution code totals. Their raw records stay in `files`, and their `code_origin`
+is still `team`. Categories use reviewed filename/path/binary-flag
 rules, not verified authorship or runtime use. The classifier never reads source
 contents. Raw file/LOC/byte totals are preserved, including zero-line binaries.
 
@@ -355,6 +385,11 @@ Each vulnerability record retains `advisory_id`, `aliases`, ecosystem/package/ve
 | `cve_overviews` | Array of `{id, url, source}` | A canonical NVD overview for each CVE; `source` is `"NVD"` and the URL is `https://nvd.nist.gov/vuln/detail/CVE-…`. |
 | `cve_status` | `"available"` or `"not_supplied"` | Whether the source advisory supplies at least one valid CVE identifier. |
 | `advisory_url` | String or null | A canonical page for the primary CVE, GHSA or supported OSV identifier. |
+| `fixed_version` | String or null | The release that ends the affected range holding the installed version, for this package; null unless `fix_status` is `fixed`. `fixed_versions` still lists every fixed version the advisory publishes, for all its packages and release lines. |
+| `fix_status` | `"fixed"`, `"none"` or `"unknown"` | `none`: the range holding the installed version is left open by the publisher. `unknown`: no usable range, only a last affected version, or versions CodeSpyglass does not order. |
+| `bump_kind` | `"patch"`, `"minor"`, `"major"` or null | The first of the three version numbers that differs between the installed and fixed version. |
+| `direct` | Boolean or null | From lockfile edges in `dependency_usage`: true for a direct dependency, false for a transitive one, null when not determined (including accepted advisories under `advisory_exceptions`). |
+| `first_party_import` | `"production"`, `"test_or_tooling"`, `"not_found"` or null | Inferred from import statements. `not_found` is not proof the package is unused; null when imports were not read for that ecosystem. |
 | `origin` | `"first_party"` or `"vendored"` | `vendored` when the source lockfile is in a vendored folder (declared with `--vendored` or a conventional third-party folder such as `third_party/`); a match also found in a first-party lockfile stays `first_party`. |
 | `code_origin` | `"team"`, `"vendored"`, `"generated"` or `"unknown"` | The shared path classifier's label for the source lockfile (the same classifier as file categories and team-code scoping). `unknown` when no lockfile path was supplied or the path is outside the bounded rules; it is never assumed to be team code. Metadata only: every origin counts in the totals and grades. |
 | `code_origin_reason` | String or null | The classifier's reason, for example "Conventional third-party dependency directory." or "Declared vendored path (--vendored)." |
@@ -371,7 +406,9 @@ Dependency records carry the same additive `origin` field (`vendored` only when 
 
 ## Secret and cryptography review origins
 
-The `secrets_crypto_review` block ([schema](../schemas/secrets-crypto-review-v1.schema.json), `secrets_crypto_review_contract_version: "1.1"`) reviews every origin. Each secret row and cryptography row carries `path` (relative), `line` (the starting line: the first line of a multi-line match such as a PEM block; lines are counted on `\n` only, as Git does), `origin` (`team`, `vendored`, `generated` or `unknown`) and `origin_reason` (the classifier's reason). Key and certificate file rows carry the same two fields. `secrets.counts.by_origin`, `secrets.counts.live_looking_by_origin`, `cryptography.counts.by_origin` and `cryptography.counts.weak_outside_tests_by_origin` are complete per-origin totals even when the row lists are capped (500 secret and 1,000 cryptography rows); a capped list keeps at least five rows of every origin present. `remediation_by_origin` gives the vendored and generated hints. `secrets.working_tree.ignored_folders` reports `{state, files, message}` for committed files in default-ignored folders (`vendor/`, `node_modules/`, `dist/`, `build/` and so on) that the file inventory skips but this review reads; `state` is `completed`, `not_repository`, `timed_out` or `failed`, and the last two make the working-tree and cryptography results partial. Contract 1.0 results have none of these fields.
+The `secrets_crypto_review` block ([schema](../schemas/secrets-crypto-review-v1.schema.json), `secrets_crypto_review_contract_version: "1.5"`) reviews every origin. Each secret row and cryptography row carries `path` (relative), `line` (the starting line: the first line of a multi-line match such as a PEM block; lines are counted on `\n` only, as Git does), `origin` (`team`, `vendored`, `generated` or `unknown`) and `origin_reason` (the classifier's reason). Key and certificate file rows carry the same two fields. `secrets.counts.by_origin`, `secrets.counts.live_looking_by_origin`, `cryptography.counts.by_origin` and `cryptography.counts.weak_outside_tests_by_origin` are complete per-origin totals even when the row lists are capped (500 secret and 1,000 cryptography rows); a capped list keeps at least five rows of every origin present. `remediation_by_origin` gives the vendored and generated hints. `secrets.working_tree.ignored_folders` reports `{state, files, message}` for committed files in default-ignored folders (`vendor/`, `node_modules/`, `dist/`, `build/` and so on) that the file inventory skips but this review reads; `state` is `completed`, `not_repository`, `timed_out` or `failed`, and the last two make the working-tree and cryptography results partial. Contract 1.0 results have none of these fields. Contract 1.2 adds `secret_name` to each secret row (the value reads as an identifier or the name of a secret kept elsewhere, so it is not `live_looking`), `secrets.counts.secret_name` (such rows outside test and example paths, no longer part of `placeholder_or_test`) and `secrets.remediation.secret_name`.
+
+Contract 1.3 changes what `live_looking` means: it is true only for `assessment` `credential`, which needs evidence in the value. Each secret row is now one credential and adds `assessment` (`credential`, `development_default`, `named_like_secret`, `test_or_example`, `placeholder`), `basis` (`provider_format`, `key_block`, `connection_password`, `random_value`, `name_only`), `exposure` (`local`, `internal`, `public` or null; connection passwords only), `corroborated_by`, `location_count` and `locations` (at most 20 of `{path, line, source, commit, assessment, origin}`). The counts are per credential, with `locations` as the number of places, and add `live_looking_random`, `named_like_secret` and `development_default`. `secrets.corroboration` lists each other source with `status`, `reported`, `matched` and, for GitHub, `push_protection`. Contract 1.4 adds `upstream_example` to each secret row: a confirmed pattern found only in vendored code. Contract 1.5 adds the counts `credential_by_origin` (provider formats and private keys), `connection_public` and `connection_internal`, and the remediation texts `connection_password` and `random_value`.
 
 CVE recognition uses an exact, case-insensitive ASCII `CVE-[0-9]{4}-[0-9]{4,}` match. Original IDs and aliases remain unchanged. A malformed value cannot become a clickable URL. An advisory without a CVE has empty CVE arrays and `cve_status: "not_supplied"`; it is not omitted or assigned an invented CVE. Its supported advisory page remains a fallback where available. Critical-first reader views keep the affected package version, overview link, supplied description, fixed-version evidence and source manifest together. Overview URLs are derived from validated identifier syntax; building a URL does not fetch the page or verify its publication status. A match does not establish reachability or deployed exposure.
 

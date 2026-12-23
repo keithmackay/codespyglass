@@ -21,6 +21,7 @@ from codespyglass.file_classification import (
     category_classifier_metadata,
     classify_file,
     counts_as_team_code,
+    is_test_path,
 )
 from codespyglass.languages.profiles import MetricSummary
 from codespyglass.languages.runner import SourceAnalysis, summaries
@@ -215,11 +216,16 @@ def _language_metrics(sources: Sequence[SourceAnalysis]) -> list[dict[str, Any]]
         if item.source_origin == "project" and counts_as_team_code(item.path, item.source_origin)
     ]
     project_rows = {row["language"]: row for row in summaries(authored)}
+    # The maxima and over-limit counts sit beside the Code health grade, which leaves test
+    # files out; they use the same scope so a test suite's 292 never sits beside an A.
+    graded = [item for item in authored if not is_test_path(item.path)]
+    graded_rows = {row["language"]: row for row in summaries(graded)}
     output = []
     for row in raw:
         project = project_rows[row["language"]]
-        selected = [item for item in authored if item.language == row["language"]]
-        metrics = {item["metric_id"]: item for item in project["metrics"]}
+        selected = [item for item in graded if item.language == row["language"]]
+        graded_row = graded_rows.get(row["language"])
+        metrics = {item["metric_id"]: item for item in graded_row["metrics"]} if graded_row else {}
 
         def over(
             metric: str, field: str, limit: int, sources: Sequence[SourceAnalysis] = selected
@@ -256,6 +262,10 @@ def _language_metrics(sources: Sequence[SourceAnalysis]) -> list[dict[str, Any]]
                 "generated_vendor_unknown_files_excluded": row["files_total"]
                 - project["files_total"],
                 "project_functions": project["functions"],
+                "test_files_not_graded": len(
+                    [item for item in authored if item.language == row["language"]]
+                )
+                - len(selected),
                 "branching_max": maximum("complexity.cyclomatic.syntax"),
                 "function_length_max": maximum("complexity.function.physical_lines"),
                 "nesting_max": maximum("complexity.nesting.syntax"),

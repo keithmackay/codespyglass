@@ -177,6 +177,7 @@ DEPLOYMENTS = "Deployments (Read)"
 DEPENDABOT = "Dependabot alerts (Read)"
 CODE_SCANNING = "Code scanning alerts (Read)"
 SECRET_SCANNING = "Secret scanning alerts (Read)"
+SECRET_LOCATION_CAP = 200  # open secret alerts whose path and line are kept
 PROJECTS = "read:project scope (classic token) or Projects (Read)"
 
 
@@ -2033,8 +2034,21 @@ def _alert_counts(
              "age_days": _days_between(_github_time(row.get("created_at")), state.now)}
             for row in rows
         ]  # fmt: skip
+        summary["locations"] = _secret_locations(rows)
     summary["records"] = records  # in memory only: popped before the facts are written
     return summary
+
+
+def _secret_locations(rows: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """Path and line of each alert's first location, where GitHub's list includes it."""
+    found = []
+    for row in rows:
+        place = row.get("first_location_detected")
+        path = place.get("path") if isinstance(place, dict) else None
+        line = place.get("start_line") if isinstance(place, dict) else None
+        if isinstance(path, str) and 0 < len(path) <= 500 and type(line) is int and line > 0:
+            found.append({"path": path, "line": line})
+    return found[:SECRET_LOCATION_CAP]
 
 
 def _without_records(summary: dict[str, Any]) -> dict[str, Any]:
@@ -2163,6 +2177,9 @@ def _advanced_security(state: _Repository) -> tuple[dict[str, Any], str | None]:
             "examples": top_examples(found_examples),
             "prior_dismissals": prior,
             "open_secrets": tools["secret_scanning"].get("open"),
+            # Where the alerts are (no value), to compare with the local secret scan.
+            "secret_locations": tools["secret_scanning"].get("locations") or [],
+            "secrets_complete": tools["secret_scanning"].get("complete", True),
             "open_by_tool": {tool: entry.get("open") for tool, entry in tools.items()},
             "oldest_open_high_days": max(oldest) if oldest else None,
         }
@@ -2190,6 +2207,8 @@ def _advanced_security(state: _Repository) -> tuple[dict[str, Any], str | None]:
         "file path, line, package, scope and age of up to "
         f"{EXAMPLE_CAP} application-code critical and high alerts are kept as examples. Push protection and Dependabot security "
         "updates come from the repository's security settings, which only admins can see. "
+        "The path and line of open secret-scanning alerts are kept, where the list gives them, "
+        "to compare with the local secret scan. "
         "Advisory text, alert messages, code, secret values and alert URLs are not stored. "
         + ALERT_CONTEXT_BASIS,
     }

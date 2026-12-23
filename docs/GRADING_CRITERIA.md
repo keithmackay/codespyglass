@@ -34,6 +34,8 @@ These grade repository-level evidence (dependencies, tests, CI, documentation, s
 | D | No critical match; at least one published high-severity advisory matches. |
 | F | At least one published critical-severity advisory matches an inventoried package version. |
 
+A match whose advisory names no fixed release counts one level less severe than its severity (a critical one as high, down to low), so fixable matches left unfixed weigh more. Malicious packages, matches with no severity and matches whose fix could not be identified keep their full weight.
+
 ### Package license visibility (`dependencies.license_visibility`)
 
 | Grade | Criterion |
@@ -88,10 +90,10 @@ These grade repository-level evidence (dependencies, tests, CI, documentation, s
 
 | Grade | Criterion |
 |---|---|
-| A | The working tree and all reachable Git history were scanned with no candidate; the named rules do not detect every credential format. |
-| B | Only test, example or placeholder candidates remain, or the working tree is clean but Git history was not fully scanned. |
-| C | Only heuristic candidates (secret-named literals or high-entropy values) or medium-severity confirmed formats remain outside test, example and placeholder use. |
-| D | A live-looking credential matches another confirmed token, URL-credential or connection-string format. |
+| A | The working tree and all reachable Git history were scanned with no candidate beyond values merely named like a secret; the named rules do not detect every credential format. |
+| B | No confirmed credential was found: only random-looking values to check, development defaults or test, example or placeholder candidates remain, or the working tree is clean but Git history was not fully scanned. |
+| C | Only passwords in connection addresses or medium-severity confirmed formats, such as a JSON Web Token or an encrypted private key, remain outside test, example, placeholder and development-default use. |
+| D | A live-looking credential matches another confirmed token or key format. |
 | F | A live-looking private key or cloud credential matches a confirmed key format in the working tree or scanned Git history; a match is not proof the credential is valid. |
 
 ### Cryptography at risk (`security.cryptography`)
@@ -155,7 +157,7 @@ Four metrics depend on the language: complicated functions, long functions and d
 
 #### Graded metrics
 
-Function metrics are graded from the highest value found in project source (generated, vendored and unknown-origin files are excluded). A or B needs complete parsing of every applicable file.
+Function metrics are graded from the highest value found in project source (generated, vendored and unknown-origin files are excluded, and so are test files, whose functions stay in the function evidence but do not grade production code health). A or B needs complete parsing of every applicable file.
 
 | Grade | Complicated functions (`maintainability.branching`) | Long functions (`maintainability.function_length`) | Deeply nested logic (`maintainability.nesting`) |
 |---|---|---|---|
@@ -192,7 +194,7 @@ A match on a medium-severity rule gives C (candidates need contextual review). A
 
 #### Graded metrics
 
-Function metrics are graded from the highest value found in project source (generated, vendored and unknown-origin files are excluded). A or B needs complete parsing of every applicable file.
+Function metrics are graded from the highest value found in project source (generated, vendored and unknown-origin files are excluded, and so are test files, whose functions stay in the function evidence but do not grade production code health). A or B needs complete parsing of every applicable file.
 
 | Grade | Complicated functions (`maintainability.branching`) | Long functions (`maintainability.function_length`) | Deeply nested logic (`maintainability.nesting`) |
 |---|---|---|---|
@@ -231,7 +233,7 @@ A match on a medium-severity rule gives C (candidates need contextual review). A
 
 #### Graded metrics
 
-Function metrics are graded from the highest value found in project source (generated, vendored and unknown-origin files are excluded). A or B needs complete parsing of every applicable file.
+Function metrics are graded from the highest value found in project source (generated, vendored and unknown-origin files are excluded, and so are test files, whose functions stay in the function evidence but do not grade production code health). A or B needs complete parsing of every applicable file.
 
 | Grade | Complicated functions (`maintainability.branching`) | Long functions (`maintainability.function_length`) | Deeply nested logic (`maintainability.nesting`) |
 |---|---|---|---|
@@ -270,7 +272,7 @@ A match on a medium-severity rule gives C (candidates need contextual review). A
 
 #### Graded metrics
 
-Function metrics are graded from the highest value found in project source (generated, vendored and unknown-origin files are excluded). A or B needs complete parsing of every applicable file.
+Function metrics are graded from the highest value found in project source (generated, vendored and unknown-origin files are excluded, and so are test files, whose functions stay in the function evidence but do not grade production code health). A or B needs complete parsing of every applicable file.
 
 | Grade | Complicated functions (`maintainability.branching`) | Long functions (`maintainability.function_length`) | Deeply nested logic (`maintainability.nesting`) |
 |---|---|---|---|
@@ -309,7 +311,7 @@ A match on a medium-severity rule gives C (candidates need contextual review). A
 
 #### Graded metrics
 
-Function metrics are graded from the highest value found in project source (generated, vendored and unknown-origin files are excluded). A or B needs complete parsing of every applicable file.
+Function metrics are graded from the highest value found in project source (generated, vendored and unknown-origin files are excluded, and so are test files, whose functions stay in the function evidence but do not grade production code health). A or B needs complete parsing of every applicable file.
 
 | Grade | Complicated functions (`maintainability.branching`) | Long functions (`maintainability.function_length`) | Deeply nested logic (`maintainability.nesting`) |
 |---|---|---|---|
@@ -347,7 +349,7 @@ A match on a medium-severity rule gives C (candidates need contextual review). A
 
 #### Graded metrics
 
-Function metrics are graded from the highest value found in project source (generated, vendored and unknown-origin files are excluded). A or B needs complete parsing of every applicable file.
+Function metrics are graded from the highest value found in project source (generated, vendored and unknown-origin files are excluded, and so are test files, whose functions stay in the function evidence but do not grade production code health). A or B needs complete parsing of every applicable file.
 
 | Grade | Complicated functions (`maintainability.branching`) | Long functions (`maintainability.function_length`) | Deeply nested logic (`maintainability.nesting`) |
 |---|---|---|---|
@@ -386,7 +388,7 @@ A match on a medium-severity rule gives C (candidates need contextual review). A
 
 #### Graded metrics
 
-Function metrics are graded from the highest value found in project source (generated, vendored and unknown-origin files are excluded). A or B needs complete parsing of every applicable file.
+Function metrics are graded from the highest value found in project source (generated, vendored and unknown-origin files are excluded, and so are test files, whose functions stay in the function evidence but do not grade production code health). A or B needs complete parsing of every applicable file.
 
 | Grade | Complicated functions (`maintainability.branching`) | Long functions (`maintainability.function_length`) | Deeply nested logic (`maintainability.nesting`) |
 |---|---|---|---|
@@ -425,7 +427,7 @@ A match on a medium-severity rule gives C (candidates need contextual review). A
 
 #### Graded metrics
 
-Function metrics are graded from the highest value found in project source (generated, vendored and unknown-origin files are excluded). A or B needs complete parsing of every applicable file.
+Function metrics are graded from the highest value found in project source (generated, vendored and unknown-origin files are excluded, and so are test files, whose functions stay in the function evidence but do not grade production code health). A or B needs complete parsing of every applicable file.
 
 | Grade | Complicated functions (`maintainability.branching`) | Long functions (`maintainability.function_length`) | Deeply nested logic (`maintainability.nesting`) |
 |---|---|---|---|
@@ -462,7 +464,7 @@ A match on a medium-severity rule gives C (candidates need contextual review). A
 
 #### Graded metrics
 
-Function metrics are graded from the highest value found in project source (generated, vendored and unknown-origin files are excluded). A or B needs complete parsing of every applicable file.
+Function metrics are graded from the highest value found in project source (generated, vendored and unknown-origin files are excluded, and so are test files, whose functions stay in the function evidence but do not grade production code health). A or B needs complete parsing of every applicable file.
 
 | Grade | Complicated functions (`maintainability.branching`) | Long functions (`maintainability.function_length`) | Deeply nested logic (`maintainability.nesting`) |
 |---|---|---|---|
@@ -501,7 +503,7 @@ A match on a medium-severity rule gives C (candidates need contextual review). A
 
 #### Graded metrics
 
-Function metrics are graded from the highest value found in project source (generated, vendored and unknown-origin files are excluded). A or B needs complete parsing of every applicable file.
+Function metrics are graded from the highest value found in project source (generated, vendored and unknown-origin files are excluded, and so are test files, whose functions stay in the function evidence but do not grade production code health). A or B needs complete parsing of every applicable file.
 
 | Grade | Complicated functions (`maintainability.branching`) | Long functions (`maintainability.function_length`) | Deeply nested logic (`maintainability.nesting`) |
 |---|---|---|---|
@@ -538,7 +540,7 @@ A match on a medium-severity rule gives C (candidates need contextual review). A
 
 #### Graded metrics
 
-Function metrics are graded from the highest value found in project source (generated, vendored and unknown-origin files are excluded). A or B needs complete parsing of every applicable file.
+Function metrics are graded from the highest value found in project source (generated, vendored and unknown-origin files are excluded, and so are test files, whose functions stay in the function evidence but do not grade production code health). A or B needs complete parsing of every applicable file.
 
 | Grade | Complicated functions (`maintainability.branching`) | Long functions (`maintainability.function_length`) | Deeply nested logic (`maintainability.nesting`) |
 |---|---|---|---|
@@ -582,7 +584,7 @@ A match on a medium-severity rule gives C (candidates need contextual review). A
 
 #### Graded metrics
 
-Function metrics are graded from the highest value found in project source (generated, vendored and unknown-origin files are excluded). A or B needs complete parsing of every applicable file.
+Function metrics are graded from the highest value found in project source (generated, vendored and unknown-origin files are excluded, and so are test files, whose functions stay in the function evidence but do not grade production code health). A or B needs complete parsing of every applicable file.
 
 | Grade | Complicated functions (`maintainability.branching`) | Long functions (`maintainability.function_length`) | Deeply nested logic (`maintainability.nesting`) |
 |---|---|---|---|
@@ -619,7 +621,7 @@ A match on a medium-severity rule gives C (candidates need contextual review). A
 
 #### Graded metrics
 
-Function metrics are graded from the highest value found in project source (generated, vendored and unknown-origin files are excluded). A or B needs complete parsing of every applicable file.
+Function metrics are graded from the highest value found in project source (generated, vendored and unknown-origin files are excluded, and so are test files, whose functions stay in the function evidence but do not grade production code health). A or B needs complete parsing of every applicable file.
 
 | Grade | Complicated functions (`maintainability.branching`) | Long functions (`maintainability.function_length`) | Deeply nested logic (`maintainability.nesting`) |
 |---|---|---|---|
@@ -657,7 +659,7 @@ Every rule here is low severity, so a match alone gives B (low-severity review c
 
 #### Graded metrics
 
-Function metrics are graded from the highest value found in project source (generated, vendored and unknown-origin files are excluded). A or B needs complete parsing of every applicable file.
+Function metrics are graded from the highest value found in project source (generated, vendored and unknown-origin files are excluded, and so are test files, whose functions stay in the function evidence but do not grade production code health). A or B needs complete parsing of every applicable file.
 
 | Grade | Complicated functions (`maintainability.branching`) | Long functions (`maintainability.function_length`) | Deeply nested logic (`maintainability.nesting`) |
 |---|---|---|---|
@@ -725,7 +727,7 @@ A match on a medium-severity rule gives C (candidates need contextual review). A
 
 #### Graded metrics
 
-Function metrics are graded from the highest value found in project source (generated, vendored and unknown-origin files are excluded). A or B needs complete parsing of every applicable file.
+Function metrics are graded from the highest value found in project source (generated, vendored and unknown-origin files are excluded, and so are test files, whose functions stay in the function evidence but do not grade production code health). A or B needs complete parsing of every applicable file.
 
 | Grade | Complicated functions (`maintainability.branching`) | Long functions (`maintainability.function_length`) | Deeply nested logic (`maintainability.nesting`) |
 |---|---|---|---|
@@ -997,7 +999,7 @@ These signals come from Git history, hosted pull-request and issue data, Azure D
 
 | Signal | Grade | Condition | Notes |
 |---|---|---|---|
-| Complex files are also the most frequently changed | C | At least one hotspot file: 4 or more commits in the last year and a function decision score of 15 or more. Fewer than 5 such files. |  |
+| Complex files are also the most frequently changed | C | At least one hotspot file (test files are not counted): 4 or more commits in the last year and a function decision score of 15 or more. Fewer than 5 such files. |  |
 | Complex files are also the most frequently changed | D | 5 or more hotspot files. |  |
 
 ### Architecture
