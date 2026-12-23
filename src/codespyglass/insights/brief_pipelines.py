@@ -171,14 +171,10 @@ _GATE_SETTINGS = {
 
 def _merge_gate_signal(hosted: Mapping[str, Any] | None, t: Thresholds) -> list[Signal]:
     measured = _evidence(hosted, "merge_gates")
-    # GitHub marks a protected branch whose classic protection needs admin to read. Unless
-    # its rulesets already show both gates, its settings are unknown: leave it out of the
-    # grade instead of counting it as ungated.
-    rows = [
-        (row, gates)
-        for row, gates in measured
-        if not gates.get("classic_not_permitted") or (gates["build"] and gates["reviewers"])
-    ]
+    # GitHub marks a protected branch whose classic protection needs admin to read: its
+    # settings are unknown, so it is left out of the grade, whether its rulesets look
+    # complete or not (keeping only complete ones would bias the share upward).
+    rows = [(row, gates) for row, gates in measured if not gates.get("classic_not_permitted")]
     unreadable = len(measured) - len(rows)
     if not rows:
         return []
@@ -1154,6 +1150,20 @@ def _github_gate_tile(found: Found, many: bool) -> dict[str, Any]:
         "not_permitted": "classic protection details need repository admin",
     }.get(str(result.get("classic_protection")), "classic protection unknown")
     admins = gates.get("admins_enforced")
+    if gates.get("classic_not_permitted"):
+        return _tile(
+            "gh-merge-gates",
+            "Merge gates",
+            "Protected; settings not readable",
+            _prefix(found.label, many)
+            + f"The default branch is protected, with {result.get('ruleset_rules', 0)} active "
+            "ruleset rule(s)"
+            + (f" that require {', '.join(required)}" if required else "")
+            + ". Its classic branch-protection settings need repository admin to read, so "
+            "the required checks and reviews are unknown and not graded.",
+            "neutral",
+            "measured",
+        )
     return _tile(
         "gh-merge-gates",
         "Merge gates",

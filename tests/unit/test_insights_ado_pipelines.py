@@ -898,9 +898,15 @@ def test_unreadable_classic_protection_is_not_graded_as_ungated():
     for row in hosted["repositories"]:
         row["pipeline_evidence"]["merge_gates"]["classic_not_permitted"] = True
     assert _merge_gate_signals(hosted) == []
-    # Rulesets alone show both gates for four of them: those four are measured and graded.
+    # Rulesets that look complete do not bring an unreadable branch back into the share:
+    # keeping only those would grade one gated branch out of ten as an A.
+    hosted["repositories"][0]["pipeline_evidence"]["merge_gates"].update(build=True, reviewers=True)
+    assert _merge_gate_signals(hosted) == []
+    # Readable branches are still graded, and the unreadable ones are named in the detail.
     for row in hosted["repositories"][:4]:
-        row["pipeline_evidence"]["merge_gates"].update(build=True, reviewers=True)
+        row["pipeline_evidence"]["merge_gates"].update(
+            build=True, reviewers=True, classic_not_permitted=False
+        )
     (signal,) = _merge_gate_signals(hosted)
     assert signal.level == 5 and "in 4 of 4 scanned" in signal.detail
     assert "6 more protected GitHub default branch(es) are not counted" in signal.detail
@@ -912,3 +918,15 @@ def test_readable_but_ungated_branches_still_grade_low():
         row["pipeline_evidence"]["merge_gates"]["classic_not_permitted"] = False
     (signal,) = _merge_gate_signals(hosted)
     assert signal.level == 2 and "not counted" not in signal.detail
+
+
+def test_unreadable_github_protection_tile_is_neutral_not_ungated():
+    from codespyglass.insights.brief_pipelines import Found, _github_gate_tile
+
+    result = {"ruleset_rules": 0, "classic_protection": "not_permitted",
+              "merge_gates": {"build": False, "reviewers": False, "classic_not_permitted": True}}  # fmt: skip
+    tile = _github_gate_tile(Found("repo", result, "github"), many=False)
+    assert tile["value"] == "Protected; settings not readable"
+    assert tile["tone"] == "neutral" and "need repository admin" in tile["detail"]
+    result["merge_gates"]["classic_not_permitted"] = False
+    assert _github_gate_tile(Found("repo", result, "github"), many=False)["tone"] == "bad"
