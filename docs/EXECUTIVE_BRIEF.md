@@ -549,7 +549,11 @@ when the reserve stopped it, rerun after GitHub's hourly window resets.
 
 **Time budget and progress.** `--hosted-max-seconds N` (default 900, at most 86,400) bounds the
 hosted stage by wall-clock time, counted from the start of the stage (pull requests and issues
-included) and applied to every provider. When it runs out, no further GitHub request is made: groups already read keep their
+included) and applied to every provider. Each GitHub group gets an even share of the time left
+when it starts, and time it does not use passes to the groups after it, so a slow group cannot
+starve the later ones. A group that reaches its share keeps what it read and is `partial`, naming
+"this group's share of the time budget"; the next groups still run and `stopped_by` stays `null`.
+When the whole budget runs out, no further GitHub request is made: groups already read keep their
 results, the group in progress keeps what it read and is `partial` with a reason naming "the time
 budget (900 seconds, --hosted-max-seconds)", and groups not yet started (or a group whose first
 request the budget stopped) are `skipped` with "Not collected: stopped by the time budget (...)
