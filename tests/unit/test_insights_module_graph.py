@@ -326,6 +326,11 @@ def test_c_include_uses_only_include_folders_that_serve_the_including_file(tmp_p
             "include/linux/a.h": "#include <linux/a.h>\n",
             "tools/include/linux/a.h": "",
             "kernel/core.c": "#include <asm/io.h>\n#include <asm/only_x86.h>\n",
+            "src/include/postgres.h": "",
+            "src/include/stdio.h": "",
+            "third_party/include/zlib.h": "",
+            "contrib/foo/foo.c": '#include "postgres.h"\n#include <zlib.h>\n',
+            "src/backend/x.c": "#include <stdio.h>\n",
             "arch/x86/boot/setup.c": "#include <asm/io.h>\n",
         },
     )
@@ -336,5 +341,8 @@ def test_c_include_uses_only_include_folders_that_serve_the_including_file(tmp_p
     assert scan.targets["kernel/core.c"] == ["include/asm/io.h"]
     assert scan.external_counts["kernel/core.c"] == 1  # only_x86.h is not its header
     assert scan.targets["arch/x86/boot/setup.c"] == ["arch/x86/include/asm/io.h"]
+    # A lone top-level folder's include root serves the rest of the tree; a vendored one does not.
+    assert scan.targets["contrib/foo/foo.c"] == ["src/include/postgres.h"]
+    assert scan.targets["src/backend/x.c"] == ["src/include/stdio.h"]
     # A header that includes its own path is not linked to another tree's copy.
     assert scan.targets["include/linux/a.h"] == []
