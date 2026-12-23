@@ -221,9 +221,7 @@ def third_party_marker(path: Path, filenames: Iterable[str] = ()) -> str | None:
             return name
     try:
         with os.scandir(path) as entries:
-            folders = sorted(
-                entry.name for entry in entries if entry.is_dir(follow_symlinks=False)
-            )
+            folders = sorted(entry.name for entry in entries if entry.is_dir(follow_symlinks=False))
     except OSError:
         return None
     for folder in folders[:MAX_MARKER_SUBFOLDERS]:
