@@ -110,6 +110,15 @@ class MetricAssessment:
 
 
 @dataclass(frozen=True)
+class FolderDecision:
+    """A folder the person declared vendored or excluded, and why."""
+
+    pattern: str
+    decision: Literal["vendored", "excluded"]
+    reason: str
+
+
+@dataclass(frozen=True)
 class ScanScope:
     analysis_profile: str = "full"
     include_hidden: bool = False
@@ -139,6 +148,7 @@ class ScanScope:
     sql_dialect_basis: str = "not_applicable"
     sql_dialect_evidence: tuple[str, ...] = ()
     sql_dialect_candidates: tuple[tuple[str, int], ...] = ()
+    folder_decisions: tuple[FolderDecision, ...] = ()
 
 
 @dataclass(frozen=True)

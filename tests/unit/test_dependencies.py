@@ -24,12 +24,14 @@ def test_requirement_ranges_are_preserved_without_resolution(tmp_path):
 
     dependencies = discover_dependencies(tmp_path)
 
-    assert {(item.name, item.version) for item in dependencies} == {
-        ("alpha", "!=1.0"),
-        ("beta", "~=2.4"),
-        ("gamma", "<=3.0"),
+    # Unpinned names and URL requirements are inventoried, never dropped (#222).
+    assert {(item.name, item.version, item.version_kind) for item in dependencies} == {
+        ("alpha", "!=1.0", "declared"),
+        ("beta", "~=2.4", "declared"),
+        ("gamma", "<=3.0", "declared"),
+        ("unbounded", "", "unpinned"),
+        ("not-a-requirement", "url:non-registry", "non_registry"),
     }
-    assert all(item.version_kind == "declared" for item in dependencies)
 
 
 def test_reads_package_lock_resolved_versions(tmp_path):

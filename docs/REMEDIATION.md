@@ -2,8 +2,21 @@
 
 When a scan contains at least one critical advisory match, CodeSpyglass automatically
 writes **remediation.html** beside the assessment and links it from HTML and
-Markdown. The page groups work by app/project and includes the credential-pattern
-matches from the same scan. Original advisory severity and evidence stay intact.
+Markdown. The page groups work by app/project and includes the credential
+candidates from the same scan. Original advisory severity and evidence stay intact.
+
+Credential candidates come from the built-in secret scan (working tree and Git
+history), rated as the assessment rates them: each live-looking candidate is its
+own **Act now** item, and the candidates marked test, example or placeholder are
+grouped into one **Schedule** item. When the optional gitleaks run is present, its
+matches are added; a gitleaks match at a location the built-in scan already lists
+is counted on that item, not added again. The page header shows the split, and
+says **Not scanned** rather than 0 when the built-in secret scan did not run.
+`remediation_plan.summary` records `credential_candidates` (the complete total, even
+when the secret scan's row list is capped), `credential_live_looking`,
+`credential_test_example_or_placeholder`, `credential_unrated` (gitleaks-only
+matches) and `credential_scan` (`completed` or `not_run`). Credential values and
+fingerprints are never copied into the plan.
 
 The automatic page is a review queue. It does not silently infer production
 exposure, dismiss development dependencies, validate credentials or run target

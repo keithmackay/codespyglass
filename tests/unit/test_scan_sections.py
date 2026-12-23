@@ -32,6 +32,7 @@ def _project(tmp_path):
         "tests",
         "documentation",
         "architecture",
+        "ai-readiness",
         "repository",
         "developers",
         "extras",
@@ -42,6 +43,7 @@ def test_unselected_independent_collectors_are_never_invoked(tmp_path, monkeypat
     called = []
     required = {
         "analyze_language_bundle": {"composition", "quality", "security", "architecture"},
+        "analyze_ai_readiness": {"ai-readiness"},
         "classify_application_layers": {"architecture"},
         "analyze_repository": {"repository"},
         "analyze_python_complexity": {"quality"},

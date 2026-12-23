@@ -153,7 +153,7 @@ def test_git_history_commit_limit_is_partial_and_reported(monkeypatch, tmp_path)
 
     author_line = "Test Dev\x1ftest@example.invalid\x1f2025-01-01T00:00:00+00:00"
 
-    def bounded_git(_root, *args):
+    def bounded_git(_root, *args, **_kwargs):
         if args == ("rev-parse", "--is-inside-work-tree"):
             return subprocess.CompletedProcess(args, 0, "true\n", "")
         if args == ("rev-parse", "--is-shallow-repository"):
@@ -218,3 +218,32 @@ def test_process_artifact_unknown_names_do_not_produce_findings(tmp_path):
     (tmp_path / "my-build-process.txt").write_text("run the build\n", encoding="utf-8")
 
     assert analyze_process_artifacts(tmp_path) == []
+
+
+def test_history_read_gets_the_activity_budget_and_a_timeout_names_what_is_missing(
+    tmp_path, monkeypatch
+):
+    from codespyglass import repository_activity
+    from codespyglass.analyzers import git_history
+
+    assert git_history.HISTORY_TIMEOUT_SECONDS == repository_activity.HISTORY_TIMEOUT_SECONDS
+    make_repo(tmp_path)
+    commit(tmp_path, "one.py", "x = 1\n")
+    real_run = subprocess.run
+    timeouts: list[float] = []
+
+    def slow_log(command, *args, **kwargs):
+        timeouts.append(kwargs["timeout"])
+        if "log" in command:
+            raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+        return real_run(command, *args, **kwargs)
+
+    monkeypatch.setattr(git_history.subprocess, "run", slow_log)
+    findings, status, message = git_history.analyze_git_history_detail(tmp_path)
+
+    assert (findings, status) == ([], "partial")
+    assert timeouts == [git_history.GIT_TIMEOUT_SECONDS, git_history.HISTORY_TIMEOUT_SECONDS]
+    assert message is not None
+    assert "timed out after 60 s" in message
+    assert "contributor concentration" in message
+    assert "history was not read" not in message
