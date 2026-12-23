@@ -232,7 +232,7 @@ Ask: *"An AI model can write short explanations of modules and risky functions, 
 | Claude Code CLI | `--llm claude-cli` | the `claude` command installed and signed in (`claude --version`); no key |
 | Anthropic API | `--llm anthropic-api` | an Anthropic API key; **usage is billed to the key's account** |
 
-Then ask separately: *"By default the model sees only relative file paths, module names, sizes, measured values and up to 1,000 commit subjects from the last 90 days (or the newest 200 if that period has fewer than 10), which can contain names or ticket text. Also allow short, credential-masked source excerpts? Masking is pattern-based and cannot guarantee nothing sensitive is sent."* Default **no**. Yes adds `--llm-excerpts` (rejected without `--llm`) and enables security triage; without it triage is skipped and the report says so.
+Then ask separately: *"By default the model sees only relative file paths, module names, sizes, measured values and up to 1,000 commit subjects from the last 90 days (or the newest 200 if that period has fewer than 10), which can contain names or ticket text. Also allow short, credential-masked source excerpts and, when the AI readiness section runs, the agent guide files (AGENTS.md, CLAUDE.md and similar, up to 36,000 characters)? Masking is pattern-based and cannot guarantee nothing sensitive is sent."* Default **no**. Yes adds `--llm-excerpts` (rejected without `--llm`) and enables security triage; without it triage is skipped and the report says so.
 
 Optional `--llm-model NAME`: `claude-cli` takes names or aliases (default `sonnet`); `anthropic-api` needs a full model id (default `claude-sonnet-5-5`). Details: [Running with LLM enhancements](README.md#running-with-llm-enhancements).
 

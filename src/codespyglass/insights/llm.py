@@ -902,8 +902,13 @@ GUIDE_LIMITATIONS = [
 ]
 
 
+def _fold(text: str) -> str:
+    """Letters and digits only, case-folded: a copy with markdown or spacing changed still matches."""
+    return re.sub(r"[^0-9a-z]+", "", text.casefold())
+
+
 def _copied(text: str, sources: Sequence[str]) -> bool:
-    folded = re.sub(r"\s+", " ", text).casefold()
+    folded = _fold(text)
     if len(folded) < GUIDE_COPY_WINDOW:
         return False
     return any(
@@ -966,6 +971,7 @@ def review_agent_guides(
             "The agent guide was not sent: reviewing it sends file text, which needs "
             "--llm-excerpts."
         )
+        review["data_transfer"] = "Nothing was sent; no model provider was contacted."
         return review
     destination = getattr(provider, "destination", provider.name)
     blocks: list[str] = []
@@ -980,7 +986,7 @@ def review_agent_guides(
             review["truncated"].append(path)
         budget -= len(cut)
         blocks.append(f"=== GUIDE: {path} ===\n{cut}")
-        sources.append(re.sub(r"\s+", " ", cut).casefold())
+        sources.append(_fold(cut))
         review["guides_sent"].append(path)
     if not guides:
         review["reason"] = "No agent guide file was found, so nothing was sent."

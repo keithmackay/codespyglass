@@ -107,7 +107,7 @@ def _repo(tmp_path: Path) -> Path:
     return root
 
 
-def _scan(tmp_path, root, monkeypatch, provider=None, name="report", excerpts=True):
+def _scan(tmp_path, root, monkeypatch, provider=None, name="report", excerpts=True, excludes=()):
     """A scan with ai-review on (stub provider) or off (provider None)."""
 
     def create(*_args, **_kwargs):
@@ -126,6 +126,7 @@ def _scan(tmp_path, root, monkeypatch, provider=None, name="report", excerpts=Tr
         root,
         output,
         report_sections=("ai-readiness",),
+        excludes=excludes,
         vulnerability_mode=None,
         insight_options=InsightOptions(
             delivery=False,
@@ -346,3 +347,48 @@ def test_without_llm_excerpts_no_guide_text_is_sent(tmp_path, monkeypatch):
     assert provider.guide_prompts == []
     assert all(PLANTED not in prompt for prompt in provider.prompts)
     assert not any(row.get("source") == "llm" for row in data["ai_readiness"]["improvements"])
+
+
+def test_markdown_stripped_copies_of_guide_text_are_dropped(tmp_path):
+    guide = (
+        "Use `uv` for *every* install; run `make lint` then `make test`; keep **all** "
+        "changes in `src/` and never edit `vendor/` by hand."
+    )
+    stripped = (
+        "Use uv for every install; run make lint then make test; keep all changes in src/ "
+        "and never edit vendor/ by hand."
+    )
+    reply = {**GOOD_REVIEW, "findings": [stripped, "Commands are clear."]}
+    review = review_agent_guides(
+        StubProvider(reply), [("AGENTS.md", guide)], root=tmp_path, send_text=True
+    )
+    assert review["findings"] == ["Commands are clear."]
+
+
+def test_excluded_guides_are_never_sent(tmp_path, monkeypatch):
+    root = _repo(tmp_path)
+    _write(root, ".github/copilot-instructions.md", "# Copilot\nSECRET_HIDDEN_GUIDE_MARKER\n")
+    _write(root, ".cursorrules", "CURSOR_RULES_MARKER\n")
+    provider = StubProvider()
+    _, data = _scan(
+        tmp_path,
+        root,
+        monkeypatch,
+        provider=provider,
+        excludes=(".github/**", ".cursorrules"),
+    )
+    review = data["ai_readiness"]["guide_review"]
+    assert ".github/copilot-instructions.md" not in review["guides_sent"]
+    assert ".cursorrules" not in review["guides_sent"]
+    for prompt in provider.prompts:
+        assert "SECRET_HIDDEN_GUIDE_MARKER" not in prompt
+        assert "CURSOR_RULES_MARKER" not in prompt
+
+
+def test_without_excludes_root_guides_are_sent(tmp_path, monkeypatch):
+    root = _repo(tmp_path)
+    _write(root, ".github/copilot-instructions.md", "# Copilot\nHIDDEN_GUIDE_MARKER\n")
+    provider = StubProvider()
+    _, data = _scan(tmp_path, root, monkeypatch, provider=provider)
+    assert ".github/copilot-instructions.md" in data["ai_readiness"]["guide_review"]["guides_sent"]
+    assert any("HIDDEN_GUIDE_MARKER" in prompt for prompt in provider.guide_prompts)

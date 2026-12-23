@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
@@ -11,6 +11,7 @@ from typing import Any
 from codespyglass.analyzers.ai_readiness import agent_guide_paths, read_agent_guide
 from codespyglass.analyzers.secret_corroboration import corroborate, host_source
 from codespyglass.analyzers.secrets_crypto import secret_coverage_gaps
+from codespyglass.discovery import is_excluded_path
 from codespyglass.file_classification import counts_as_team_code, is_test_path
 from codespyglass.insights import llm
 from codespyglass.insights.ai_delivery import (
@@ -394,7 +395,7 @@ def build_insights(
             if summary:
                 module["model_summary"] = summary
     guide_review = (
-        _agent_guide_review(root, files, provider, llm_cache_dir, options.llm_excerpts)
+        _agent_guide_review(root, files, provider, llm_cache_dir, options.llm_excerpts, excludes)
         if provider is not None and isinstance(payload.get("ai_readiness"), Mapping)
         else None
     )
@@ -426,9 +427,19 @@ def _agent_guide_review(
     provider: llm.LlmProvider,
     cache_dir: Path | None,
     send_text: bool,
+    excludes: Iterable[object] = (),
 ) -> dict[str, Any]:
-    """The model's commentary on the agent guides the AI readiness section already read."""
-    paths = agent_guide_paths(root, (str(row.get("path") or "") for row in files))
+    """The model's commentary on the agent guides the AI readiness section already read.
+
+    A guide matching an ``--exclude`` pattern is never sent, even a root guide such as
+    ``.github/copilot-instructions.md`` that the signal finds outside the inventory.
+    """
+    patterns = tuple(map(str, excludes))
+    paths = [
+        path
+        for path in agent_guide_paths(root, (str(row.get("path") or "") for row in files))
+        if not is_excluded_path(path, patterns)
+    ]
     return llm.review_agent_guides(
         provider,
         [(path, read_agent_guide(root, path) if send_text else None) for path in paths],
