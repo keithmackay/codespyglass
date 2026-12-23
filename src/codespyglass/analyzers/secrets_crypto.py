@@ -980,7 +980,7 @@ def _crypto_section(
                 [
                     (
                         f"{result.type_declarations_skipped} type-declaration file(s) (*.d.ts, "
-                        "*.js.flow, flow-typed/, @types/) were not checked: they declare API types "
+                        "*.js.flow, flow-typed/) were not checked: they declare API types "
                         "and contain no runtime code."
                     )
                 ]

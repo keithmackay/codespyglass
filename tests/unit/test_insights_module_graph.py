@@ -263,3 +263,18 @@ def test_production_imports_of_a_tooling_folder_are_a_layering_note_not_a_cycle(
     flow = next(s for s in signals if s.area == "architecture")
     assert "layering note, not graded" in flow.detail
     assert any("layering note" in example["detail"] for example in flow.examples)
+
+
+def test_import_type_from_a_declaration_file_resolves_inside_the_project(tmp_path):
+    files = _project(
+        tmp_path,
+        {
+            "web/src/pages/home.ts": "import type { T } from '../types/shapes';\n",
+            "web/src/types/shapes.d.ts": "export type T = number;\n",
+        },
+    )
+    for row in files:
+        if row["path"].endswith(".d.ts"):
+            row["file_category"] = "type_declarations"
+    edges = _edges(build_module_graph(tmp_path, files, STRUCTURE))
+    assert ("web/src/pages", "web/src/types") in edges

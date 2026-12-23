@@ -238,7 +238,8 @@ source security-rule, test/documentation evidence, developer-activity and
 AI-attribution code totals. Their raw records stay in `files`, and their `code_origin`
 is still `team`. `type_declarations` holds ambient type declarations, which describe an
 API's types and are never executed: TypeScript `*.d.ts`/`*.d.mts`/`*.d.cts`, Flow
-`*.js.flow`, and script files under a `flow-typed/` or `@types/` folder. They are
+`*.js.flow`, and script files under a `flow-typed/` folder (elsewhere, `src/@types/`
+included, only the declaration suffixes count, since such folders may hold runtime code). They are
 excluded from team-code grading the same way, with `code_origin` `team`, and the
 cryptography review does not read them (a declared TLS protocol union is not a use of
 TLS 1.0); the review's `limitations` state how many were left out. Conventional vendor (`node_modules/@types/`), build-output and test-data rules

@@ -1,4 +1,4 @@
-"""Ambient type declarations (flow-typed/, *.js.flow, *.d.ts, @types/) are not production code."""
+"""Ambient type declarations (flow-typed/, *.js.flow, *.d.ts) are not production code."""
 
 from __future__ import annotations
 
@@ -47,7 +47,6 @@ def _item(path: str, language: str = "JavaScript", size: int = 10) -> FileInvent
         "src/env.d.mts",
         "src/env.d.cts",
         "SRC/Types.D.TS",
-        "types/@types/custom/index.ts",
         "src\\types\\shim.d.ts",
     ],
 )
@@ -74,6 +73,8 @@ def test_declaration_paths_are_classified_as_type_declarations(path):
         "flow-typed/config.json",
         "src/index.flow",
         "lib/typed/flow.js",
+        "src/@types/util.ts",
+        "src/@types/api.js",
     ],
 )
 def test_ordinary_paths_are_not_type_declarations(path):

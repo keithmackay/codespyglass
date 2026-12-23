@@ -632,7 +632,9 @@ def collect_imports(
     source = [
         row
         for row in files
-        if row.get("file_category") == "source_code" and not row.get("is_binary")
+        # Type declarations stay graph nodes so `import type` from a *.d.ts resolves.
+        if row.get("file_category") in {"source_code", "type_declarations"}
+        and not row.get("is_binary")
     ][:MAX_FILES]
     scan = ImportScan(source=source, assigned={})
     if not source:

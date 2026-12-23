@@ -480,11 +480,13 @@ TEST_FIXTURE_REASON = (
     "tests, not production code."
 )
 TYPE_DECLARATION_REASON = (
-    "Ambient type declarations (*.d.ts, *.js.flow, or a script under flow-typed/ or "
-    "@types/): they describe an API's types and are never executed, so they are not "
-    "judged as production code."
+    "Ambient type declarations (*.d.ts, *.js.flow, or a script under flow-typed/): "
+    "they describe an API's types and are never executed, so they are not judged as "
+    "production code."
 )
-_TYPE_DECLARATION_DIRS = frozenset({"flow-typed", "@types"})
+# Only flow-typed/: Flow library definitions are plain .js files there. Any other
+# folder (``src/@types/`` included) may hold runtime code beside its *.d.ts files.
+_TYPE_DECLARATION_DIRS = frozenset({"flow-typed"})
 _TYPE_DECLARATION_SUFFIXES = (".d.ts", ".d.mts", ".d.cts", ".js.flow")
 _DECLARATION_SCRIPT_SUFFIXES = frozenset({".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts"})
 
@@ -493,8 +495,8 @@ def is_type_declaration_path(relative_path: str) -> bool:
     """Ambient type-declaration file: a path clue only; contents are never read.
 
     True for TypeScript ``*.d.ts``/``*.d.mts``/``*.d.cts`` and Flow ``*.js.flow``
-    files, and for script files under a ``flow-typed/`` or ``@types/`` folder (Flow
-    library definitions and DefinitelyTyped-style packages).
+    files, and for script files under a ``flow-typed/`` folder (Flow library
+    definitions). Other folders count only through the declaration suffixes.
     """
     path = PurePosixPath(relative_path.replace("\\", "/"))
     filename = path.name.casefold()
@@ -719,7 +721,7 @@ def counts_as_team_code(path: str | None, source_origin: str | None = None) -> b
     parse coverage, source security rules, data-shape and standards evidence) use
     only files for which this is true. A file is excluded when its recorded
     ``source_origin`` is ``generated`` or ``vendor``, when its path falls in the
-    generated/build, third-party or test-fixture category (conventional ``vendor/`` and
+    generated/build, third-party, test-fixture or type-declaration category (conventional ``vendor/`` and
     ``node_modules/`` folders, build output, minified files, ``testdata/``), or when it lies under
     a folder declared with ``--vendored``. Raw per-file measurements are unaffected.
     A missing path (repository-level evidence) counts.
@@ -832,7 +834,7 @@ def category_classifier_metadata() -> dict[str, Any]:
             "Generated and third-party filename/path conventions take precedence over other purposes. Binary/asset flags precede manifest/documentation/source categories.",
             "Paths declared with --vendored are third-party unless a generated/build convention matches first; the declaration is the user's, not a verified provenance.",
             "Source-code LOC excludes configuration/data, dependency/project metadata, documentation, generated/vendor artifacts, test fixtures, type declarations, assets/binaries and unrecognized files; it is not an analyzer coverage denominator.",
-            "Type declarations (*.d.ts, *.js.flow, scripts under flow-typed/ or @types/) are recognized by name only; a misnamed file with runtime code is not detected.",
+            "Type declarations (*.d.ts, *.js.flow, scripts under flow-typed/) are recognized by name only; a misnamed file with runtime code is not detected.",
         ],
     }
 
