@@ -605,14 +605,22 @@ run of the interrupted slice were read in full (the list is newest first); stati
 days, so the span starts at the next midnight, and every statistic (default-branch health, events,
 queue and run seconds, reruns) is computed on that newest contiguous span only, and the reason says
 so, for example "Workflow runs created from 2026-11-17 to 2026-12-17 were read in full (31 of the
-365-day window; 296 runs of the 2,500 GitHub reported for the window); stopped by the request
+365-day window; 296 runs of the 1,800 GitHub reported for the window); stopped by the request
 budget (9 requests, --hosted-max-requests). Run statistics and default-branch health cover
-2026-11-17 to 2026-12-17 only." The `window` block records `from` (the start of the span read in
+2026-11-17 to 2026-12-17 only." GitHub reports a workflow-run total above 2,500 as 2,500 (issue
+#206), so a count of exactly 2,500 is only a lower bound: when the window's total rests on one for a
+slice left unread, the reason gives "at least" instead of a denominator, for example "Run
+statistics and default-branch health cover the newest 4,875 workflow runs over 18 days (2026-12-05
+to 2026-12-22) of the 365-day window, which holds at least 4,912 runs (GitHub reports a
+workflow-run total above 2,500 as 2,500, so the window's full total is not known); stopped by the
+run cap (5,000 runs, --hosted-max-runs)." The `window` block records `from` (the start of the span read in
 full; the oldest run when the whole window was read), `to`, `requested_days`, `covered_days`,
 `complete` (false when a stop, a truncated minute or a `total_count` above the runs read left runs
 out), `runs_total` (the sum of GitHub's `total_count` over the slices read, never below
 `runs_read`; a slice a stop left unread counts through its parent's `total_count`; `null` when
-unknown, with `runs_total_reason`), `runs_read` (the runs the statistics use), `truncated_days`
+unknown, with `runs_total_reason`; when it is unknown because it rests on GitHub's capped count of
+2,500, `runs_total_capped` is `true` and `runs_total_at_least` is the lower bound, at least
+`runs_read`, and the coverage record's `matched` is `null`), `runs_read` (the runs the statistics use), `truncated_days`
 and `long_window`, which is true only when `covered_days` is at least 90.
 
 **Run cap.** `--hosted-max-runs N` (default 5,000, at most 1,000,000) caps the workflow runs read
