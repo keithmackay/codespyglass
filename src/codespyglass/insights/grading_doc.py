@@ -518,7 +518,9 @@ def _pipeline_rules() -> list[SignalRule]:
             "secret scanning alerts (Read), only where the scanner is enabled; not enabled is "
             "never graded here. On GitHub only alerts in application code count (Dependabot: "
             "runtime or unknown scope); alerts in tests, scripts and tooling, generated and "
-            "vendored or third-party code are reported separately and never graded.",
+            "vendored or third-party code are reported separately and never graded. "
+            "Secret-scanning alerts from custom patterns, which match text an organisation "
+            "defined, are counted separately and never graded.",
         ),
         SignalRule(
             "security",

@@ -161,6 +161,8 @@ class HistoryResult:
 
     @property
     def status(self) -> Literal["completed", "partial", "skipped", "failed"]:
+        if self.state == "failed" and self.commits_scanned > 0:
+            return "partial"  # Git stopped part-way; what was read before that is kept
         return HISTORY_STATE_STATUS[self.state]
 
 
