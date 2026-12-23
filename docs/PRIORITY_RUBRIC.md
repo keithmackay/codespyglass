@@ -43,6 +43,8 @@ The engine selects the highest applicable concern (the lowest number), subject t
 | 4 | Only low-severity advisory matches remain. |
 | 5 | The advisory lookup completed and returned no matches for the inventoried scope. |
 
+A match whose advisory names no fixed release counts one level less severe than its severity, but never below level 4. Malicious packages, matches with no severity and matches whose fix could not be identified keep their full weight. The summary states how many matches this applied to.
+
 ### `maintainability.branching`
 
 | Level | Criterion |

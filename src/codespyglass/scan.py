@@ -26,6 +26,7 @@ from codespyglass.advisory_exceptions import (
     exceptions_note,
     load_exception_file,
 )
+from codespyglass.advisory_fixes import ready_to_apply, with_usage
 from codespyglass.analyzer_reasons import record_reasons
 from codespyglass.analyzers.application_layers import (
     LayerClassification,
@@ -1943,6 +1944,20 @@ def write_scan(
             enriched["secrets_crypto_review"] = secrets_crypto.section
             enriched["priority_assessments"] = [asdict(item) for item in priority_assessments]
         if dependency_usage is not None:
+            vulnerability_result = replace(
+                vulnerability_result,
+                vulnerabilities=with_usage(vulnerability_result.vulnerabilities, dependency_usage),
+            )
+            enriched["vulnerabilities"] = [
+                item.to_dict() for item in vulnerability_result.vulnerabilities
+            ]
+            ready = ready_to_apply(
+                vulnerability_result.vulnerabilities,
+                dependency_usage,
+                (item.path for item in items),
+            )
+            if ready is not None:
+                dependency_usage["ready_to_apply"] = ready
             enriched["dependency_usage_contract_version"] = dependency_usage.get("version")
             enriched["dependency_usage"] = dependency_usage
             if enriched.get("remediation_plan") is not None:

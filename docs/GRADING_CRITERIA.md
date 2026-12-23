@@ -34,6 +34,8 @@ These grade repository-level evidence (dependencies, tests, CI, documentation, s
 | D | No critical match; at least one published high-severity or unrated advisory matches. |
 | F | At least one published critical-severity advisory matches an inventoried package version. |
 
+A match whose advisory names no fixed release counts one level less severe than its severity (a critical one as high, down to low), so fixable matches left unfixed weigh more. Malicious packages, matches with no severity and matches whose fix could not be identified keep their full weight.
+
 ### Package license visibility (`dependencies.license_visibility`)
 
 | Grade | Criterion |

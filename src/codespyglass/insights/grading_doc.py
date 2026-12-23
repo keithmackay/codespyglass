@@ -30,7 +30,7 @@ from codespyglass.languages.registry import (
     manifest,
 )
 from codespyglass.languages.runner import rules
-from codespyglass.priorities import RUBRICS, build_priority_assessments
+from codespyglass.priorities import RUBRIC_NOTES, RUBRICS, build_priority_assessments
 
 REGENERATE = "uv run python -m codespyglass.insights.grading_doc > docs/GRADING_CRITERIA.md"
 # Metrics computed from per-language function measurements (syntax-decisions-v1 only).
@@ -100,6 +100,7 @@ def _rubric_table(metric_id: str, titles: dict[str, str], depth: str = "####") -
             ["Grade", "Criterion"],
             [[_letter(level), criteria[level]] for level in range(5, 0, -1)],
         ),
+        *([RUBRIC_NOTES[metric_id], ""] if metric_id in RUBRIC_NOTES else []),
     ]
 
 
