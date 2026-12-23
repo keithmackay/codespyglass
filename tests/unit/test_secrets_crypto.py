@@ -251,6 +251,44 @@ def test_headline_and_action_separate_confirmed_patterns_from_heuristics(tmp_pat
     ]
 
 
+def test_partial_secret_scans_are_named_in_the_brief_and_called_a_lower_bound(tmp_path):
+    from codespyglass.analyzers.secrets_crypto import secret_coverage_gaps
+    from codespyglass.insights.enrich import InsightOptions, build_insights
+
+    section = _review(
+        tmp_path, {"src/a.py": f"token = '{synthetic_secrets().github_token}'"}
+    ).section
+    assert secret_coverage_gaps(section) == []  # complete; history was not requested
+    section["secrets"]["working_tree"].update(
+        status="partial", files_scanned=1200, files_not_reached=4321
+    )
+    section["secrets"]["history"].update(
+        state="limit_reached", status="partial", commits_scanned=175, commits_available=14383
+    )
+    files = [{"path": "src/a.py", "lines": 1, "category": "source"}]
+    insights = build_insights(
+        tmp_path,
+        {"secrets_crypto_review": section, "files": files},
+        [],
+        InsightOptions(delivery=False),
+    )
+    notes = " ".join(insights["brief"]["unmeasured"])
+    assert "Secret scan of the working tree: Partial: 1,200 file(s) were checked; 4,321" in notes
+    assert "Secret scan of the Git history: 175 of 14,383 non-merge commit(s)" in notes
+    assert "--secret-history-commits" in notes
+    rows = build_priority_assessments(secrets_crypto=section)
+    summary = next(row.summary for row in rows if row.metric_id == "security.exposed_secrets")
+    assert summary.endswith("so these counts are a lower bound.")
+
+
+@pytest.mark.parametrize("state", ["disabled", "not_repository", "no_commits", "completed"])
+def test_history_that_was_not_wanted_or_is_complete_is_not_a_gap(state):
+    from codespyglass.analyzers.secrets_crypto import secret_coverage_gaps
+
+    review = {"secrets": {"working_tree": {"status": "completed"}, "history": {"state": state}}}
+    assert secret_coverage_gaps(review) == []
+
+
 def test_env_style_rule_only_applies_to_configuration_files():
     value = pseudo_random("env", 20)
     assert [m.rule_id for m in _scan(f"API_TOKEN={value}", ".env.production")] == [

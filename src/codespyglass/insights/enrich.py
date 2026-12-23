@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from codespyglass.analyzers.secrets_crypto import secret_coverage_gaps
 from codespyglass.file_classification import counts_as_team_code
 from codespyglass.insights import llm
 from codespyglass.insights.brief import build_brief
@@ -280,7 +281,10 @@ def build_insights(
         hidden_coupling=hidden,
         thresholds=thresholds,
         external_tool_runs=payload.get("external_tool_runs") or (),
-        coverage_gaps=brief_coverage_gaps(payload.get("scope") or {}),
+        coverage_gaps=[
+            *brief_coverage_gaps(payload.get("scope") or {}),
+            *secret_coverage_gaps(payload.get("secrets_crypto_review")),
+        ],
     )
     _annotate_advisory_action(brief, usage)
     model = llm.not_requested()

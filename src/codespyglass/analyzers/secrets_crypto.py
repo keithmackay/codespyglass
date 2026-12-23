@@ -10,7 +10,7 @@ from __future__ import annotations
 import os
 import subprocess
 from collections import Counter, defaultdict
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, TypeVar
@@ -182,6 +182,63 @@ def _history_message(result: HistoryResult) -> str:
         available=result.commits_available if result.commits_available is not None else "unknown",
         limit=result.commit_limit,
     )
+
+
+# History states the person chose or that leave nothing to scan: not a gap in the evidence.
+_HISTORY_NOT_A_GAP = {"completed", "no_commits", "disabled", "not_requested", "not_repository"}
+
+
+def secret_coverage_gaps(review: Mapping[str, Any] | None) -> list[dict[str, Any]]:
+    """Parts of the native secret scan that did not finish, for the brief's not-measured list."""
+    secrets = review.get("secrets") if isinstance(review, Mapping) else None
+    if not isinstance(secrets, Mapping):
+        return []
+    gaps = []
+    working = secrets.get("working_tree") or {}
+    if working.get("status") == "partial":
+        unread = [
+            f"{working[key]:,} file(s) {words}"
+            for key, words in (
+                ("files_not_reached", "not reached before the time limit"),
+                ("files_skipped_size", "over the size limit"),
+                ("files_unreadable", "unreadable"),
+            )
+            if working.get(key)
+        ]
+        tip = (
+            " The time limit is fixed; leave out folders that need no check with --exclude."
+            if working.get("files_not_reached")
+            else ""
+        )
+        gaps.append(
+            {
+                "area": "security",
+                "title": "Secret scan of the working tree",
+                "current": f"Partial: {working.get('files_scanned') or 0:,} file(s) were checked; "
+                f"{', '.join(unread) or 'some committed files could not be listed'}. The secret "
+                f"counts are a lower bound.{tip}",
+                "target": "Every text file in scope is checked for secrets.",
+            }
+        )
+    history = secrets.get("history") or {}
+    if history and history.get("state") not in _HISTORY_NOT_A_GAP:
+        available = history.get("commits_available")
+        total = f" of {available:,}" if isinstance(available, int) else ""
+        tip = (
+            " Raise --secret-history-commits to check more."
+            if history.get("state") == "limit_reached"
+            else f" {history.get('message') or ''}".rstrip()
+        )
+        gaps.append(
+            {
+                "area": "security",
+                "title": "Secret scan of the Git history",
+                "current": f"{history.get('commits_scanned') or 0:,}{total} non-merge commit(s) "
+                f"were checked.{tip}",
+                "target": "Every reachable commit is checked for secrets.",
+            }
+        )
+    return gaps
 
 
 def _path_filter(

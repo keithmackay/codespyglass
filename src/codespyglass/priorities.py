@@ -1221,6 +1221,11 @@ def _exposed_secrets(review: Mapping[str, Any] | None) -> PriorityAssessment:
             + _origin_breakdown(part.get("counts"), "by_origin")
             + ". A secret is rated the same in team, vendored, generated or unknown-origin "
             "code. Values are never recorded; a match is not proof a credential is valid."
+            + (
+                " The working-tree scan was partial, so these counts are a lower bound."
+                if working.get("status") == "partial"
+                else ""
+            )
         )
     else:
         summary = "No secret candidate in the working tree. " + str(history.get("message", ""))
