@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import sys
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
+from codespyglass.analyzers.secret_corroboration import corroborate, host_source
 from codespyglass.analyzers.secrets_crypto import secret_coverage_gaps
-from codespyglass.file_classification import counts_as_team_code
+from codespyglass.file_classification import counts_as_team_code, is_test_path
 from codespyglass.insights import llm
 from codespyglass.insights.brief import build_brief
 from codespyglass.insights.delivery import (
@@ -24,6 +25,7 @@ from codespyglass.insights.dependency_usage import (
     usage_facts,
     usage_statement,
 )
+from codespyglass.insights.examined import Clones, build_examined, tag_partial_grades
 from codespyglass.insights.github_signals import ALL_GROUPS as HOSTED_SIGNAL_GROUPS
 from codespyglass.insights.hosted import (
     DEFAULT_MAX_REQUESTS,
@@ -39,7 +41,7 @@ from codespyglass.insights.module_graph import (
     collect_imports,
 )
 from codespyglass.insights.thresholds import Thresholds, default_thresholds
-from codespyglass.priorities import CI_PATH_MARKERS
+from codespyglass.priorities import CI_PATH_MARKERS, NOT_REQUESTED, exposed_secrets
 from codespyglass.sql_dialect_inference import brief_coverage_gaps
 
 CONTRACT_VERSION = "1.0"
@@ -97,10 +99,13 @@ def _hotspots(
             "recent_commits": stat.recent_commits,
             "max_decision_score": metrics[path],
             "author_accounts": len(stat.author_lines),
+            "period": stat.period,
             "score": stat.recent_commits * metrics[path],
         }
         for path, stat in stats.items()
-        if stat.recent_commits >= min_commits and metrics.get(path, 0) >= min_score
+        if stat.recent_commits >= min_commits
+        and metrics.get(path, 0) >= min_score
+        and not is_test_path(path)  # an often-edited test suite is not a production hotspot
     ]
     return sorted(rows, key=lambda row: (-row["score"], row["path"]))[:12]
 
@@ -197,6 +202,24 @@ def _annotate_advisory_action(brief: dict[str, Any], usage: Mapping[str, Any]) -
             row["examples"] = responsible_examples(usage) or row.get("examples") or []
 
 
+def _priorities_with_host_evidence(
+    payload: Mapping[str, Any], hosted: Mapping[str, Any]
+) -> list[Mapping[str, Any]]:
+    """The rated metrics, with the secrets row restated once the host's alerts are known."""
+    rows: list[Mapping[str, Any]] = list(payload.get("priority_assessments") or [])
+    section, host = payload.get("secrets_crypto_review"), host_source(hosted)
+    if host is None or not isinstance(section, Mapping):
+        return rows
+    corroborate(section, [host])
+    fresh = exposed_secrets(section)
+    return [
+        asdict(fresh)
+        if row.get("metric_id") == fresh.metric_id and row.get("coverage") != NOT_REQUESTED
+        else row
+        for row in rows
+    ]
+
+
 def build_insights(
     root: Path,
     payload: Mapping[str, Any],
@@ -207,6 +230,7 @@ def build_insights(
     until: str | None = None,
     llm_provider: llm.LlmProvider | None = None,
     llm_cache_dir: Path | None = None,
+    clones: Clones = (),
 ) -> dict[str, Any]:
     """Build the insight block stored under `insights` in results.json."""
     files: list[Mapping[str, Any]] = list(payload.get("files") or [])
@@ -269,6 +293,10 @@ def build_insights(
         ).items()
     }
     hotspots = _hotspots(metrics, collection.file_stats, thresholds)
+    payload = {
+        **payload,
+        "priority_assessments": _priorities_with_host_evidence(payload, hosted),
+    }
     knowledge = _knowledge(graph, thresholds)
     hidden = _hidden_coupling(collection.report.get("co_change") or [], assignments, graph)
     brief = build_brief(
@@ -287,6 +315,12 @@ def build_insights(
         ],
     )
     _annotate_advisory_action(brief, usage)
+    examined = build_examined(
+        payload,
+        {"delivery": collection.report, "hosted": hosted, "module_graph": graph},
+        clones,
+    )
+    tag_partial_grades(brief, examined)
     model = llm.not_requested()
     provider = llm_provider or (
         llm.create_provider(options.llm_provider, options.llm_model)
@@ -326,6 +360,7 @@ def build_insights(
             files=files,
             language_files=language_files,
             commit_subjects=collection.recent_subjects,
+            commit_window=collection.subject_window,
             facts=facts,
             cache_dir=llm_cache_dir or llm.default_cache_dir(),
             send_excerpts=options.llm_excerpts,
@@ -338,6 +373,7 @@ def build_insights(
         "version": CONTRACT_VERSION,
         "status": "completed",
         "brief": brief,
+        "examined": examined,
         "delivery": collection.report,
         "hosted": hosted,
         "module_graph": graph,

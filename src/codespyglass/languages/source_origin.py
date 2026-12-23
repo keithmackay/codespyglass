@@ -21,6 +21,16 @@ _SCRIPT_SUFFIXES = {".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx"
 _VENDOR_DIRECTORIES = {"node_modules", "vendor", "third_party", "third-party", "3rdparty"}
 # Folders that serve prebuilt files; a ``*-bundle.js`` there is a shipped bundle.
 _STATIC_ASSET_DIRECTORIES = {"static", "public", "wwwroot"}
+# ``deps/`` is a common name for vendored upstream projects in C/C++ (Node.js,
+# Redis), Erlang and Elixir, but also a plausible first-party folder name. It
+# therefore counts only at the scan root and only for files inside a
+# subdirectory of it (``deps/openssl/...``), the layout of one vendored project
+# per folder. ``src/deps/...``, ``deps/build.py`` and ``deps.py`` stay project.
+_ROOT_DEPS_DIRECTORY = "deps"
+ROOT_DEPS_REASON = (
+    "Subfolder of a top-level deps/ folder, a common layout for vendored upstream "
+    "projects (path-name heuristic; contents not verified)."
+)
 _AUTHOR_DIRECTORIES = {"src", "source", "test", "tests", "spec", "specs"}
 DECLARED_VENDORED_REASON = "Declared vendored path (--vendored)."
 # Relative globs the user declared as vendored upstream copies, for the scan in progress.
@@ -130,6 +140,8 @@ def classify_source_origin(path: str) -> tuple[SourceOrigin, str | None]:
         for index in range(len(directories) - 1)
     ):
         return "vendor", "Conventional third-party dependency directory."
+    if len(directories) >= 2 and directories[0] == _ROOT_DEPS_DIRECTORY:
+        return "vendor", ROOT_DEPS_REASON
     if _dotnet_build_path(parts):
         return "generated", "Recognized .NET/NuGet/MSBuild output path or artifact name."
     if filename.endswith((".min.js", ".min.mjs", ".min.cjs")):

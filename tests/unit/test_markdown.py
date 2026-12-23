@@ -1,4 +1,4 @@
-from codespyglass.models import Evidence, Finding
+from codespyglass.models import AnalyzerStatus, Evidence, Finding
 from codespyglass.renderers.markdown import render_report
 
 
@@ -136,3 +136,26 @@ def test_report_caps_advisory_and_license_tables_and_points_to_full_records():
     assert f"The {MAX_MARKDOWN_TABLE_ROWS} most severe of 300 advisory matches" in report
     assert report.count("| npm | lib") == MAX_MARKDOWN_TABLE_ROWS
     assert f"The first {MAX_MARKDOWN_TABLE_ROWS} of 250 manifest declarations" in report
+
+
+def test_findings_report_names_analyzers_whose_findings_were_not_produced():
+    from codespyglass.renderers.markdown import render_findings_report
+
+    complete = render_findings_report(
+        "sample",
+        [],
+        [
+            AnalyzerStatus("git_history", "partial", "git_history timed out after 60 s."),
+            AnalyzerStatus("inventory", "completed", "read 3 files"),
+            AnalyzerStatus("tests_docs", "failed", None),
+        ],
+    )
+
+    assert "## Analyzers with incomplete results" in complete
+    assert "- `git_history` (partial): git\\_history timed out after 60 s." in complete
+    assert "inventory" not in complete
+    assert (
+        "- `tests_docs` (failed): Review the check scope and complete the missing evidence."
+        in complete
+    )
+    assert "## Analyzers with incomplete results" not in render_findings_report("sample", [])

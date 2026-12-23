@@ -11,6 +11,8 @@ from codespyglass.file_classification import (
     category_classifier_metadata,
     classification_fields,
     classify_file,
+    code_origin,
+    counts_as_team_code,
 )
 
 
@@ -145,6 +147,7 @@ def test_categories_partition_all_files_and_reconcile_loc_bytes_and_denominators
         file("third_party/lib.js", "JavaScript", 8),
         file("assets/logo.png", loc=0, binary=True),
         file("custom.opaque", loc=12),
+        file("pkg/testdata/case.go", "Go", 0),
     ]
     rows = aggregate_file_categories(items, system_loc=200)
     assert {row["category"] for row in rows} == set(CATEGORY_LABELS)
@@ -227,3 +230,60 @@ def test_pnpm_branch_lockfiles_keep_yaml_format_and_dependency_purpose(path):
 )
 def test_nearby_pnpm_names_do_not_expand_the_reviewed_lockfile_pattern(path):
     assert classify_file(file(path)).category != "dependency_metadata"
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "tsc/testdata/tests/cases/compiler/enumLiteralsSubtypeReduction.ts",
+        "tsc/testdata/fixtures/compiler/debug.ts",
+        "tsc/testdata/baselines/reference/compiler/functionType.types",
+        "internal/parser/testdata/go.mod",
+        "pkg/TestData/image.png",
+        "src/test_data/sample.py",
+        "lib/test-data/input.json",
+        "testdata/root.go",
+    ],
+)
+def test_test_data_folders_are_fixtures_not_team_code(path):
+    language = "TypeScript" if path.endswith(".ts") else ""
+    selected = classify_file(file(path, language, 10))
+    assert selected.category == "test_fixture"
+    assert selected.category_label == "Test fixture data"
+    assert "test-data folder" in selected.basis
+    assert counts_as_team_code(path) is False
+    assert code_origin(path) == ("team", selected.basis)
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["src/testdatabase.py", "src/test_data_loader.py", "internal/testdata.go", "src/main.go"],
+)
+def test_test_data_names_outside_a_folder_segment_stay_team_code(path):
+    assert classify_file(file(path, "Go", 10)).category != "test_fixture"
+    assert counts_as_team_code(path) is True
+
+
+def test_vendored_and_generated_rules_still_win_inside_test_data():
+    assert classify_file(file("vendor/x/testdata/a.go", "Go", 3)).category == "third_party"
+    assert classify_file(file("testdata/dist/out.min.css", loc=3)).category == "generated_build"
+
+
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [
+        ("src/Latest.java", False),
+        ("src/Contest.cs", False),
+        ("src/Attest.kt", False),
+        ("src/Fastest.java", False),
+        ("src/FooTest.java", True),
+        ("src/FooTests.cs", True),
+        ("src/Test.kt", True),
+        ("src/foo_Test.java", True),
+    ],
+)
+def test_test_class_suffix_needs_a_capital_test_word(path, expected):
+    """#153: production Latest.java must not be graded as a test file."""
+    from codespyglass.file_classification import is_test_path
+
+    assert is_test_path(path) is expected

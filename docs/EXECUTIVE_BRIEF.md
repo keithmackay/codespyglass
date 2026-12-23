@@ -27,7 +27,12 @@ module map, hotspots) stay in `report.html`. When no brief could be built, `repo
    and are listed last; their findings still count toward the overall grade, and the tile says so.
    Each tile below A carries the small text **Click for details**; opening it (the tile is a
    keyboard-focusable disclosure, announced as expanded or collapsed) shows **Best practices**
-   (see [Path to A](#path-to-a)).
+   (see [Path to A](#path-to-a)). A tile tagged **partial** rests on an analysis that did not cover
+   everything; the tag links to its row in the next table.
+   **What was examined** follows: one row per analysis with examined / total, what was skipped and
+   why, and the option that would widen it. A total that is not known (a shallow clone) or that a
+   host only estimated below what was read is never shown as a total. A shallow or partial clone is
+   named above the grade, and on standard error when the scan starts, with the sections it limits.
 3. **What is good** and **Biggest risks**.
 4. **Fix in this order**: a numbered list ordered by severity, then area. Each item opens to show
    why it matters, how to fix it, where to start and a link to the evidence. Findings that ask for
@@ -51,10 +56,11 @@ module map, hotspots) stay in `report.html`. When no brief could be built, `repo
 
 The security tile includes the local secret and cryptography review: `security.exposed_secrets`
 (a live-looking private key or cloud credential is Must fix, the worst level, and the tile takes
-its worst signal)
+its worst signal, raised at most one step by the roll-up credit below)
 and `security.cryptography` (quantum-vulnerable public-key use alone stays at "Improve for best
 practice"). Their fix items read "Rotate exposed credentials and purge them from Git history" (or, without a
-confirmed high or critical pattern, "Check the possible secrets and rotate any real credential") and
+confirmed high or critical pattern, "Check the possible secrets and move any real one to a secret store", at a lower priority and
+without advice to rewrite history) and
 "Replace weak cryptography and plan the post-quantum migration". The brief, like the rest of the
 report, shows file and line locations only, never a credential value. What is read and stored is
 listed in [PRIVACY.md](PRIVACY.md#secrets-and-cryptography-review); the rules and states are in
@@ -68,11 +74,22 @@ biggest risks, and findings in fix order. It still shows no combined score.
 Every statement is labelled by basis. Unlabelled statements are measured counts. **Inferred**
 marks a heuristic. **AI-written** marks model output.
 
-When the AI review ran, its box includes **Recent work, classified (most recent N commits)**: a donut
+When the AI review ran, its box includes **Recent work, classified**: a donut
 chart and key of the model's own sort of recent commit subjects into feature, fix, refactor, test, docs,
 chore and other, followed by **Recent themes**. It is the model's reading of subjects, so it can differ
 from the keyword-based **Fixes versus new work** tile. If the model's counts do not add up to the number
-sent, the section says so and the chart uses the classified total. When this AI chart exists, the
+sent, the section says so and the chart uses the classified total.
+
+It covers the last 90 days, and the heading says how many commits that is, for example "last 90 days:
+1,000 of 9,400 commits sampled". Up to 1,000 subjects are sent, in requests of at most 250. A longer list
+is sampled evenly across the period, so a busy day supplies only its proportional share. A note gives the
+dates covered, and says so when the Git history that was read (a shallow clone, the 20,000-commit limit, a
+stopped read, `--since` or `--until`) does not cover the full 90 days,
+or when the history itself starts inside them. With fewer than 10 commits in the period,
+the newest commits (up to 200) are used and the heading reads "most recent N commits". When some requests
+fail, the task is `partial` and the counts cover the subjects that were classified.
+
+When this AI chart exists, the
 rule-based commit-type chart in **Work mix** is not shown, so the report never shows two type
 charts; the rule-based purpose chart stays.
 
@@ -139,8 +156,8 @@ produced because they read only files already in scope.
 | GitHub delivery evidence | with `--hosted github` (narrow with `--hosted-signals`) | GitHub REST and GraphQL: repository settings, rulesets and branch protection, workflows and runs, checks on merged pull requests and default-branch commits, environments, deployments, releases, security alert lists, community profile, projects and milestones | the same token plus the owner/repository name, the default branch name, workflow ids and fixed read queries to `api.github.com` | counts, shares, durations, dates, enabled flags and GitHub's own enumerations only |
 | Pull requests and work items | off (`--hosted azure-devops`) | Azure DevOps REST API 7.1: pull-request list, pull-request threads (capped), WIQL query and work-items batch | organization, project and repository names, pull-request ids, a work-item query naming the project and excluded types, and a credential (`ADO_TOKEN` personal access token as Basic auth, or an `az account get-access-token` Microsoft Entra token as Bearer) to `dev.azure.com` | counts and durations only |
 | Pipeline and policy evidence | with `--hosted azure-devops` (narrow with `--hosted-signals`) | Azure DevOps branch policies, pipeline definitions and runs, Analytics OData, test runs, approvals and run timelines (sampled), Advanced Security enablement and alerts | the credential plus repository, pipeline and run ids and fixed queries to `dev.azure.com`; OData queries naming Microsoft pipeline, task and test fields, Microsoft deploy task names and a start date to `analytics.dev.azure.com`; repository ids to `advsec.dev.azure.com` | counts, shares, durations, dates and Microsoft task names only |
-| AI review | off (`--llm claude-cli` or `--llm anthropic-api`) | file names, measured values and commit subjects; no source text | relative file paths, module names, sizes, dependency edges, measured values and up to 200 recent commit subjects, to the model provider: Anthropic through the signed-in `claude` CLI, or `api.anthropic.com` with `ANTHROPIC_API_KEY` (never reported; stored only if you save it in CodeSpyglass's owner-only `.env`) | model text, labelled AI-written; `files_excerpted` is 0 |
-| AI review with excerpts | off (`--llm claude-cli --llm-excerpts` or `--llm anthropic-api --llm-excerpts`) | the above plus bounded source excerpts | the above plus excerpts from a few dozen files, with likely credentials masked | model text, labelled AI-written |
+| AI review | off (`--llm claude-cli` or `--llm anthropic-api`) | file names, measured values and commit subjects; no source text | relative file paths, module names, sizes, dependency edges, measured values and up to 1,000 commit subjects from the last 90 days (or the newest 200 if that period has fewer than 10), to the model provider: Anthropic through the signed-in `claude` CLI, or `api.anthropic.com` with `ANTHROPIC_API_KEY` (never reported; stored only if you save it in CodeSpyglass's owner-only `.env`) | model text, labelled AI-written; `files_excerpted` is 0 |
+| AI review with excerpts | off (`--llm claude-cli --llm-excerpts` or `--llm anthropic-api --llm-excerpts`) | the above plus bounded source excerpts | the above plus excerpts from a few dozen files, with likely credentials masked; Jupyter notebooks are never excerpted, because their raw lines can hold cell outputs | model text, labelled AI-written |
 
 Author e-mail addresses are used in memory to count accounts and concentration. No name, e-mail,
 login, branch name, tag name, commit subject, pull-request title or issue title is written to any
@@ -553,7 +570,8 @@ hosted stage by wall-clock time, counted from the start of the stage (pull reque
 included) and applied to every provider. Each GitHub group gets an even share of the time left
 when it starts, and time it does not use passes to the groups after it, so a slow group cannot
 starve the later ones. A group that reaches its share keeps what it read and is `partial`, naming
-"this group's share of the time budget"; the next groups still run and `stopped_by` stays `null`.
+"this group's share of the time budget" with the seconds it used, its share and the time used
+overall; the next groups still run and `stopped_by` stays `null`.
 When the whole budget runs out, no further GitHub request is made: groups already read keep their
 results, the group in progress keeps what it read and is `partial` with a reason naming "the time
 budget (900 seconds, --hosted-max-seconds)", and groups not yet started (or a group whose first
@@ -645,7 +663,7 @@ retried, since a smaller page cannot help. Other errors (any 4xx, and 500) are n
 
 | Group (`--hosted-signals`) | Permission (fine-grained) | Calls | Stored | In the brief |
 |---|---|---|---|---|
-| `branch-policies` | Metadata (Read); Administration (Read) adds classic details | `GET /branches/{default}`, `GET /rules/branches/{default}`, `GET /branches/{default}/protection` only when the branch is protected | required status checks, required approving reviews and count, code-owner review, conversation resolution, signed commits, linear history, force pushes, admin enforcement (classic only), active rule count | Merge-gate signal (shared); Merge gates tile |
+| `branch-policies` | Metadata (Read); Administration (Read) adds classic details | `GET /branches/{default}`, `GET /rules/branches/{default}`, `GET /branches/{default}/protection` only when the branch is protected | required status checks, required approving reviews and count, code-owner review, conversation resolution, signed commits, linear history, force pushes, admin enforcement (classic only), active rule count; `classic_not_permitted` when the branch is protected but its classic details need admin, so it is left out of the merge-gate share (unknown, not ungated) and its Merge gates tile says the settings are not readable | Merge-gate signal (shared); Merge gates tile |
 | `pipelines` | Actions (Read) | `GET /actions/workflows`, `GET /actions/runs?created=A..B` in slices (the whole 365-day window, then halves of any slice over GitHub's 1,000-result limit by days, then hours, then minutes with UTC timestamp ranges, down to one minute; Link pages within each slice), the default-branch runs by `branch=` (sliced the same way) only when a minute was over the limit, `GET /actions/workflows/{id}/runs?per_page=1` for every quiet workflow, log retention (admin, optional) | workflows active, disabled, GitHub-managed; last-run buckets; runs by event; default-branch runs, failed and canceled shares, failure-to-next-success time; queue and run time median and p90 | CI coverage, silent pipelines, default-branch health and recovery (shared); CI workflows and Default branch health tiles |
 | `pr-checks` | Pull requests, Checks and Commit statuses (Read) | one GraphQL query of merged pull requests (50 per page, newest first, paged back to the start of the `pr_checks.window_days` window) with `commits(last:1){statusCheckRollup}`, reviews and review threads | per merged pull request into the default branch: passed, failing, no checks or not finished at merge; fork count; check-app slugs that are product names; `change_path`: the share of the default branch's first-parent commits in the window that a merged pull request put there (from local `git log` in the scanned checkout, with no extra request; `unavailable` with a reason when the checkout is shallow, does not match GitHub, or not every pull request was read) | "Pull requests merge without passing checks"; Checks at merge tile |
 | `reviews` | Pull requests (Read) | the same query | changes requested at merge, unresolved threads, approval-to-merge time, first-time contributor share | "Pull requests merge with open review concerns" |
@@ -770,7 +788,7 @@ groups after it are `unavailable`, each naming the limit (see "Windows and the r
 | **Contents (Read)** | `repo` for private repositories | Recommended optional | published releases and default-branch commit history for the checks above | none noted | yes |
 | **Dependabot alerts (Read)** | `repo` or `security_events` (`public_repo` for public repositories) | Recommended optional | whether Dependabot alerts are on, and open alert counts by severity and age | none noted | yes |
 | **Code scanning alerts (Read)** | `repo` or `security_events` (`public_repo` for public repositories) | Optional | whether code scanning is set up, and open alert counts by severity and age | free on public repositories; private ones need GitHub Code Security | yes |
-| **Secret scanning alerts (Read)** | `repo` or `security_events` | Optional | whether secret scanning is on, and the open alert count (never the secret) | repository admin or security manager; private repositories need GitHub Secret Protection | yes |
+| **Secret scanning alerts (Read)** | `repo` or `security_events` | Optional | whether secret scanning is on, the open alert count and the path and line of each open alert (never the secret) | repository admin or security manager; private repositories need GitHub Secret Protection | yes |
 | **Deployments (Read)** | `repo` or `repo_deployment` | Optional | deployment records per day and environment count, as a cadence estimate | none noted | yes |
 | **Administration (Read)** | `repo` plus the repository admin role | Optional | classic branch-protection details (admin bypass, required reviews), log retention, push protection and Dependabot security updates settings | repository admin; without it CodeSpyglass still reads rulesets and required checks | yes |
 | **Projects (Read)** | `read:project` (add with `gh auth refresh -s read:project`) | Optional | linked project boards: item counts by status group and type, items without a status, oldest not-done item, done items in 90 days, stale not-done items, open issues on a board | not in the GitHub CLI's default scopes (verified live 2026-12-17 on a classic token with `read:project`, user-owned project); fine-grained tokens list Projects for organizations only, so user-owned projects need a classic token | yes |
@@ -801,6 +819,17 @@ status outcomes, past approval waits, flaky tests and coverage values are not co
 | Change hotspots | commits in the last year times the worst function decision score in the file | where the next defect is most likely |
 | Single-author modules | one account made 80% or more of a module's line changes | knowledge concentration by area |
 | Hidden coupling | files in different modules that change together with no import link | duplicated logic or an implicit contract |
+
+**Dates behind these figures.** Contributor and change counts look back from the latest commit that was
+read, not from today, so the report gives the dates next to each period, for example "in the last year
+(2025-12-21 to 2026-12-21)". When the history is shorter than the period, the dates are marked
+**partial** with the reason: older history was not read (commit limit, stopped read, shallow clone or
+`--since`), or the history starts at least a day later. With several repositories, contributor figures
+look back from the latest commit of all of them, and a newer repository beside one that spans the period
+is not partial. Change counts look back from each repository's own latest commit: the module map gives
+each module's dates, and hotspots list the dates per file when they differ. `results.json` holds the
+dates in `insights.delivery.activity_periods`, each hotspot's `period` and each module's
+`change_periods`.
 
 With `--hosted github`: pull-request cycle time, time to first review, share with an independent
 review, share self-merged without review, size, linked issues, open age; issue resolution time,
@@ -1024,7 +1053,11 @@ default number (`over_1000_lines_share`, `unmerged_over_90_days`, `over_500_line
 
 ## Limits
 
-- Grades are a heuristic roll-up for orientation. Each area takes its worst graded signal; the
+- Grades are a heuristic roll-up for orientation. Each area takes its worst graded signal, raised
+  one step (up to A) when it has at least `grade.credit_min_signals` graded signals (3 by default)
+  and at least `grade.credit_healthy_share` of them (60% by default) are B or better. An area
+  graded this way says so next to its headline, naming its worst signal's grade, and
+  `insights.json` records it under the area's `credit`. The
   overall grade is the average of graded areas, held to within two steps of the weakest (by
   default; see [Thresholds](#thresholds)).
 - Thresholds (for example, 20% independent review, 21-day branch tail) are review prompts chosen
