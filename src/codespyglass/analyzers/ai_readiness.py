@@ -631,7 +631,9 @@ def _change_coupling(
             "The scan root is not a Git repository, so commit history was not read.",
             threshold,
         )
-    history = read_change_history(root, (item.path for item in source), since, until)
+    # Tests change with the code they cover; that is not hidden coupling or a hotspot.
+    production = (item.path for item in source if not is_test_path(item.path))
+    history = read_change_history(root, production, since, until)
     if history.reason is not None:
         return _signal("change_coupling", None, history.reason, threshold)
     summary = summarize(history)
@@ -651,7 +653,7 @@ def _change_coupling(
             "change_coupling",
             None,
             f"Too little history to judge: {summary.commits:,} commit(s) changed "
-            f"{summary.files:,} current first-party source file(s); at least {MIN_COMMITS} "
+            f"{summary.files:,} current first-party non-test source file(s); at least {MIN_COMMITS} "
             f"commits and {MIN_FILES} files are needed.{note}",
             threshold,
         )
@@ -679,8 +681,8 @@ def _change_coupling(
     return _signal(
         "change_coupling",
         (hotspot_part + coupling_part) / 2,
-        f"{summary.commits:,} commit(s) changed {summary.files:,} current first-party source "
-        f"file(s); {share:.0%} of them touch the top {len(summary.hotspots)} file(s) "
+        f"{summary.commits:,} commit(s) changed {summary.files:,} current first-party non-test "
+        f"source file(s); {share:.0%} of them touch the top {len(summary.hotspots)} file(s) "
         f"({', '.join(path for path, _ in summary.hotspots[:3])}); {len(pairs)} cross-module "
         f"co-change pair(s) above the support threshold.{note}",
         threshold,

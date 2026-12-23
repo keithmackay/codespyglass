@@ -99,7 +99,7 @@ def test_hotspot_and_cross_module_coupling_are_named(tmp_path):
     # Hotspot share fails outright; two coupled pairs earn half the coupling credit.
     assert signal["status"] == "partial" and signal["points"] == 2.5
     assert "2 cross-module co-change pair(s)" in signal["measurement"]
-    assert "13 commit(s) changed 20" in signal["measurement"]
+    assert "13 commit(s) changed 20 current first-party non-test source" in signal["measurement"]
     assert "100% of them touch the top 1 file(s) (src/alpha/a0.py)" in signal["measurement"]
     assert "support of 5" in signal["threshold"] and "top 1%" in signal["threshold"]
     hotspots, coupling = signal["actions"]
@@ -121,6 +121,19 @@ def test_improvements_list_the_coupling_actions(tmp_path):
     actions = [row for row in section["improvements"] if row["signal"] == "change_coupling"]
     assert len(actions) == 2 and actions[0]["points_available"] == 7.5
     assert not any("coupling" in item.casefold() for item in section["not_measured"])
+
+
+def test_source_and_its_test_changing_together_is_not_coupling(tmp_path):
+    tests = [f"tests/test_a{index}.py" for index in range(10)]
+    repo = _new_repo(tmp_path / "repo", ALPHA + BETA + tests)
+    # Each source file changes with its test in 6 commits, above the coupling support.
+    for stamp in range(1, 61):
+        index = stamp % 10
+        _commit(repo, [ALPHA[index], tests[index]] if index < 5 else [BETA[index]], stamp)
+    signal = _signal(repo)
+    assert signal["status"] == "met"
+    assert "0 cross-module co-change pair(s)" in signal["measurement"]
+    assert "tests/" not in signal["measurement"]
 
 
 def test_mass_commits_are_ignored_and_reported(tmp_path):
