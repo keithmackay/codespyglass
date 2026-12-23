@@ -659,7 +659,7 @@ def structure_signals(
     notes = _module_graph_notes(non_production, layering)
     layering_examples = [
         {
-            "path": f"{note['source']} → {note['target']}",
+            "path": f"{note['source']} → {(note.get('folders') or [note['target']])[0]}",
             "detail": f"layering note, not graded: {note['imports']} production import(s) of a "
             "tooling folder"
             + (f", e.g. {note['examples'][0]['from']}" if note.get("examples") else ""),

@@ -272,6 +272,7 @@ def test_production_imports_of_a_tooling_folder_are_a_layering_note_not_a_cycle(
     assert "layering note, not graded" in flow.detail
     assert f"for example {note['source']} → scripts/)" in flow.detail
     assert any("layering note" in example["detail"] for example in flow.examples)
+    assert any(example["path"].endswith("→ scripts/") for example in flow.examples)
 
 
 def test_nested_tools_packages_in_a_source_root_are_not_layering_notes(tmp_path):

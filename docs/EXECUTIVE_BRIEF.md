@@ -965,8 +965,9 @@ Cycles, and the architecture grade they drive, are computed over production code
 import is classified by its importing file: test (test folders and `*.test.*`/`*.spec.*` names),
 build configuration (`vite.config.*`, `vitest.config.*`, `webpack.config.*`, `rollup.config.*`,
 `jest.config.*`, `eslint.config.*`, `next.config.*` and similar), tooling (any file under a
-`scripts/` or `tools/` folder, at any depth, unless that folder sits inside an application source
-root: `src/`, `app/`, `lib/`, `pkg/`, `static/`, `frontend/` or `backend/`) or production. An edge closes a cycle only when at
+`scripts/` or `tools/` folder, at any depth, unless that folder sits inside an application
+source root: `src/`, `app/`, `lib/`, `pkg/`, `static/`, `frontend/` or `backend/`) or
+production. An edge closes a cycle only when at
 least one production file carries it. Edges carried only by tests, build configuration and
 tooling stay on the map and in `module_graph.edges` (each with a `roles` count and examples
 marked by `role`), are counted under `module_graph.non_production_edges`, and add one line to
