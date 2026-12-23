@@ -77,6 +77,41 @@ def test_legacy_encrypted_headers_before_the_payload_are_allowed():
     assert [rule for rule, _, _ in _rules(text)] == ["SECRET-PRIVATE-KEY-001"]
 
 
+def _match(text: str, path: str = "src/keys.txt"):
+    matches = scan_secret_lines(text.splitlines(), path, rules=secret_rules(), salt=SALT)
+    return [(match.rule_id, match.line, match.likely_placeholder) for match in matches]
+
+
 def test_header_with_a_placeholder_or_no_body_stays_a_placeholder():
     for text in (PKCS8_HEADER, f"{PKCS8_HEADER}\nYOUR_KEY_HERE\n{PKCS8_FOOTER}"):
-        assert _rules(text, "docs/setup.txt") == [("SECRET-PRIVATE-KEY-001", 1, False)]
+        assert _match(text) == [("SECRET-PRIVATE-KEY-001", 1, True)]
+
+
+@pytest.mark.parametrize(
+    ("prefix", "suffix"),
+    [("#", ""), ("--", ""), ("|", ""), ("", "\\"), ("", "&#xA;"), ("    ", "\r")],
+)
+def test_payload_wrapped_in_comments_or_continuations_is_still_live(prefix, suffix):
+    body = synthetic_secrets().pem_body
+    text = "\n".join([prefix + RSA_HEADER + suffix, *(prefix + line + suffix for line in body)])
+    assert _match(text) == [("SECRET-PRIVATE-KEY-001", 1, False)]
+
+
+def test_payload_split_into_short_chunks_is_still_live():
+    joined = "".join(synthetic_secrets().pem_body)
+    chunks = [joined[index : index + 24] for index in range(0, 240, 24)]
+    rewrapped = "\n".join([PKCS8_HEADER, *chunks, PKCS8_FOOTER])
+    assert _match(rewrapped) == [("SECRET-PRIVATE-KEY-001", 1, False)]
+    java = "\n".join([f'String key = "{PKCS8_HEADER}\\n" +', *(f'    "{c}" +' for c in chunks)])
+    assert _match(java, "src/Keys.java") == [("SECRET-PRIVATE-KEY-001", 1, False)]
+
+
+def test_pgp_armor_headers_do_not_count_against_the_lookahead():
+    header = "-----BEGIN PGP " + PRIVATE + " KEY BLOCK-----"
+    armor = ["Version: GnuPG v2", *(f"Comment: note {index}" for index in range(10)), ""]
+    text = "\n".join([header, *armor, *synthetic_secrets().pem_body])
+    assert _match(text) == [("SECRET-PRIVATE-KEY-001", 1, False)]
+
+
+def test_history_hunk_with_only_header_and_footer_stays_a_placeholder():
+    assert _match(f"{PKCS8_HEADER}\n{PKCS8_FOOTER}") == [("SECRET-PRIVATE-KEY-001", 1, True)]

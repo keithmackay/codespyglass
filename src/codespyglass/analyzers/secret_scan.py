@@ -48,16 +48,21 @@ _HUNK = re.compile(r"^@@ -\S+ \+(\d+)")
 _FILE_NAME_VALUE = re.compile(
     r"(?i)^[\w.-]+\.(?:json|ya?ml|toml|txt|md|py|js|ts|pem|key|crt|cfg|ini|xml|html?|csv|lock|env|sh)$"
 )
-# A key block's base64 payload: 32+ characters of the base64 alphabet with at least one
-# digit, "+" or "/", so a long identifier or word is not taken for key material.
-_KEY_PAYLOAD = re.compile(r"^(?=[A-Za-z0-9+/]*[0-9+/])[A-Za-z0-9+/]{32,}={0,2}$")
-# Splits a line into tokens at whitespace, string-literal quoting and escaped newlines, so
-# a key embedded in source ("MIIE...\n" + "...") still shows its payload. "+" is part of
-# the base64 alphabet, so concatenation splits on the whitespace around it.
-_PAYLOAD_SEPARATORS = re.compile(r"\\[nr]|[\s\"'`,;()\[\]{}<>]+")
-# Lines after a key header that may hold its payload: RFC 1421 and OpenPGP armor headers
-# (Proc-Type, DEK-Info, Version) and a blank line can come first.
+# A run of key material inside a line: 16+ base64 characters mixing upper case, lower case
+# and a digit, "+" or "/". It is searched for, not matched whole, so a key in a comment
+# ("#MIIE..."), a continuation ("MIIE...\\") or a string literal still shows its payload,
+# while code such as encoder.encodeToString(key.getEncoded()) does not.
+_KEY_PAYLOAD = re.compile(
+    r"(?=[A-Za-z0-9+/]*[A-Z])(?=[A-Za-z0-9+/]*[a-z])(?=[A-Za-z0-9+/]*[0-9+/])[A-Za-z0-9+/]{16,}"
+)
+# Armor headers (RFC 1421 Proc-Type and DEK-Info, OpenPGP Version and Comment) and blank
+# lines can come before the payload; they do not count against the lookahead.
+_ARMOR_HEADER = re.compile(r"^[\s#*/|>;-]*[A-Za-z][A-Za-z0-9-]*:\s")
+_KEY_FOOTER = re.compile(r"-----END [A-Z0-9 ]+-----")
+# Lines after a key header, not counting armor headers and blank lines, that may hold its
+# payload before the header is taken as a reference to the format.
 KEY_BODY_LOOKAHEAD_LINES = 8
+_KEY_BODY_MAX_LINES = 64
 
 HistoryState = Literal[
     "completed",
@@ -268,16 +273,31 @@ def _accept_value(rule: SecretRule, match: re.Match[str], value: str, rules: Sec
     return True
 
 
-def has_key_payload(rest_of_line: str, following: Sequence[str]) -> bool:
+def has_key_payload(following: Sequence[str]) -> bool:
     """Whether a key header is followed by base64 key material, not only referenced by name.
 
     Code that parses or writes key files names the header in a string literal
     (``line.startsWith("-----BEGIN RSA PRIVATE KEY-----")``) with no key after it.
     """
-    for line in (rest_of_line, *following):
-        if any(_KEY_PAYLOAD.match(token) for token in _PAYLOAD_SEPARATORS.split(line)):
+    counted = 0
+    for line in following[:_KEY_BODY_MAX_LINES]:
+        if _KEY_PAYLOAD.search(_KEY_FOOTER.split(line, maxsplit=1)[0]):
             return True
+        if _KEY_FOOTER.search(line):
+            return False
+        if not line.strip() or _ARMOR_HEADER.match(line):
+            continue
+        counted += 1
+        if counted >= KEY_BODY_LOOKAHEAD_LINES:
+            return False
     return False
+
+
+def _bare_footers(lines: Sequence[str]) -> bool:
+    """Whether every non-blank line is only a key footer, as in a diff hunk that changed
+    the header and footer of a key whose body is unchanged context."""
+    stripped = [line.strip() for line in lines if line.strip()]
+    return bool(stripped) and all(_KEY_FOOTER.fullmatch(line) for line in stripped)
 
 
 def scan_secret_lines(
@@ -317,16 +337,18 @@ def scan_secret_lines(
             if rule.require_key_body:
                 line_end = text.find("\n", match.end())
                 rest = text[match.end() : len(text) if line_end < 0 else line_end]
-                lookahead = lines[position + 1 : position + 1 + KEY_BODY_LOOKAHEAD_LINES]
-                if has_key_payload(rest, ()):
+                rest = _KEY_FOOTER.split(rest, maxsplit=1)[0]
+                if has_key_payload([rest]):
                     # The whole block is on one line, as in a string literal with "\n".
                     following = [rest]
-                elif not has_key_payload("", lookahead):
+                elif not has_key_payload(lines[position + 1 : position + 1 + _KEY_BODY_MAX_LINES]):
                     # A header with nothing after it, or with a placeholder body, stays a
                     # placeholder finding; a header followed only by code is a reference
                     # to the format, not a key, and is not reported.
                     body = "".join(part.strip() for part in following)
-                    if body and not looks_like_placeholder(body, rules.placeholder_markers):
+                    if _bare_footers(following):
+                        following = []
+                    elif body and not looks_like_placeholder(body, rules.placeholder_markers):
                         continue
             if rule.following_lines:
                 body = "".join(part.strip() for part in following)
