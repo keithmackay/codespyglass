@@ -52,6 +52,7 @@ from codespyglass.discovery import (
 )
 from codespyglass.file_classification import TEST_PARTS, TEST_PATH, classify_file
 from codespyglass.file_classification import is_dockerfile_name as _is_dockerfile_name
+from codespyglass.orm_snapshots import is_orm_schema_snapshot
 from codespyglass.path_globs import matches_glob, matches_glob_subtree
 
 CONTRACT_VERSION = "1.0"
@@ -522,7 +523,9 @@ def walk_folders(
             if not stat.S_ISREG(metadata.st_mode):
                 continue
             lines: int | None = None
-            if metadata.st_size <= MAX_LINE_FILE_BYTES and metadata.st_size <= budget:
+            if is_orm_schema_snapshot(file_relative):
+                lines = 0  # Generated schema snapshots add no LOC, as in the inventory (#205).
+            elif metadata.st_size <= MAX_LINE_FILE_BYTES and metadata.st_size <= budget:
                 try:
                     lines = _count_lines(path, metadata.st_size)
                     budget -= metadata.st_size

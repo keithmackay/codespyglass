@@ -122,6 +122,7 @@ from codespyglass.optional_tools import (
     DEFAULT_TOOL_MAX_FILES,
     validate_tool_limits,
 )
+from codespyglass.orm_snapshots import without_schema_snapshot_loc
 from codespyglass.priorities import build_priority_assessments, refresh_exposed_secrets
 from codespyglass.reachability_tools import relevant_reachability_tools
 from codespyglass.remediation import build_remediation_plan
@@ -476,7 +477,8 @@ def collect_inventory(
             inventory.append(inventory_file(discovered.path, resolved_root))
         except OSError:
             unreadable.append(discovered.relative_path)
-    return inventory, unreadable
+    # Generated ORM schema snapshots keep their row but add no LOC (#205).
+    return [without_schema_snapshot_loc(item) for item in inventory], unreadable
 
 
 @_with_declared_vendored

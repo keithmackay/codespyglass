@@ -20,6 +20,7 @@ from codespyglass.languages.source_origin import (
     classify_source_origin,
     declared_vendored_patterns,
 )
+from codespyglass.orm_snapshots import ORM_SCHEMA_SNAPSHOT_BASIS, is_orm_schema_snapshot
 
 _CONTAINER_BUILD_NAMES = ("dockerfile", "containerfile")
 # A `Dockerfile.<variant>` whose variant (or its last dotted part) is one of these
@@ -593,6 +594,8 @@ def classify_file(item: FileInventory) -> FileClassification:
         return result("third_party", reason or "Conventional third-party directory path.")
     if origin == "generated":
         return result("generated_build", reason or "Conventional generated artifact filename/path.")
+    if is_orm_schema_snapshot(path):
+        return result("generated_build", ORM_SCHEMA_SNAPSHOT_BASIS)
     if (
         directories & _GENERATED_DIRS
         or filename.endswith(
@@ -796,6 +799,7 @@ def category_classifier_metadata() -> dict[str, Any]:
         "limitations": [
             "Categories and formats are descriptive heuristics, not verified authorship, runtime use or parser support.",
             "Generated and third-party filename/path conventions take precedence over other purposes. Binary/asset flags precede manifest/documentation/source categories.",
+            "Generated ORM migration schema snapshots (Drizzle Kit meta/ snapshots and journal, Drift drift_schemas/ dumps, matched by folder and filename together) are generated/build output and report LOC 0 in every total.",
             "Paths declared with --vendored are third-party unless a generated/build convention matches first; the declaration is the user's, not a verified provenance.",
             "Source-code LOC excludes configuration/data, dependency/project metadata, documentation, generated/vendor artifacts, assets/binaries and unrecognized files; it is not an analyzer coverage denominator.",
         ],

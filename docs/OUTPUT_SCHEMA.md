@@ -257,6 +257,18 @@ The complete evidence browser filters inventory by category and lists largest
 files first. Older imported JSON remains readable with explicit missing
 classification labels rather than being reclassified as genuine unknowns.
 
+Generated ORM migration schema snapshots are `generated_build`, with their own
+`classification_basis`, and like binaries they add no LOC: the row keeps its measured
+`total_lines`, `blank_lines` and `bytes`, with `loc` 0, so headline, category,
+language and project LOC, the pre-flight folder tree and the setup's vendored-folder
+suggestions leave them out. The rule needs the tool's folder layout and its generated
+filename together: Drizzle Kit `<drizzle|migrations>/meta/<number>_snapshot.json` and
+`<drizzle|migrations>/meta/_journal.json`, and Drift `drift_schema_v<number>.json`
+anywhere under a `drift_schemas/` folder. Hand-written migration SQL and code, and
+JSON that matches only the folder or only the filename, keep their usual category.
+A Drizzle output folder with another name is not recognized. Conventional vendor
+folders still take precedence.
+
 ## Suggested and declared vendored folders
 
 `vendored_candidates` is a list of folders that look like upstream copies, largest first. Each row has `path`, `pattern` (a glob for exactly that folder), `files`, `loc`, `share_of_lines` (a fraction of all inventoried non-blank lines, or null), `confidence` (`high`, `medium`, `low`), `decision` (`undecided` or `declared_vendored`) and `signals` (`id`, `label`, `strong`, `detail`, `path`). It is a suggestion: file categories and origins do not depend on it. The `vendored_candidates` analyzer status says whether the check was complete or skipped, so an empty list alone is not a "none found" result.
