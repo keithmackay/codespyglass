@@ -11,6 +11,8 @@ from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 from codespyglass.sonarqube import COVERAGE_LABELS, TOOL_ID, empty_block
+from codespyglass.sonarqube_own_checks import LABELS as OWN_CHECK_LABELS
+from codespyglass.sonarqube_own_checks import STATES as OWN_CHECK_STATES
 
 _STATUS = {
     "completed": "Completed",
@@ -223,6 +225,7 @@ def render_sonarqube_html(
             )
         out.append("</tbody></table></div>")
         _html_languages(block, out, escape)
+        _html_own_checks(block, out, escape)
         _html_issues(block, out, escape)
         conditions = [item for item in gate.get("conditions") or [] if isinstance(item, Mapping)]
         if conditions:
@@ -295,6 +298,77 @@ def _html_languages(
             + "</td></tr>"
         )
     out.append("</tbody></table></div>")
+
+
+def _own_check_rows(block: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    """Per-language own-check counts for the files SonarQube skipped (#300)."""
+    own = block.get("own_checks")
+    if not isinstance(own, Mapping) or own.get("status") != "compared":
+        return []
+    return [row for row in own.get("languages") or [] if isinstance(row, Mapping)]
+
+
+_OWN_CHECK_NOTE = (
+    "CodeSpyglass's own checks (complexity metrics and a few security checks) are much "
+    "lighter than SonarQube's rules. The paths are listed in results.json under "
+    "sonarqube.own_checks."
+)
+
+
+def _count(value: object) -> str:
+    return f"{value:,}" if type(value) is int else "Not counted"
+
+
+def _html_own_checks(
+    block: Mapping[str, Any], out: list[str], escape: Callable[[object], str]
+) -> None:
+    rows = _own_check_rows(block)
+    if not rows:
+        return
+    out.append(
+        '<div class="ext-table-wrap" tabindex="0" role="group" aria-label="Files SonarQube '
+        "did not analyse\"><table><caption>Files SonarQube did not analyse: what CodeSpyglass's "
+        'own checks examined</caption><thead><tr><th scope="col">Language</th>'
+        '<th scope="col">Files SonarQube skipped</th>'
+        + "".join(
+            f'<th scope="col">{escape(OWN_CHECK_LABELS[state])} (CodeSpyglass)</th>'
+            for state in OWN_CHECK_STATES
+        )
+        + "</tr></thead><tbody>"
+    )
+    for row in rows[:60]:
+        out.append(
+            "<tr><th scope='row'>"
+            + escape(str(row.get("language") or "Unknown"))
+            + "</th><td>"
+            + escape(_count(row.get("files")))
+            + "</td>"
+            + "".join(f"<td>{escape(_count(row.get(state)))}</td>" for state in OWN_CHECK_STATES)
+            + "</tr>"
+        )
+    out.append(f"</tbody></table></div><p>{escape(_OWN_CHECK_NOTE)}</p>")
+
+
+def _markdown_own_checks(block: Mapping[str, Any]) -> list[str]:
+    rows = _own_check_rows(block)
+    if not rows:
+        return []
+    header = " | ".join(f"{OWN_CHECK_LABELS[state]} (CodeSpyglass)" for state in OWN_CHECK_STATES)
+    lines = [
+        "",
+        "Files SonarQube did not analyse, and what CodeSpyglass's own checks examined:",
+        "",
+        f"| Language | Files SonarQube skipped | {header} |",
+        "|---|---:|" + "---:|" * len(OWN_CHECK_STATES),
+    ]
+    for row in rows[:60]:
+        lines.append(
+            f"| {_cell(str(row.get('language') or 'Unknown'))} | {_count(row.get('files'))} | "
+            + " | ".join(_count(row.get(state)) for state in OWN_CHECK_STATES)
+            + " |"
+        )
+    lines.extend(["", _OWN_CHECK_NOTE])
+    return lines
 
 
 def _html_issues(block: Mapping[str, Any], out: list[str], escape: Callable[[object], str]) -> None:
@@ -439,6 +513,7 @@ def render_sonarqube_markdown(block: Mapping[str, Any] | None) -> list[str]:
                     f"{COVERAGE_LABELS.get(str(row.get('coverage')), 'Unknown')} | "
                     f"{ncloc if type(ncloc) is int else 'Not measured'} |"
                 )
+        lines.extend(_markdown_own_checks(block))
         total, rows = _issue_total(block)
         lines.extend(
             [

@@ -1905,7 +1905,9 @@ def write_scan(
     optional_started = perf_counter()
     if external_tools:
         from codespyglass.optional_tools import run_optional_tools
+        from codespyglass.sonarqube_own_checks import states_from_analyses
 
+        own_states = states_from_analyses(language_results)
         external_runs, external_error, external_failure = run_selected(
             "external_tools",
             lambda: _folder_scoped(
@@ -1919,6 +1921,7 @@ def write_scan(
                     include_hidden=include_hidden,
                     max_files=tool_max_files,
                     max_bytes=tool_max_bytes,
+                    own_states=own_states,
                 ),
             ),
             [

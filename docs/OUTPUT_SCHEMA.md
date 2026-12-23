@@ -96,10 +96,10 @@ clean results or contribute to native CodeSpyglass grades. OSV uses its existing
 advisory/license evidence rather than duplicating findings. See [native tool
 profiles](NATIVE_TOOLS.md).
 
-## SonarQube contract 1.0
+## SonarQube contract 1.1
 
 When `--extra-tool sonarqube` is selected, results.json adds
-`sonarqube_contract_version: "1.0"` and a top-level `sonarqube` block
+`sonarqube_contract_version: "1.1"` and a top-level `sonarqube` block
 ([schema](../schemas/sonarqube-section-v1.schema.json)); the matching
 `external_tool_runs` entry (`tool_id: "sonarqube"`) keeps only the run summary and
 has no findings. The block holds SonarQube's own values, never CodeSpyglass grades:
@@ -127,6 +127,17 @@ has no findings. The block holds SonarQube's own values, never CodeSpyglass grad
 - `languages`: per language, the selected-file count, coverage state
   (`analysed_from_source`, `analysed_without_binaries`, `skipped_needs_build`,
   `not_in_community_build`, `measured_only`) and SonarQube's lines of code;
+- `own_checks` (added in 1.1): for the files SonarQube did not analyse (languages
+  not in Community Build, and C#/VB.NET that need a build), how CodeSpyglass's own
+  language checks treated them. `status` is `compared`, or `not_compared` when no
+  CodeSpyglass language results were available. Each `languages` row has the
+  language, its SonarQube coverage state, the file count, counts of files
+  `parsed`, `partly_parsed` (small unreadable regions excluded), `not_parsed`
+  (read but malformed, unsupported, past the parser deadline, or SQL with no
+  dialect selected) and `not_examined`, and the `paths` in each state, at most
+  `path_limit` (100) per state, with `paths_complete` saying whether every path is
+  listed. Paths and counts only, never file contents. These checks are much lighter
+  than SonarQube's rules;
 - `issues`: complete `total` and facet counts (`by_severity` on the `impact` or
   `legacy` scale, `by_type`, `by_software_quality`, `by_language`), `top_rules` (up
   to 20), and at most `row_limit` (100) `rows`, most severe first, each with rule
