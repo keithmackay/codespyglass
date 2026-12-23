@@ -146,10 +146,8 @@ def test_inventory_keeps_counting_text_assets_and_text_that_mentions_signatures(
     notes = tmp_path / "notes.md"
     notes.write_bytes(b"Files start with %PDF- when they are PDFs.\n")
 
-    assert (inventory_file(svg, tmp_path).is_binary, inventory_file(svg, tmp_path).loc) == (
-        False,
-        3,
-    )
+    svg_item = inventory_file(svg, tmp_path)
+    assert (svg_item.is_binary, svg_item.loc) == (False, 3)
     assert inventory_file(model, tmp_path).loc == 3
     assert inventory_file(notes, tmp_path).loc == 1
 
