@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
+from codespyglass.analyzers.notebook import count_notebook, is_notebook
 from codespyglass.discovery import detect_language
 
 
@@ -17,6 +18,8 @@ class FileInventory:
     total_lines: int
     bytes: int
     is_binary: bool = False
+    # How ``loc`` was measured when it is not every nonblank physical line (notebooks).
+    loc_basis: str | None = None
 
 
 def inventory_file(path: Path, root: Path) -> FileInventory:
@@ -31,6 +34,17 @@ def inventory_file(path: Path, root: Path) -> FileInventory:
             total_lines=0,
             bytes=len(data),
             is_binary=True,
+        )
+    if is_notebook(path.name):
+        counted = count_notebook(data)
+        return FileInventory(
+            path=path.relative_to(root).as_posix(),
+            language=counted.language,
+            loc=counted.loc,
+            blank_lines=counted.blank_lines,
+            total_lines=counted.total_lines,
+            bytes=len(data),
+            loc_basis=counted.basis,
         )
     text = data.decode("utf-8", errors="replace")
     lines = text.splitlines()
