@@ -475,7 +475,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--llm",
         choices=list(LLM_PROVIDERS),
         help="opt in to AI interpretation of modules, hotspots and findings; sends file paths, "
-        "measured values and commit subjects to the selected provider (no source text unless "
+        "measured values, commit subjects and the credential-masked text of agent guide files "
+        "(AGENTS.md, CLAUDE.md and similar) to the selected provider (no source code unless "
         "--llm-excerpts is also given)",
     )
     scan.add_argument(

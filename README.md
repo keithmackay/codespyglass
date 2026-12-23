@@ -31,7 +31,7 @@ The launchers install a verified, pinned runtime and locked dependencies into yo
 
 ## Privacy at a glance
 
-- Local by default. Online features are opt-in, and each one is documented with what it sends: OSV.dev and deps.dev (dependency names and versions), `--hosted` (read-only requests to GitHub or Azure DevOps), `--llm` (file paths, measured values and commit subjects; source excerpts only with `--llm-excerpts`) and the public-website checks.
+- Local by default. Online features are opt-in, and each one is documented with what it sends: OSV.dev and deps.dev (dependency names and versions), `--hosted` (read-only requests to GitHub or Azure DevOps), `--llm` (file paths, measured values, commit subjects and the agent guide files for the AI readiness commentary; source excerpts only with `--llm-excerpts`) and the public-website checks.
 - Developer identities are pseudonymized or encrypted. Scanned source text and credentials are not copied into ordinary report artifacts.
 - Reports can still reveal paths, dependency versions and repository structure. Read the [privacy guidance](docs/PRIVACY.md) before emailing or uploading one.
 
@@ -440,7 +440,10 @@ codespyglass scan PATH --output OUT --llm anthropic-api --llm-model claude-haiku
 This sends relative file paths, module names, sizes, dependency edges, measured values and up to
 1,000 commit subjects from the last 90 days (or the newest 200 if that period has fewer than 10).
 Commit subjects are not source code but can contain names or ticket text. Security triage is
-skipped in this mode.
+skipped in this mode. When the AI readiness section runs, the text of the agent guide files
+(`AGENTS.md`, `CLAUDE.md` and similar, credentials masked, at most 36,000 characters) is also sent
+for an unscored commentary on whether the guide is clear, current and complete; see
+[privacy](docs/PRIVACY.md#ai-review-of-the-agent-guide-opt-in).
 
 **Level 2: add bounded source excerpts.**
 

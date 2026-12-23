@@ -8,6 +8,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
+from codespyglass.analyzers.ai_readiness import agent_guide_paths, read_agent_guide
 from codespyglass.analyzers.secret_corroboration import corroborate, host_source
 from codespyglass.analyzers.secrets_crypto import secret_coverage_gaps
 from codespyglass.file_classification import counts_as_team_code, is_test_path
@@ -392,7 +393,12 @@ def build_insights(
             summary = (model.get("modules") or {}).get(module["id"])
             if summary:
                 module["model_summary"] = summary
-    return {
+    guide_review = (
+        _agent_guide_review(root, files, provider, llm_cache_dir)
+        if provider is not None and isinstance(payload.get("ai_readiness"), Mapping)
+        else None
+    )
+    result = {
         "version": CONTRACT_VERSION,
         "status": "completed",
         "brief": brief,
@@ -408,3 +414,23 @@ def build_insights(
         "llm": model,
         "thresholds": thresholds.report(),
     }
+    if guide_review is not None:
+        # Moved into the ai_readiness block by the scan; never left in `insights`.
+        result["ai_readiness_guide_review"] = guide_review
+    return result
+
+
+def _agent_guide_review(
+    root: Path,
+    files: Sequence[Mapping[str, Any]],
+    provider: llm.LlmProvider,
+    cache_dir: Path | None,
+) -> dict[str, Any]:
+    """The model's commentary on the agent guides the AI readiness section already read."""
+    paths = agent_guide_paths(root, (str(row.get("path") or "") for row in files))
+    return llm.review_agent_guides(
+        provider,
+        [(path, read_agent_guide(root, path)) for path in paths],
+        root=root,
+        cache_dir=cache_dir or llm.default_cache_dir(),
+    )

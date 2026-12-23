@@ -535,7 +535,9 @@ def _choose_ai_review(
     tell(
         "AI review sends relative file paths, module names, sizes, measured values and up to "
         "1,000 commit subjects from the last 90 days (or the newest 200 if that period has fewer "
-        "than 10) to the provider you choose. Measured results are unchanged."
+        "than 10) to the provider you choose. When the AI readiness section runs, it also sends "
+        "the text of agent guide files such as AGENTS.md and CLAUDE.md, with likely credentials "
+        "masked. Measured results are unchanged."
     )
     default = (saved_profile.ai_provider if saved_profile else None) or "claude-cli"
     while True:

@@ -28,7 +28,11 @@ from codespyglass.advisory_exceptions import (
 )
 from codespyglass.advisory_fixes import ready_to_apply, with_usage
 from codespyglass.analyzer_reasons import record_reasons
-from codespyglass.analyzers.ai_readiness import analyze_ai_readiness
+from codespyglass.analyzers.ai_readiness import (
+    GUIDE_REVIEW_CONTRACT_VERSION,
+    analyze_ai_readiness,
+    with_guide_review,
+)
 from codespyglass.analyzers.application_layers import (
     LayerClassification,
     classify_application_layers,
@@ -2018,6 +2022,11 @@ def write_scan(
     if insights is not None:
         enriched = json.loads(serialized_results)
         dependency_usage = insights.pop("dependency_usage", None)
+        guide_review = insights.pop("ai_readiness_guide_review", None)
+        if ai_readiness is not None and guide_review is not None:
+            ai_readiness = with_guide_review(ai_readiness, guide_review)
+            enriched["ai_readiness"] = ai_readiness
+            enriched["ai_readiness_contract_version"] = GUIDE_REVIEW_CONTRACT_VERSION
         enriched["insights"] = insights
         host = host_source(insights.get("hosted"))
         if host is not None:  # the same comparison the brief was built from

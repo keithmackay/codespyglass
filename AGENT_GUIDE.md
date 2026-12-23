@@ -391,7 +391,7 @@ Each repository needs its own `origin` remote on Azure DevOps Services; one with
 
 Show the exact command (it holds no secrets) and a short plain summary of what will be sent where. For example:
 
-> I will scan `/path/to/target` and save the report in `/Users/you/codespyglass-reports/target-2026-12-18`, outside the project. Contributor names become generic labels. Package names and versions go to OSV.dev and deps.dev. GitHub is contacted with your signed-in `gh` token to read pull-request timing; no source code is sent. The AI review sends file paths, measurements and recent commit subjects, but no source text, to Claude. Nothing else leaves your machine. Shall I run it?
+> I will scan `/path/to/target` and save the report in `/Users/you/codespyglass-reports/target-2026-12-18`, outside the project. Contributor names become generic labels. Package names and versions go to OSV.dev and deps.dev. GitHub is contacted with your signed-in `gh` token to read pull-request timing; no source code is sent. The AI review sends file paths, measurements, recent commit subjects and the text of the agent guide files (AGENTS.md, CLAUDE.md and similar, likely credentials masked), but no source code, to Claude. Nothing else leaves your machine. Shall I run it?
 
 Wait for a clear yes. If anything changes, rebuild the command and confirm again.
 
