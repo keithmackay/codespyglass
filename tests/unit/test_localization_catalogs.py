@@ -4,6 +4,7 @@ import pytest
 
 from codespyglass.analyzers.inventory import FileInventory
 from codespyglass.file_classification import CATEGORY_LABELS, classify_file, counts_as_team_code
+from codespyglass.insights.work_estimate import TOOL_GENERATED_TYPES
 from codespyglass.languages.source_origin import classify_source_origin
 from codespyglass.subprojects import build_project_composition
 
@@ -84,7 +85,8 @@ def test_localization_catalogs_leave_source_loc_and_form_their_own_language_row(
         "backend/open_webui/static/swagger-ui/swagger-ui-bundle.js",
         "public/js/main.bundle.js",
         "static/vendor.bundle.mjs",
-        "web/App-Bundle.CJS",
+        "web/public/App-Bundle.CJS",
+        "web/app.Bundle.js",
     ],
 )
 def test_bundled_javascript_is_generated_not_team_source(path):
@@ -98,7 +100,22 @@ def test_bundled_javascript_is_generated_not_team_source(path):
 
 
 @pytest.mark.parametrize(
-    "path", ["src/bundle.js", "src/bundler.js", "src/bundles/index.js", "src/rebundle.js"]
+    "path",
+    [
+        "src/bundle.js",
+        "src/bundler.js",
+        "src/bundles/index.js",
+        "src/rebundle.js",
+        "src/cart/product-bundle.js",
+        "scripts/create-bundle.js",
+    ],
 )
 def test_files_merely_mentioning_bundle_stay_project_source(path):
     assert classify_source_origin(path) == ("project", None)
+
+
+@pytest.mark.parametrize(
+    "path", ["src/lib/i18n/locales/de-DE/translation.json", "locales/en.jsonc", "i18n/fr.json5"]
+)
+def test_tool_generated_preset_still_covers_json_translation_catalogs(path):
+    assert classify_file(file(path)).file_format in TOOL_GENERATED_TYPES

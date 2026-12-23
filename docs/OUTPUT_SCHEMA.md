@@ -211,8 +211,8 @@ filename/path/binary-flag rules, not verified authorship or runtime use.
 `.xliff`, `.arb`, `.strings`) and JSON, YAML, TOML or properties files in an
 `i18n`, `l10n`, `locale(s)`, `translation(s)` or `lang(s)` folder; the latter
 get a `<format> localization catalog` file format, so they form their own row in
-the language breakdown. JavaScript named `*.bundle.js` or `*-bundle.js` is
-generated bundler output, like `*.min.js`. The classifier never reads source
+the language breakdown. JavaScript named `*.bundle.js`, or `*-bundle.js` in a `static`, `public`,
+`wwwroot` or `assets` folder, is generated bundler output, like `*.min.js`. The classifier never reads source
 contents. Raw file/LOC/byte totals are preserved, including zero-line binaries.
 
 System and project composition add `categories`, `source_loc`, `source_files`

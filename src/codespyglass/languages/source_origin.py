@@ -19,6 +19,8 @@ from codespyglass.path_globs import matches_glob_subtree
 SourceOrigin = Literal["project", "generated", "vendor", "unknown"]
 _SCRIPT_SUFFIXES = {".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx"}
 _VENDOR_DIRECTORIES = {"node_modules", "vendor", "third_party", "third-party", "3rdparty"}
+# Folders that serve prebuilt files; a ``*-bundle.js`` there is a shipped bundle.
+_STATIC_ASSET_DIRECTORIES = {"static", "public", "wwwroot", "assets"}
 _AUTHOR_DIRECTORIES = {"src", "source", "test", "tests", "spec", "specs"}
 DECLARED_VENDORED_REASON = "Declared vendored path (--vendored)."
 # Relative globs the user declared as vendored upstream copies, for the scan in progress.
@@ -132,8 +134,14 @@ def classify_source_origin(path: str) -> tuple[SourceOrigin, str | None]:
         return "generated", "Recognized .NET/NuGet/MSBuild output path or artifact name."
     if filename.endswith((".min.js", ".min.mjs", ".min.cjs")):
         return "generated", "Explicit minified JavaScript filename."
-    if re.search(r"[.-]bundle\.(?:js|mjs|cjs)$", filename):
-        return "generated", "Conventional bundled JavaScript filename (*.bundle.js, *-bundle.js)."
+    if re.search(r"\.bundle\.(?:js|mjs|cjs)$", filename) or (
+        re.search(r"-bundle\.(?:js|mjs|cjs)$", filename)
+        and any(part in _STATIC_ASSET_DIRECTORIES for part in directories)
+    ):
+        return (
+            "generated",
+            "Conventional bundled JavaScript filename (*.bundle.js, or *-bundle.js in a static-asset folder).",
+        )
     if filename.endswith(
         (
             ".g.cs",
