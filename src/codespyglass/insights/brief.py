@@ -202,6 +202,13 @@ def primary_hosted(hosted: Mapping[str, Any] | None) -> Mapping[str, Any] | None
     return max(rows, key=lambda row: row["pull_requests"].get("total", 0), default=None)
 
 
+def _inline_tests_hidden(tests: Mapping[str, Any], t: Thresholds) -> bool:
+    """True when most source commits change Rust, whose inline tests a file list cannot see."""
+    source = tests.get("source_commits") or 0
+    rust = tests.get("rust_source_commits") or 0
+    return bool(source) and rust / source >= t.number("tests.inline_language_share")
+
+
 def delivery_signals(
     delivery: Mapping[str, Any] | None,
     hosted: Mapping[str, Any] | None,
@@ -462,7 +469,10 @@ def delivery_signals(
             f"{_pct(share)} of {tests['source_commits']} commits that change source code also "
             "change a test file."
         )
-        if share < t.number("tests.share_rare"):
+        # Rust unit tests live inline in the source file (#225), so a low share there
+        # says nothing about testing: only the strength below is still raised.
+        hidden = _inline_tests_hidden(tests, t)
+        if share < t.number("tests.share_rare") and not hidden:
             signals.append(
                 Signal(
                     "testing",
@@ -478,7 +488,7 @@ def delivery_signals(
                     target=tests_target,
                 )
             )
-        elif share < t.number("tests.share_some"):
+        elif share < t.number("tests.share_some") and not hidden:
             signals.append(
                 Signal(
                     "testing",
@@ -1139,13 +1149,23 @@ def shop_profile(
     tests = aggregate.get("test_discipline") or {}
     if tests.get("source_commits"):
         share = tests.get("share") or 0.0
+        hidden = _inline_tests_hidden(tests, t)
         tile(
             "tests",
             "Tests change with code",
             _pct(share),
             f"Of {tests['source_commits']} commits that change source code, this share also "
-            "changes a test file.",
-            "bad"
+            "changes a test file."
+            + (
+                f" {tests.get('rust_source_commits')} of them change Rust source, whose unit "
+                "tests usually sit inline in the same file under #[cfg(test)], so this share "
+                "undercounts them and is not graded."
+                if hidden
+                else ""
+            ),
+            "neutral"
+            if hidden
+            else "bad"
             if share < t.number("tests.share_rare")
             else "warn"
             if share < t.number("tests.share_some")

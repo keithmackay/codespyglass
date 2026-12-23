@@ -66,6 +66,13 @@ _PROFILE_COUNTS = {
 }
 
 
+_INLINE_TESTS_NOTE = (
+    "Heuristic. Needs `tests.min_source_commits` source-changing commits. Not raised when at "
+    "least `tests.inline_language_share` of them change Rust source, whose unit tests sit "
+    "inline in the same file."
+)
+
+
 def _letter(level: int) -> str:
     return GRADES[level]
 
@@ -725,7 +732,7 @@ def _flow_rules() -> list[SignalRule]:
                 "Share of source-changing commits that also change a test is below "
                 f"{_share(t.number('tests.share_rare'))}."
             ),
-            "Heuristic. Needs `tests.min_source_commits` source-changing commits.",
+            _INLINE_TESTS_NOTE,
         ),
         SignalRule(
             "testing",
@@ -735,7 +742,7 @@ def _flow_rules() -> list[SignalRule]:
                 f"Share is at least {_share(t.number('tests.share_rare'))} and below "
                 f"{_share(t.number('tests.share_some'))}."
             ),
-            "Heuristic. Needs `tests.min_source_commits` source-changing commits.",
+            _INLINE_TESTS_NOTE,
         ),
         SignalRule(
             "testing",
