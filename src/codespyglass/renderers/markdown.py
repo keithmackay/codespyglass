@@ -195,6 +195,64 @@ def _priority_sections(assessments: Sequence[PriorityAssessment]) -> list[str]:
     return lines
 
 
+# report.md lists at most this many subprojects per table (#174), as report.html does.
+# A large monorepo has hundreds; every project stays in results.json and evidence.html.
+MAX_REPORT_PROJECTS = 30
+
+
+def _largest_projects(structure: dict[str, Any]) -> list[dict[str, Any]]:
+    """The projects with the most nonblank lines, in their original order."""
+    projects = list(structure.get("projects", []))
+    if len(projects) <= MAX_REPORT_PROJECTS:
+        return projects
+    ranked = sorted(
+        range(len(projects)), key=lambda index: (-int(projects[index].get("loc") or 0), index)
+    )
+    keep = set(ranked[:MAX_REPORT_PROJECTS])
+    return [project for index, project in enumerate(projects) if index in keep]
+
+
+def _has_priorities(project: dict[str, Any]) -> bool:
+    return any(row.get("priority_assessments") for row in project.get("language_metrics", []))
+
+
+def _prioritized_projects(projects: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Projects with language priorities; past the cap, the most urgent ones (#174).
+
+    Up to the cap every such project is kept in its original order. Past it, projects
+    rank by how many red, then orange, yellow and light-green ratings they have (more
+    first); best-practice and "Needs evidence" ratings do not raise a project's rank.
+    """
+    candidates = [index for index, project in enumerate(projects) if _has_priorities(project)]
+    if len(candidates) <= MAX_REPORT_PROJECTS:
+        return [projects[index] for index in candidates]
+
+    def rank(index: int) -> tuple[int, ...]:
+        levels = Counter(
+            assessment.get("level")
+            for row in projects[index].get("language_metrics", [])
+            for assessment in row.get("priority_assessments", [])
+        )
+        return (*(-levels[level] for level in (1, 2, 3, 4)), index)
+
+    keep = sorted(candidates, key=rank)[:MAX_REPORT_PROJECTS]
+    return [projects[index] for index in keep]
+
+
+def _project_overflow(shown: int, total: int, ranking: str) -> list[str]:
+    if total <= shown:
+        return []
+    return [
+        "",
+        (
+            f"Showing {shown} of {total} subprojects, {ranking}. Every subproject is in "
+            "evidence.html (Project / application composition) and in results.json under "
+            "project_structure.projects; --report-layout subprojects or both writes one report "
+            "per subproject."
+        ),
+    ]
+
+
 def _composition_sections(structure: dict[str, Any]) -> list[str]:
     lines = [
         "## 1. Composition",
@@ -265,7 +323,9 @@ def _composition_sections(structure: dict[str, Any]) -> list[str]:
             "|---|---|---:|---:|---:|---:|",
         ]
     )
-    for project in structure.get("projects", []):
+    all_projects = structure.get("projects", [])
+    shown_projects = _largest_projects(structure)
+    for project in shown_projects:
         grouped = group_composition_formats(
             project.get("languages", []),
             system_loc=structure.get("loc", 0),
@@ -277,7 +337,7 @@ def _composition_sections(structure: dict[str, Any]) -> list[str]:
             lines.append(
                 f"| {_table_cell(str(project['name']))} ({_inline_code(str(project['path']))}) | {_table_cell(str(language['language']))} | {language['files']} | {_table_cell(format_kloc(language['loc']))} | {language['percentage']:.2f}% | {language['percentage_of_system']:.2f}% |"
             )
-    for project in structure.get("projects", []):
+    for project in shown_projects:
         grouped = group_composition_formats(
             project.get("languages", []),
             system_loc=structure.get("loc", 0),
@@ -301,6 +361,7 @@ def _composition_sections(structure: dict[str, Any]) -> list[str]:
                 f"| {_table_cell(str(row['language']))} | {row['files']} | {_table_cell(format_kloc(row['loc']))} | {row['percentage']:.2f}% | {row['percentage_of_system']:.2f}% |"
             )
         lines.extend(["", "</details>"])
+    lines.extend(_project_overflow(len(shown_projects), len(all_projects), "largest first"))
     lines.extend(
         [
             "",
@@ -310,11 +371,12 @@ def _composition_sections(structure: dict[str, Any]) -> list[str]:
             "|---|---|---:|---:|---:|",
         ]
     )
-    for project in structure.get("projects", []):
+    for project in shown_projects:
         for row in project.get("categories", []):
             lines.append(
                 f"| {_table_cell(str(project['name']))} | {_table_cell(str(row['label']))} | {row['files']} | {_table_cell(format_kloc(row['loc']))} | {row['percentage']:.2f}% |"
             )
+    lines.extend(_project_overflow(len(shown_projects), len(all_projects), "largest first"))
     return lines + [""]
 
 
@@ -338,19 +400,24 @@ def _language_metric_sections(structure: dict[str, Any]) -> list[str]:
         "| Scope | Language | Project files completed / selected | Project functions | Max decision score | Max function lines | Max nesting | Source candidates |",
         "|---|---|---:|---:|---:|---:|---:|---:|",
     ]
+    all_projects = structure.get("projects", [])
+    shown_projects = _largest_projects(structure)
+    overall = ("Overall", structure.get("language_metrics", []))
     metric_scopes = [
-        ("Overall", structure.get("language_metrics", [])),
-        *[
-            (project["name"], project.get("language_metrics", []))
-            for project in structure.get("projects", [])
-        ],
+        overall,
+        *[(project["name"], project.get("language_metrics", [])) for project in shown_projects],
     ]
     for title, rows in metric_scopes:
         for row in rows:
             lines.append(
                 f"| {_table_cell(str(title))} | {_table_cell(str(row['name']))} | {row['project_files_completed']}/{row['project_files_total']} | {_metric_text(row, 'project_functions')} | {_metric_text(row, 'branching_max')} | {_metric_text(row, 'function_length_max')} | {_metric_text(row, 'nesting_max')} | {_metric_text(row, 'project_security_candidates')} |"
             )
-    for title, rows in metric_scopes:
+    lines.extend(_project_overflow(len(shown_projects), len(all_projects), "largest first"))
+    prioritized = _prioritized_projects(all_projects)
+    for title, rows in [
+        overall,
+        *[(project["name"], project.get("language_metrics", [])) for project in prioritized],
+    ]:
         assessed = [
             (row, assessment) for row in rows for assessment in row.get("priority_assessments", [])
         ]
@@ -369,6 +436,14 @@ def _language_metric_sections(structure: dict[str, Any]) -> list[str]:
             lines.append(
                 f"| {_table_cell(str(language['name']))} | {_table_cell(str(assessment['title']))} | {_table_cell(_priority_label(assessment.get('level')))} | {_table_cell(format_line_prose(str(assessment['summary'])))} {_table_cell(str(assessment['action']))} |"
             )
+    with_priorities = sum(1 for project in all_projects if _has_priorities(project))
+    lines.extend(
+        _project_overflow(
+            len(prioritized),
+            with_priorities,
+            "with language-specific priorities, most urgent first",
+        )
+    )
     return lines + [""]
 
 
