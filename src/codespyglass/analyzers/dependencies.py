@@ -148,7 +148,7 @@ def _requirements(
     """
     seen = _seen if _seen is not None else {relative}
     found: list[Dependency] = []
-    for line in _requirement_lines(path.read_text(encoding="utf-8", errors="replace")):
+    for line in _requirement_lines(path.read_text(encoding="utf-8-sig", errors="replace")):
         include = _INCLUDE_OPTION.match(line)
         if include is None:
             record = _requirement_line(line, relative)
@@ -167,7 +167,7 @@ def _requirements(
             continue  # Already read: a loop or a repeated include.
         elif joined not in in_scope:
             reason = "missing or outside the scan scope"
-        elif len(seen) > MAX_REQUIREMENT_INCLUDES:
+        elif len(seen) - 1 >= MAX_REQUIREMENT_INCLUDES:
             reason = "include limit reached"
         else:
             root = path.parents[len(PurePosixPath(relative).parts) - 1]

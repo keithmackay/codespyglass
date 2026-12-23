@@ -230,3 +230,20 @@ def test_license_visibility_names_unpinned_packages_as_coverage_gaps():
     )
     details = [example.detail for example in assessment.examples]
     assert details == ["numpy (unpinned): no exact version to look up a license for."]
+
+
+def test_a_byte_order_mark_does_not_drop_the_first_requirement(tmp_path):
+    (tmp_path / "requirements.txt").write_bytes("numpy\nrequests==2.0\n".encode("utf-8-sig"))
+    records, errors, _notes = _read(tmp_path)
+    assert records == {("numpy", "", "unpinned"), ("requests", "==2.0", "declared")}
+    assert errors == []
+
+
+def test_include_limit_reads_at_most_the_documented_number_of_files(tmp_path, monkeypatch):
+    monkeypatch.setattr("codespyglass.analyzers.dependencies.MAX_REQUIREMENT_INCLUDES", 2)
+    _write(tmp_path, "requirements.txt", "-r a.txt\n-r b.txt\n-r c.txt\n")
+    for name in ("a", "b", "c"):
+        _write(tmp_path, f"{name}.txt", f"pkg-{name}\n")
+    records, _errors, notes = _read(tmp_path)
+    assert {name for name, _v, _k in records} == {"pkg-a", "pkg-b"}
+    assert len(notes) == 1
