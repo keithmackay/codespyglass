@@ -24,6 +24,7 @@ from codespyglass.analyzers.application_layers import (
 from codespyglass.analyzers.complexity import analyze_python_complexity
 from codespyglass.analyzers.data_layer import analyze_data_layer
 from codespyglass.analyzers.dependencies import (
+    UNREAD_MARKER,
     Dependency,
     discover_dependencies,
     is_supported_manifest,
@@ -347,12 +348,23 @@ def _developer_window(report: Mapping[str, Any]) -> str:
 
 
 def _dependency_inventory_message(
-    in_scope: int, skipped_hidden: int, skipped_other: int, parse_errors: int
+    in_scope: int,
+    skipped_hidden: int,
+    skipped_other: int,
+    parse_errors: int,
+    unread: Sequence[str] = (),
 ) -> str | None:
-    """Count-only scope statement for the dependency inventory status."""
+    """Scope statement for the dependency inventory status; `unread` names lockfiles in a
+    format that is deliberately not read (their packages are missing from the inventory)."""
     parts: list[str] = []
-    if parse_errors:
-        parts.append(f"{parse_errors} manifest parse error(s).")
+    if parse_errors - len(unread):
+        parts.append(f"{parse_errors - len(unread)} manifest parse error(s).")
+    if unread:
+        shown = ", ".join(unread[:3]) + (f" and {len(unread) - 3} more" if len(unread) > 3 else "")
+        parts.append(
+            f"{len(unread)} lockfile(s) not read (binary bun.lockb: {shown}); their packages are "
+            "not inventoried."
+        )
     if in_scope:
         parts.append(f"{in_scope} manifest(s) in scope.")
     elif not (skipped_hidden or skipped_other):
@@ -1025,18 +1037,34 @@ def write_scan(
         ),
     ) = dependency_result
     if dependency_errors:
+        # A recognised lockfile format that is deliberately not read (a binary bun.lockb) says
+        # why, so its packages are never presented as covered (#185).
+        unread = [error for error in dependency_errors if f": {UNREAD_MARKER}" in error]
+        unparsed = len(dependency_errors) - len(unread)
+        summary_parts = []
+        if unparsed:
+            summary_parts.append(f"{unparsed} supported manifest(s) could not be parsed")
+        if unread:
+            summary_parts.append(
+                f"{len(unread)} lockfile(s) in a format that is not read, so their packages "
+                "are not inventoried"
+            )
         process_findings.append(
             Finding(
                 id="DEPENDENCY-PARSE-001",
                 category="dependencies",
                 title="Some dependency manifests could not be parsed",
-                summary=f"{len(dependency_errors)} supported manifest(s) could not be parsed; review the analyzer status.",
+                summary="; ".join(summary_parts) + "; review the analyzer status.",
                 evidence=[
-                    Evidence(kind="manifest_parse_error", detail=error.split(":", 1)[0])
+                    Evidence(
+                        kind="manifest_not_read" if error in unread else "manifest_parse_error",
+                        detail=error.split(":", 1)[0],
+                    )
                     for error in dependency_errors
                 ],
                 limitations=[
-                    "No package manager was run; only static manifest parsing is performed."
+                    "No package manager was run; only static manifest parsing is performed.",
+                    *sorted({error.split(f": {UNREAD_MARKER}", 1)[1] for error in unread}),
                 ],
             )
         )
@@ -1391,6 +1419,11 @@ def write_scan(
                 manifests_skipped_hidden,
                 manifests_skipped_other,
                 len(dependency_errors),
+                [
+                    error.split(":", 1)[0]
+                    for error in dependency_errors
+                    if f": {UNREAD_MARKER}" in error
+                ],
             ),
         ),
         vulnerability_error
