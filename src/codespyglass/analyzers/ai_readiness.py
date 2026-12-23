@@ -735,9 +735,11 @@ def _test_run_time(root: Path, items: Sequence[FileInventory]) -> dict[str, Any]
         []
         if fraction == 1.0
         else [
-            f"Cut the test run in {where} (now {format_duration(seconds)}) below "
-            f"{FAST_TEST_SECONDS // 60} minutes, or document a fast subset an agent can run "
-            "after each change."
+            (
+                f"Cut the test run in {where} (now {format_duration(seconds)}) below "
+                f"{FAST_TEST_SECONDS // 60} minutes, or document a fast subset an agent can "
+                "run after each change."
+            )
         ]
     )
     others = len(times.folders) - 1
