@@ -15,17 +15,36 @@ from typing import Literal
 ReportLayout = Literal["overall", "subprojects", "both"]
 ActivityView = Literal["separate", "aggregate"]
 AiDelivery = Literal["auto", "yes", "no"]
-MAX_PREFERENCE_BYTES = 8 * 1024
+MAX_PREFERENCE_BYTES = 64 * 1024
+MAX_FOLDER_PATTERNS = 100
+MAX_PATTERN_LENGTH = 1000
 
 
 class ProjectPreferencesError(ValueError):
     """A saved reporting choice could not be safely read or written."""
 
 
+def _valid_patterns(value: object) -> bool:
+    return (
+        isinstance(value, (list, tuple))
+        and len(value) <= MAX_FOLDER_PATTERNS
+        and all(
+            isinstance(item, str)
+            and item.strip()
+            and len(item) <= MAX_PATTERN_LENGTH
+            and item.isprintable()
+            for item in value
+        )
+    )
+
+
 @dataclass(frozen=True)
 class ProjectPreferences:
     report_layout: ReportLayout
     activity_view: ActivityView
+    # Relative globs the person declared vendored or excluded for this project.
+    vendored: tuple[str, ...] = ()
+    excludes: tuple[str, ...] = ()
     ai_delivery: AiDelivery = "auto"
 
     def __post_init__(self) -> None:
@@ -115,8 +134,19 @@ def load_project_preferences(root: Path) -> ProjectPreferences | None:
         raise ProjectPreferencesError("saved project preferences contain invalid JSON") from exc
     if (
         not isinstance(value, dict)
-        or set(value) - {"ai_delivery"} != {"schema_version", "report_layout", "activity_view"}
+        or not {"schema_version", "report_layout", "activity_view"} <= set(value)
+        or set(value)
+        - {
+            "schema_version",
+            "report_layout",
+            "activity_view",
+            "vendored",
+            "excludes",
+            "ai_delivery",
+        }
         or value.get("ai_delivery", "auto") not in ("auto", "yes", "no")
+        or not _valid_patterns(value.get("vendored", []))
+        or not _valid_patterns(value.get("excludes", []))
         or value.get("schema_version") != "1.0"
         or not isinstance(value.get("report_layout"), str)
         or not isinstance(value.get("activity_view"), str)
@@ -127,6 +157,8 @@ def load_project_preferences(root: Path) -> ProjectPreferences | None:
     return ProjectPreferences(
         value["report_layout"],
         value["activity_view"],
+        tuple(value.get("vendored", ())),
+        tuple(value.get("excludes", ())),
         ai_delivery=value.get("ai_delivery", "auto"),
     )
 
@@ -137,9 +169,21 @@ def save_project_preferences(root: Path, preferences: ProjectPreferences) -> Pat
         raise ProjectPreferencesError("saved project preferences must not be a symbolic link")
     if path.exists() and not stat.S_ISREG(path.stat().st_mode):
         raise ProjectPreferencesError("saved project preferences must be a regular file")
-    content = {"schema_version": "1.0", **asdict(preferences)}
+    if not _valid_patterns(preferences.vendored) or not _valid_patterns(preferences.excludes):
+        raise ProjectPreferencesError(
+            "folder patterns cannot be saved: use at most "
+            f"{MAX_FOLDER_PATTERNS} printable patterns of up to {MAX_PATTERN_LENGTH} characters"
+        )
+    # Folder choices and default ai_delivery are omitted when empty/default so files stay compact and readable by earlier versions.
+    document = {
+        "schema_version": "1.0",
+        **{key: value for key, value in asdict(preferences).items() if value},
+    }
     if preferences.ai_delivery == "auto":
-        del content["ai_delivery"]  # the default stays readable by earlier versions
+        document.pop("ai_delivery", None)
+    content = json.dumps(document, indent=2, ensure_ascii=False) + "\n"
+    if len(content.encode("utf-8")) > MAX_PREFERENCE_BYTES:
+        raise ProjectPreferencesError("project preferences exceed the size limit")
     temporary: str | None = None
     try:
         path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -151,7 +195,7 @@ def save_project_preferences(root: Path, preferences: ProjectPreferences) -> Pat
             )
         descriptor, temporary = tempfile.mkstemp(prefix=".preferences-", dir=path.parent)
         with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
-            stream.write(json.dumps(content, indent=2) + "\n")
+            stream.write(content)
             stream.flush()
             os.fsync(stream.fileno())
         os.replace(temporary, path)

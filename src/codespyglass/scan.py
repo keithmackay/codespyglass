@@ -134,6 +134,11 @@ from codespyglass.sql_dialect_inference import (
     selection_findings,
 )
 from codespyglass.subprojects import SubprojectDiscovery, discover_subprojects
+from codespyglass.vendored_candidates import (
+    VendoredSuggestions,
+    find_vendored_candidates,
+    folder_decisions,
+)
 
 OUTPUT_FILES = (
     "report.html",
@@ -473,6 +478,7 @@ def write_scan(
     insight_options: InsightOptions | None = None,
     sibling_links: Sequence[SiblingReportLink] = (),
     vendored: tuple[str, ...] = (),
+    folder_notes: Mapping[str, str] | None = None,
     tool_max_files: int = DEFAULT_TOOL_MAX_FILES,
     tool_max_bytes: int = DEFAULT_TOOL_MAX_BYTES,
     lookup_timeout: int = DEFAULT_LOOKUP_TIMEOUT_SECONDS,
@@ -542,6 +548,7 @@ def write_scan(
         "vulnerability_lookup": ("dependencies", "licenses"),
         "composition_graph": ("composition", "architecture"),
         "external_tools": ("extras",),
+        "vendored_candidates": ("composition", "quality", "repository"),
     }
     not_requested: set[str] = set()
 
@@ -638,6 +645,7 @@ def write_scan(
             scan_kwargs={
                 "excludes": excludes,
                 "vendored": vendored,
+                "folder_notes": folder_notes,
                 "include_hidden": include_hidden,
                 "force": force,
                 "identity_seed": identity_seed,
@@ -784,6 +792,29 @@ def write_scan(
             if not folder_selection.metric_file(item.path)
             and purpose_kinds(item.path) & {"ci", "infrastructure"}
         ]
+
+    def vendored_suggestions() -> VendoredSuggestions:
+        # Every file is read, so a folder declared vendored (and so unchecked) keeps its
+        # evidence in the report. An undeclared folder that is already unchecked (by
+        # default, a flag or a remembered choice) feeds no code metric and is not listed.
+        found = find_vendored_candidates(
+            root, all_items, repositories=repo_paths, vendored=vendored
+        )
+        if folder_selection is None:
+            return found
+        return replace(
+            found,
+            rows=[
+                row
+                for row in found.rows
+                if row["decision"] != "undecided"
+                or folder_selection.state_for(str(row["path"])).checked
+            ],
+        )
+
+    suggestions, suggestions_error, suggestions_failure = run_selected(
+        "vendored_candidates", vendored_suggestions, VendoredSuggestions()
+    )
     sql_parsed = selected_sections is None or wanted("security", "architecture")
 
     def language_packs() -> tuple[list[SourceAnalysis], list[Finding], SqlDialectSelection]:
@@ -1231,6 +1262,7 @@ def write_scan(
         failure
         for failure in (
             inventory_failure,
+            suggestions_failure,
             language_failure,
             repository_failure,
             complexity_failure,
@@ -1301,6 +1333,12 @@ def write_scan(
                 if unreadable_files
                 else f"{len(items)} file(s) inventoried."
             ),
+        ),
+        suggestions_error
+        or AnalyzerStatus(
+            name="vendored_candidates",
+            status="partial" if suggestions.notes else "completed",
+            message=suggestions.message(),
         ),
         repository_error or AnalyzerStatus(name="repository_hygiene", status="completed"),
         license_error or AnalyzerStatus(name="project_license_files", status="completed"),
@@ -1476,6 +1514,7 @@ def write_scan(
         if include_hidden
         else sum(admitted_by_convention(item.path) for item in all_items),
         conventional_ci_files_excluded=excluded_ci_files,
+        folder_decisions=folder_decisions(vendored, excludes, suggestions.rows, folder_notes or {}),
     )
     analyzers.extend(
         analyzer_statuses(
@@ -1770,6 +1809,7 @@ def write_scan(
         scan_timing=scan_timing,
         run_contact=run_contact,
         secrets_crypto=secrets_crypto.section,
+        vendored_candidates=suggestions.rows,
     )
     folder_selection_data: dict[str, Any] | None = None
     if folder_selection is not None:
@@ -1841,6 +1881,7 @@ def write_scan(
                 insights=insights,
                 sibling_links=sibling_links,
                 dependency_usage=dependency_usage,
+                vendored_candidates=suggestions.rows,
             ),
             False,
         ),
@@ -1872,6 +1913,7 @@ def write_scan(
                 work_mix_estimate=((insights or {}).get("delivery") or {}).get("work_mix_estimate"),
                 insights=insights,
                 secrets_crypto=secrets_crypto.section,
+                vendored_candidates=suggestions.rows,
                 folder_selection=folder_selection_data,
                 ai_attribution=ai_attribution_data,
             ),

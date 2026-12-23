@@ -42,8 +42,8 @@ def default_guided_folder_selection(request, monkeypatch):
     from codespyglass import setup_wizard
     from codespyglass.folder_selection import FolderChoices, build_folder_selection
 
-    def accept_defaults(root, ask, tell):
-        return FolderChoices(), build_folder_selection(root)
+    def accept_defaults(root, ask, tell, *, excludes=(), vendored=(), suggestions=None):
+        return FolderChoices(), build_folder_selection(root, excludes=excludes, vendored=vendored)
 
     monkeypatch.setattr(setup_wizard, "guided_folder_choices", accept_defaults)
 
