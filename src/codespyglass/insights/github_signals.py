@@ -1175,8 +1175,8 @@ def _span_note(read: _RunWindow, today: date, covered_days: int) -> str:
     else:
         total = f" of the {read.total:,} GitHub reported"
     bound = (
-        f" GitHub's total_count appears to stop at {TOTAL_COUNT_CEILING:,} for one query, so "
-        "that total is a lower bound."
+        " That total is a lower bound: a GitHub total_count it rests on was capped (counts "
+        f"appear to stop at {TOTAL_COUNT_CEILING:,} for one query)."
         if read.total_at_least and isinstance(read.total, int)
         else ""
     )

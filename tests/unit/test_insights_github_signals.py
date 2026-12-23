@@ -2922,8 +2922,8 @@ def test_a_capped_total_count_is_a_lower_bound_never_an_exact_denominator(tmp_pa
     assert "GitHub reported" not in pipelines["reason"]
     assert f"of at least {window['runs_total']:,} GitHub counted" in pipelines["reason"]
     assert pipelines["reason"].endswith(
-        "GitHub's total_count appears to stop at 2,500 for one query, so that total is a "
-        "lower bound."
+        "That total is a lower bound: a GitHub total_count it rests on was capped (counts "
+        "appear to stop at 2,500 for one query)."
     )
     record = pipelines["coverage"][0]
     assert record["matched_at_least"] is True and record["matched"] == 6301
@@ -2931,6 +2931,9 @@ def test_a_capped_total_count_is_a_lower_bound_never_an_exact_denominator(tmp_pa
     from codespyglass.hosted_coverage import sentence_of
 
     assert sentence_of(record | {"sentence": None}) == record["sentence"]
+    from test_hosted_coverage import _validate_schema
+
+    _validate_schema([record])
 
 
 def test_an_uncapped_total_stays_exact(tmp_path):
