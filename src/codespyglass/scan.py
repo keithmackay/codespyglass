@@ -32,6 +32,7 @@ from codespyglass.analyzers.frontend_accessibility import analyze_frontend_acces
 from codespyglass.analyzers.git_history import analyze_git_history_detail
 from codespyglass.analyzers.inventory import FileInventory, inventory_file
 from codespyglass.analyzers.license_files import analyze_license_files
+from codespyglass.analyzers.notebook import notebook_inventory_note
 from codespyglass.analyzers.observability import analyze_observability_standards
 from codespyglass.analyzers.osv_scanner import (
     DEFAULT_LOOKUP_TIMEOUT_SECONDS,
@@ -1300,7 +1301,8 @@ def write_scan(
                 "file(s) could not be read and are omitted from the inventory."
                 if unreadable_files
                 else f"{len(items)} file(s) inventoried."
-            ),
+            )
+            + notebook_inventory_note((item.path, item.loc_basis) for item in items),
         ),
         repository_error or AnalyzerStatus(name="repository_hygiene", status="completed"),
         license_error or AnalyzerStatus(name="project_license_files", status="completed"),
