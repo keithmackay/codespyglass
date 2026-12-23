@@ -56,6 +56,8 @@ A match whose advisory names no fixed release counts one level less severe than 
 | D | The lowest artifact reports 20% to less than 50%, or conventional tests and usable coverage evidence are both absent. |
 | F | The lowest valid supplied line-coverage artifact reports less than 20%. |
 
+Content repositories are not graded on testing. When no test-path clue and no coverage artifact is found, documentation makes up at least 90% of all nonblank lines and classified source code is under 1,000 lines, this metric is not applicable: it carries no grade, states the measured shares as its reason, and the Testing area is left out of the overall grade. The commit-based test-share signals are set aside with it. A project with more source code, or any test or coverage evidence, is graded as usual however much documentation it has.
+
 ### Build and test automation (`delivery.ci_evidence`)
 
 | Grade | Criterion |
@@ -1063,7 +1065,7 @@ These signals come from Git history, hosted pull-request and issue data, Azure D
 
 ## How grades roll up
 
-Each signal has a level from 1 (F) to 5 (A). An area takes the level of its worst signal. If the area has at least 3 graded signals and at least 60% of them are level 4 or 5, it earns one level above its worst signal, up to A. An area with no graded signal shows `?` and is left out, never assumed healthy.
+Each signal has a level from 1 (F) to 5 (A). An area takes the level of its worst signal. If the area has at least 3 graded signals and at least 60% of them are level 4 or 5, it earns one level above its worst signal, up to A. An area with no graded signal shows `?` and is left out, never assumed healthy. An area whose metric does not apply to the project (Testing in a content repository, see [test coverage evidence](#test-coverage-evidence-testingcoverage_evidence)) shows `N/A` with the measured reason and is left out the same way.
 
 The overall grade is the average level of the graded areas, rounded to the nearest level and held to at most 2 levels above the weakest graded area.
 

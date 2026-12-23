@@ -402,6 +402,7 @@ def _overall_path_to_a(brief: Mapping[str, Any]) -> str:
         for row in path.get("raise") or []
     )
     missing = path.get("unmeasured_areas") or []
+    not_applicable = path.get("not_applicable_areas") or []
     return (
         '<details class="to-a-overall"><summary>'
         + _toggle_label("To reach A overall")
@@ -412,6 +413,12 @@ def _overall_path_to_a(brief: Mapping[str, Any]) -> str:
             f"<p>Not measured: {_e(', '.join(str(item) for item in missing))}. "
             f"{_e(path.get('note') or '')}</p>"
             if missing
+            else ""
+        )
+        + (
+            "<p>Not applicable to this project, so left out of the grade: "
+            f"{_e(', '.join(str(item) for item in not_applicable))}.</p>"
+            if not_applicable
             else ""
         )
         + "</details>"
@@ -426,10 +433,12 @@ def _scorecard(brief: Mapping[str, Any]) -> str:
         title = str(area.get("title") or "")
         show_grade = area.get("show_grade", True) is not False
         if show_grade:
-            spoken = f"grade {grade}" if grade else "not graded"
+            na = bool(area.get("not_applicable_reason")) and not grade
+            spoken = f"grade {grade}" if grade else "not applicable" if na else "not graded"
+            shown = grade or ("N/A" if na else "?")
             letter = (
                 f'<span class="score-letter {_grade_class(grade)}" role="img" '
-                f'aria-label="{_e(title)}: {_e(spoken)}">{_e(grade or "?")}</span>'
+                f'aria-label="{_e(title)}: {_e(spoken)}">{_e(shown)}</span>'
             )
         else:
             letter = ""

@@ -25,6 +25,12 @@ module map, hotspots) stay in `report.html`. When no brief could be built, `repo
    out of the overall grade; it is never assumed healthy. **Code health** and **Dependencies** show
    their measured content without a letter grade (in `report.md` the grade column shows a dash)
    and are listed last; their findings still count toward the overall grade, and the tile says so.
+   **Testing** shows `N/A`, with the measured reason as its headline, in a content repository: no
+   test-path clue or coverage artifact, documentation at least 90% of all nonblank lines and
+   classified source code under 1,000 lines. It is left out of the overall grade like an
+   unmeasured area, and the commit-based test-share signals are set aside with it; a measured
+   signal such as published pipeline test results still grades the area. A project above either
+   bound is graded as before, however much documentation it has (#160).
    Each tile below A carries the small text **Click for details**; opening it (the tile is a
    keyboard-focusable disclosure, announced as expanded or collapsed) shows **Best practices**
    (see [Path to A](#path-to-a)). A tile tagged **partial** rests on an analysis that did not cover

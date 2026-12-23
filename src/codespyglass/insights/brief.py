@@ -805,17 +805,21 @@ def _best_practice(item: Mapping[str, Any]) -> str | None:
 
 def _priority_signals(
     priorities: Sequence[Mapping[str, Any]],
-) -> tuple[list[Signal], list[str], list[dict[str, Any]]]:
+) -> tuple[list[Signal], list[str], list[dict[str, Any]], dict[str, str]]:
     from codespyglass.renderers.priority_dashboard import priority_anchor
 
     signals: list[Signal] = []
     unmeasured: list[str] = []
     unmeasured_by_area: list[dict[str, Any]] = []
+    not_applicable: dict[str, str] = {}
     for item in priorities:
         metric_id = str(item.get("metric_id"))
         area = _area_for(metric_id)
         level = item.get("level")
         if item.get("kind") not in {None, "product"} or area is None:
+            continue
+        if item.get("not_applicable_reason") and level is None:
+            not_applicable[area] = str(item["not_applicable_reason"])
             continue
         if not isinstance(level, int):
             unmeasured.append(f"{item.get('title')}: {item.get('summary')}")
@@ -849,7 +853,7 @@ def _priority_signals(
                 target=_best_practice(item),
             )
         )
-    return signals, unmeasured, unmeasured_by_area
+    return signals, unmeasured, unmeasured_by_area, not_applicable
 
 
 _GATE_PARTS = {
@@ -1285,7 +1289,12 @@ def _overall_path_to_a(
         (area for area in areas if area["level"] is not None and area["level"] < 5),
         key=lambda area: (area["level"], _AREA_ORDER[area["id"]]),
     )
-    missing = [area["title"] for area in areas if area["level"] is None]
+    missing = [
+        area["title"]
+        for area in areas
+        if area["level"] is None and not area.get("not_applicable_reason")
+    ]
+    not_applicable = [area["title"] for area in areas if area.get("not_applicable_reason")]
     return {
         "summary": rule
         if graded
@@ -1300,6 +1309,7 @@ def _overall_path_to_a(
             for area in below
         ],
         "unmeasured_areas": missing,
+        "not_applicable_areas": not_applicable,
         "note": "Unmeasured areas are left out of the grade, so measuring them can change it."
         if missing
         else None,
@@ -1355,7 +1365,7 @@ def build_brief(
     )
 
     t = thresholds or default_thresholds()
-    metric_signals, unmeasured, unmeasured_by_area = _priority_signals(priorities)
+    metric_signals, unmeasured, unmeasured_by_area, not_applicable = _priority_signals(priorities)
     unmeasured_by_area = [*unmeasured_by_area, *(dict(gap) for gap in coverage_gaps)]
     unmeasured = [*unmeasured, *(f"{gap['title']}: {gap['current']}" for gap in coverage_gaps)]
     signals = [
@@ -1363,6 +1373,13 @@ def build_brief(
         *delivery_signals(delivery, hosted, t),
         *pipeline_signals(hosted, t),
         *structure_signals(module_graph, hotspots, knowledge, hidden_coupling, t),
+    ]
+    # A not-applicable metric (#160) also sets aside the area's commit-based heuristics; a
+    # measured signal, such as published pipeline test results, still grades the area.
+    signals = [
+        signal
+        for signal in signals
+        if not (signal.area in not_applicable and signal.basis == "heuristic")
     ]
     annotate_ci_evidence(signals, hosted, t)
     coverage_limits = external_tool_coverage_limits(external_tool_runs)
@@ -1380,17 +1397,21 @@ def build_brief(
     for area, title in AREAS:
         mine = sorted((s for s in signals if s.area == area), key=lambda s: s.level)
         if not mine:
+            reason = not_applicable.get(area)
             areas.append(
                 {
                     "id": area,
                     "title": title,
                     "grade": None,
                     "level": None,
-                    "headline": "Not measured in this scan",
+                    "headline": reason or "Not measured in this scan",
                     "signals": 0,
-                    "to_reach_a": _area_path_to_a(area, mine, unmeasured_by_area),
+                    "to_reach_a": None
+                    if reason
+                    else _area_path_to_a(area, mine, unmeasured_by_area),
                     "limitations": area_limitations.get(area, []),
                     "show_grade": area not in UNGRADED_TILE_AREAS,
+                    **({"not_applicable_reason": reason} if reason else {}),
                 }
             )
             continue
@@ -1478,7 +1499,12 @@ def build_brief(
             f"{_share(credit_share)} of them are {GRADES[4]} or better. The overall "
             "grade is the average of graded areas, held to within "
             f"{spread} step{'' if spread == 1 else 's'} of the weakest. "
-            "Unmeasured areas are excluded, not assumed healthy.",
+            "Unmeasured areas are excluded, not assumed healthy."
+            + (
+                " Areas that do not apply to this project are excluded too."
+                if any(row.get("not_applicable_reason") for row in areas)
+                else ""
+            ),
             "to_reach_a": None
             if overall == "A"
             else _overall_path_to_a(areas, bool(levels), spread),

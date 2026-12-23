@@ -438,7 +438,7 @@ CVE recognition uses an exact, case-insensitive ASCII `CVE-[0-9]{4}-[0-9]{4,}` m
 
 ## What was examined
 
-`insights.examined` holds the rows of the report's **What was examined** table: `version`, `clone_notices` (text naming shallow or partial clones and the sections they limit) and `rows`. Each row has `id`, `analysis`, `unit`, `areas` (the brief areas it feeds), `examined` and `total` (each nullable; `total` is `null` when unknown and never below `examined`), `status` (`complete` or `partial`), `skipped` (what was left out and why) and `widen` (the option that would cover more, or `null`). `insights.brief.areas[].partial_rows` lists the ids of the partial rows behind a graded area; ungraded areas have none.
+`insights.examined` holds the rows of the report's **What was examined** table: `version`, `clone_notices` (text naming shallow or partial clones and the sections they limit) and `rows`. Each row has `id`, `analysis`, `unit`, `areas` (the brief areas it feeds), `examined` and `total` (each nullable; `total` is `null` when unknown and never below `examined`), `status` (`complete` or `partial`), `skipped` (what was left out and why) and `widen` (the option that would cover more, or `null`). `insights.brief.areas[].partial_rows` lists the ids of the partial rows behind a graded area; ungraded areas have none. An ungraded area whose metric does not apply carries `insights.brief.areas[].not_applicable_reason` (also its `headline`), has a null `to_reach_a`, and is listed in `insights.brief.overall.to_reach_a.not_applicable_areas` instead of `unmeasured_areas`; like an unmeasured area it is left out of the overall grade.
 
 ## AI readiness contract 1.0
 
@@ -454,7 +454,7 @@ An optional file picker can read a reader-selected local CodeSpyglass `results.j
 
 ## Priority assessment contract 1.0
 
-`priority_assessment_contract_version` is `"1.0"`. Each `priority_assessments` record contains `metric_id`, `title`, nullable `level` (1–5), `summary`, `action`, `next_target`, nullable `target_level`, `evidence_refs`, `coverage`, `confidence`, `criteria`, `kind`, `rubric_version` and `examples`. The record schema is [`priority-assessment-v1.schema.json`](../schemas/priority-assessment-v1.schema.json).
+`priority_assessment_contract_version` is `"1.0"`. Each `priority_assessments` record contains `metric_id`, `title`, nullable `level` (1–5), `summary`, `action`, `next_target`, nullable `target_level`, `evidence_refs`, `coverage`, `confidence`, `criteria`, `kind`, `rubric_version`, `examples` and nullable `not_applicable_reason`. `not_applicable_reason` is a string only on an ungraded record whose metric does not apply to the project; today that is `testing.coverage_evidence` in a content repository (see [grading criteria](GRADING_CRITERIA.md#test-coverage-evidence-testingcoverage_evidence)), and its text states the measured documentation share and source-code lines. The record schema is [`priority-assessment-v1.schema.json`](../schemas/priority-assessment-v1.schema.json).
 
 Levels are **1 red Must fix; 2 orange Strongly recommend fixing; 3 yellow Fix opportunistically; 4 light green Improve for best practice; 5 dark green Best practice**. Null means ungraded; product/analysis gaps are labeled “Needs evidence”. Kind is `product`, `analysis` or `context`. Product/analysis records contain five `{level, criterion}` entries even when ungraded; descriptive context has no grade criteria. `rubric_version` is `"1.0"`; the top-level field carries the contract version.
 

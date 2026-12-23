@@ -29,6 +29,7 @@
     "coverage": {"type": "string", "minLength": 1},
     "confidence": {"enum": ["high", "medium", "low", "unknown"]},
     "kind": {"enum": ["product", "analysis", "context"]},
+    "not_applicable_reason": {"type": ["string", "null"], "minLength": 1},
     "criteria": {
       "type": "array",
       "items": {
@@ -71,6 +72,10 @@
           {"contains": {"properties": {"level": {"const": 5}}}}
         ]
       }}}
+    },
+    {
+      "if": {"required": ["not_applicable_reason"], "properties": {"not_applicable_reason": {"type": "string"}}},
+      "then": {"properties": {"level": {"type": "null"}}}
     },
     {
       "if": {"properties": {"level": {"type": "null"}}},
