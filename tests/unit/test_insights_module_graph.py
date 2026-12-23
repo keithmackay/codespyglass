@@ -352,3 +352,21 @@ def test_c_include_uses_only_include_folders_that_serve_the_including_file(tmp_p
     assert scan.targets["kernel/sched/core.c"] == []
     # A header that includes its own path is not linked to another tree's copy.
     assert scan.targets["include/linux/a.h"] == []
+
+
+def test_c_include_prefers_an_own_root_even_when_a_fallback_root_is_indexed_first(tmp_path):
+    files = _project(
+        tmp_path,
+        {
+            "bench/include/linux/bitops.h": "",
+            "include/linux/bitops.h": "",
+            "tools/include/linux/bitops.h": "",
+            "kernel/x.c": "#include <linux/bitops.h>\n",
+        },
+    )
+
+    scan = collect_imports(tmp_path, files, STRUCTURE)
+
+    # `bench/include` sorts first and a tooling copy exists, but the top-level `include`
+    # serves `kernel/` directly, so it still wins.
+    assert scan.targets["kernel/x.c"] == ["include/linux/bitops.h"]

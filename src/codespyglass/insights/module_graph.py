@@ -471,8 +471,9 @@ class _Resolver:
         (`include` before `include/uapi`). Only when no such root holds the header may
         one top-level folder's include root serve the rest of the tree (`src/include`
         for `contrib/...`): never a vendored or tooling one, and never for a header that
-        a deeper subtree root also holds (`asm/barrier.h` under `arch/x86/include`). A choice between different
-        headers, or a match on the including file itself, is left unresolved.
+        a root which does not serve this file also holds (`asm/barrier.h` under
+        `arch/x86/include`, or a vendored copy). A choice between different headers, or a
+        match on the including file itself, is left unresolved.
         """
         own = PurePosixPath(path).parts
         ranked: list[tuple[int, int, int, str]] = []
@@ -486,9 +487,9 @@ class _Resolver:
                 ranked.append((1, 0, len(parts), candidate))
             else:
                 restricted = True  # e.g. `arch/x86/include`: the header is subtree-specific
+        ranked.sort()  # before the fallback check: the best candidate decides, not index order
         if not ranked or (restricted and ranked[0][0] == 1):
             return None
-        ranked.sort()
         best = {item[3] for item in ranked if item[:3] == ranked[0][:3]}
         return next(iter(best)) if len(best) == 1 and path not in best else None
 
