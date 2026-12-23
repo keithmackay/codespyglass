@@ -293,6 +293,9 @@ def test_flow_library_definitions_do_not_make_the_graph_partial(tmp_path):
     )
     for row in files:
         row["file_category"] = classify_file(FileInventory(row["path"], "", 1, 0, 0, 1)).category
+    assert {row["path"]: row["file_category"] for row in files}["web/src/lib/a.js.flow"] == (
+        "type_declarations"
+    )
     graph = build_module_graph(tmp_path, files, STRUCTURE)
     assert graph["status"] == "completed"
-    assert not graph.get("files_unsupported_language")
+    assert graph["coverage"]["files_unsupported_language"] == 0
