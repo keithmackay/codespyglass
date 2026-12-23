@@ -83,7 +83,7 @@ def _commit(root: Path, message: str = "change") -> None:
 def test_catalogues_are_versioned_dated_and_every_rule_has_a_source():
     for name in ("secret-rules-v1.json", "crypto-rules-v1.json"):
         catalogue = load_catalogue(name)
-        assert catalogue.version == ("1.1.0" if name.startswith("secret") else "1.0.0")
+        assert catalogue.version == "1.1.0"
         assert len(catalogue.reviewed) == 10
         for rule in catalogue.data["rules"]:
             assert rule["source"].startswith("https://"), rule["id"]
