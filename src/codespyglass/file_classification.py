@@ -208,6 +208,10 @@ _SOURCE_FORMATS = {
     ".graphql": "GraphQL",
     ".gql": "GraphQL",
     ".proto": "Protocol Buffers",
+    ".wgsl": "WGSL",
+    ".hlsl": "HLSL",
+    ".metal": "Metal",
+    **dict.fromkeys((".glsl", ".vert", ".frag", ".comp", ".geom", ".tesc", ".tese"), "GLSL"),
 }
 _CONFIG_FORMATS = {
     ".json": "JSON",
