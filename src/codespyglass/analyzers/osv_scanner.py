@@ -13,7 +13,12 @@ from typing import Any, Literal
 
 from codespyglass.advisories import AdvisoryOverview, advisory_url, cve_ids, cve_overviews
 from codespyglass.advisory_severity import advisory_severity
-from codespyglass.analyzers.dependencies import Dependency
+from codespyglass.analyzers.dependencies import (
+    NON_PRODUCTION_ORIGINS,
+    NON_PRODUCTION_REASONS,
+    Dependency,
+    manifest_origin,
+)
 from codespyglass.file_classification import code_origin
 
 Mode = Literal["offline", "online"]
@@ -34,7 +39,8 @@ class Vulnerability:
     severity: str | None
     modified: str | None = None
     source: str = "OSV.dev via OSV-Scanner"
-    # "vendored" when the source lockfile is in a vendored folder (--vendored or conventional).
+    # "vendored" when the source lockfile is in a vendored folder (--vendored or conventional);
+    # "fixture" or "archived" when it is in a test-fixture or archived folder (path heuristic).
     origin: str = "first_party"
     cvss_score: float | None = None
     cvss_vector: str | None = None
@@ -47,6 +53,15 @@ class Vulnerability:
     @property
     def vendored(self) -> bool:
         return self.origin == "vendored"
+
+    @property
+    def non_production(self) -> bool:
+        """In a test-fixture or archived lockfile: listed, but not graded (path heuristic)."""
+        return self.origin in NON_PRODUCTION_ORIGINS
+
+    @property
+    def origin_reason(self) -> str | None:
+        return NON_PRODUCTION_REASONS.get(self.origin)
 
     @property
     def cve_ids(self) -> list[str]:
@@ -66,6 +81,8 @@ class Vulnerability:
             "cve_overviews": [asdict(item) for item in self.cve_overviews],
             "cve_status": "available" if self.cve_ids else "not_supplied",
             "advisory_url": self.advisory_url,
+            "origin_reason": self.origin_reason,
+            "counts_in_grade": not self.non_production,
         }
 
 
@@ -543,6 +560,10 @@ def _affected_ranges(vulnerability: dict[str, Any]) -> list[str]:
 _ORIGIN_RANK = {"team": 0, "unknown": 1, "generated": 2, "vendored": 3}
 
 
+def _record_rank(record: Vulnerability) -> tuple[bool, int]:
+    return record.non_production, _ORIGIN_RANK.get(record.code_origin, 9)
+
+
 def normalize_osv_results(payload: dict[str, Any], root: Path) -> list[Vulnerability]:
     """Extract stable, report-ready vulnerability records from OSV-Scanner JSON."""
     normalized: dict[tuple[str, str, str, str], Vulnerability] = {}
@@ -552,6 +573,7 @@ def normalize_osv_results(payload: dict[str, Any], root: Path) -> list[Vulnerabi
         source_info = result.get("source") or {}
         source_path = _relative_source(source_info.get("path"), root)
         lock_origin, lock_reason = code_origin(source_path)
+        dependency_origin = manifest_origin(source_path)
         for package_group in result.get("packages", []):
             if not isinstance(package_group, dict):
                 continue
@@ -591,7 +613,7 @@ def normalize_osv_results(payload: dict[str, Any], root: Path) -> list[Vulnerabi
                         if isinstance(vulnerability.get("modified"), str)
                         else None
                     ),
-                    origin="vendored" if lock_origin == "vendored" else "first_party",
+                    origin=dependency_origin,
                     cvss_score=resolved.cvss_score,
                     cvss_vector=resolved.cvss_vector,
                     severity_source=resolved.source,
@@ -600,11 +622,9 @@ def normalize_osv_results(payload: dict[str, Any], root: Path) -> list[Vulnerabi
                 )
                 key = (ecosystem, name, version, advisory_id)
                 previous = normalized.get(key)
-                if previous is not None and _ORIGIN_RANK.get(
-                    previous.code_origin, 9
-                ) <= _ORIGIN_RANK.get(record.code_origin, 9):
+                if previous is not None and _record_rank(previous) <= _record_rank(record):
                     # A match in a team lockfile is the one the team must act on; a
-                    # vendored or generated duplicate must not relabel it.
+                    # vendored, generated, fixture or archived duplicate must not relabel it.
                     continue
                 normalized[key] = record
     return sorted(
@@ -914,6 +934,13 @@ def run_osv_scanner(
             f"{vendored_matches:,} advisory finding(s) come from lockfiles in vendored folders "
             "(--vendored or conventional third-party folders); they stay in the totals and are "
             "labelled as in vendored code."
+        )
+    non_production_matches = sum(item.non_production for item in vulnerabilities)
+    if non_production_matches:
+        notes.append(
+            f"{non_production_matches:,} advisory finding(s) come from lockfiles in test-fixture or "
+            "archived folders (a folder-name heuristic); they are listed and labelled but do not "
+            "count toward the Dependencies grade."
         )
     note = " ".join(notes) or None
     if result.returncode not in {0, 1}:

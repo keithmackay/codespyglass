@@ -381,6 +381,27 @@ def _advisory_groups(vulnerabilities: Sequence[Vulnerability]) -> list[list[Vuln
     )
 
 
+_NON_PRODUCTION_WHERE = {
+    "fixture": "In a test-fixture lockfile (folder-name heuristic; not graded).",
+    "archived": "In an archived lockfile (folder-name heuristic; not graded).",
+}
+
+
+def _non_production_note(groups: list[list[Vulnerability]]) -> str:
+    if not groups:
+        return ""
+    counts = Counter(
+        min((_severity(item.severity) for item in group), key=lambda value: _SEVERITY[value])
+        for group in groups
+    )
+    return (
+        f" A further {len(groups)} match(es) ({counts['critical']} critical, {counts['high']} high) "
+        "appear only in test-fixture or archived lockfiles (tests/fixtures/, testdata/, archived/ "
+        "and similar folder names, a path heuristic); they are listed but do not count toward "
+        "this level."
+    )
+
+
 def _dependencies(
     dependencies: Sequence[Dependency],
     vulnerabilities: Sequence[Vulnerability],
@@ -388,10 +409,19 @@ def _dependencies(
 ) -> PriorityAssessment:
     all_groups = _advisory_groups(vulnerabilities)
     # A group is first-party when any of its matches comes from a first-party lockfile;
-    # groups found only in vendored lockfiles are counted too and labelled apart.
-    first_party = [group for group in all_groups if not all(item.vendored for item in group)]
-    vendored = [group for group in all_groups if all(item.vendored for item in group)]
+    # groups found only in vendored lockfiles are counted too and labelled apart. Groups
+    # found only in test-fixture or archived lockfiles (a folder-name heuristic) are
+    # listed last but left out of the level: they are not the project's live dependencies.
+    non_production = [group for group in all_groups if all(item.non_production for item in group)]
+    graded = [group for group in all_groups if not all(item.non_production for item in group)]
+    first_party = [
+        group for group in graded if not all(item.vendored or item.non_production for item in group)
+    ]
+    vendored = [
+        group for group in graded if all(item.vendored or item.non_production for item in group)
+    ]
     groups = first_party + vendored
+    listed = groups + non_production
     status = _status(analyzers, "vulnerability_lookup")
     complete = status == "completed" and _status(analyzers, "dependency_inventory") == "completed"
 
@@ -402,14 +432,18 @@ def _dependencies(
         )
 
     severities = severity_counts(groups)
-    refs = sorted({f"advisory:{item.advisory_id}" for group in groups for item in group})
+    refs = sorted({f"advisory:{item.advisory_id}" for group in listed for item in group})
     if status is not None:
         refs.append("analyzer:vulnerability_lookup")
     examples = []
-    for group in groups[:10]:
+    for group in listed[:10]:
         item = min(
             group,
-            key=lambda value: (value.vendored, _SEVERITY[_severity(value.severity)]),
+            key=lambda value: (
+                value.non_production,
+                value.vendored,
+                _SEVERITY[_severity(value.severity)],
+            ),
         )
         fixes = sorted({version for match in group for version in match.fixed_versions})
         fix_text = (
@@ -426,7 +460,13 @@ def _dependencies(
             if identifiers
             else "No CVE ID was supplied; review the advisory. "
         )
-        where = " In vendored code." if item.vendored else ""
+        where = (
+            f" {_NON_PRODUCTION_WHERE[item.origin]}"
+            if item.non_production
+            else " In vendored code."
+            if item.vendored
+            else ""
+        )
         examples.append(
             PriorityExample(
                 _path(item.source_path),
@@ -460,17 +500,21 @@ def _dependencies(
                 f"{split(vendored)} only in vendored code (--vendored or conventional third-party folders)."
             )
             action += " For matches in vendored code, update the vendored copy from a fixed upstream release."
+        summary += _non_production_note(non_production)
     elif complete:
         level, summary = (
             5,
-            "The completed advisory lookup found no known matches in the inventoried dependency scope.",
+            "The completed advisory lookup found no known matches in the inventoried dependency scope"
+            + (" outside test-fixture and archived lockfiles." if non_production else "."),
         )
+        summary += _non_production_note(non_production)
         action = "Keep dependency updates and advisory checks running; a clean lookup does not rule out unknown or unreachable-code questions."
     else:
         level, summary = (
             None,
             "A complete dependency advisory result is unavailable. No clean security conclusion is assigned.",
         )
+        summary += _non_production_note(non_production)
         action = "Run an online advisory check against supported lockfiles and resolve any inventory or scanner failures."
     return _assessment(
         "dependencies.known_advisories",

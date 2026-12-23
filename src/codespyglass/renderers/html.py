@@ -631,6 +631,13 @@ def render_html_report(
         if vendored_vulnerabilities
         else ""
     )
+    non_production_vulnerabilities = [item for item in vulnerabilities if item.non_production]
+    if non_production_vulnerabilities:
+        vendored_note += (
+            f" {len(non_production_vulnerabilities):,} come from test-fixture or archived "
+            "lockfiles (a folder-name heuristic); they are listed but do not count toward the "
+            "Dependencies grade."
+        )
     if vulnerability_lookup_state == "completed":
         vulnerability_summary = (
             f"{len(vulnerabilities):,} known advisory match(es) "
