@@ -19,6 +19,7 @@ from codespyglass.languages.source_origin import (
     DECLARED_VENDORED_REASON,
     classify_source_origin,
     declared_vendored_patterns,
+    generated_bundles,
 )
 
 _CONTAINER_BUILD_NAMES = ("dockerfile", "containerfile")
@@ -107,7 +108,7 @@ def is_dockerfile_name(filename: str) -> bool:
 
 
 CLASSIFIER_ID = "codespyglass.file-classification"
-CLASSIFIER_VERSION = "1.1"
+CLASSIFIER_VERSION = "1.2"
 CATEGORY_LABELS = {
     "source_code": "Source code",
     "configuration_data": "Configuration and data",
@@ -673,8 +674,8 @@ NOT_GRADED_NOTE = "in generated, vendored or test-fixture code (not graded)"
 
 
 @lru_cache(maxsize=65536)
-def _team_code_path(path: str, declared: tuple[str, ...]) -> bool:
-    # ``declared`` is part of the cache key: the declaration changes between scans.
+def _team_code_path(path: str, declared: tuple[str, ...], bundles: frozenset[str]) -> bool:
+    # ``declared`` and ``bundles`` are part of the cache key: both change between scans.
     probe = FileInventory(path, "", 0, 0, 0, 0)
     return classify_file(probe).category not in NOT_TEAM_CODE_CATEGORIES
 
@@ -687,7 +688,8 @@ def counts_as_team_code(path: str | None, source_origin: str | None = None) -> b
     only files for which this is true. A file is excluded when its recorded
     ``source_origin`` is ``generated`` or ``vendor``, when its path falls in the
     generated/build, third-party or test-fixture category (conventional ``vendor/`` and
-    ``node_modules/`` folders, build output, minified files, ``testdata/``), or when it lies under
+    ``node_modules/`` folders, build output, minified files and bundles with a sibling source
+    map, ``testdata/``), or when it lies under
     a folder declared with ``--vendored``. Raw per-file measurements are unaffected.
     A missing path (repository-level evidence) counts.
     """
@@ -695,7 +697,9 @@ def counts_as_team_code(path: str | None, source_origin: str | None = None) -> b
         return False
     if not path:
         return True
-    return _team_code_path(path.replace("\\", "/"), declared_vendored_patterns())
+    return _team_code_path(
+        path.replace("\\", "/"), declared_vendored_patterns(), generated_bundles()
+    )
 
 
 CodeOrigin = Literal["team", "vendored", "generated", "unknown"]
@@ -712,8 +716,10 @@ _MISSING_PATH_REASON = "No file path is available to classify."
 
 
 @lru_cache(maxsize=65536)
-def _code_origin(path: str, declared: tuple[str, ...]) -> tuple[CodeOrigin, str]:
-    # ``declared`` is part of the cache key: the --vendored declaration changes between scans.
+def _code_origin(
+    path: str, declared: tuple[str, ...], bundles: frozenset[str]
+) -> tuple[CodeOrigin, str]:
+    # ``declared`` and ``bundles`` are part of the cache key: both change between scans.
     selected = classify_file(FileInventory(path, "", 0, 0, 0, 0))
     if selected.category == "third_party":
         return "vendored", selected.basis
@@ -738,7 +744,7 @@ def code_origin(path: str | None) -> tuple[CodeOrigin, str]:
     """
     if not path:
         return "unknown", _MISSING_PATH_REASON
-    return _code_origin(path.replace("\\", "/"), declared_vendored_patterns())
+    return _code_origin(path.replace("\\", "/"), declared_vendored_patterns(), generated_bundles())
 
 
 def origin_fields(path: str | None) -> dict[str, str]:
@@ -792,10 +798,11 @@ def category_classifier_metadata() -> dict[str, Any]:
     return {
         "id": CLASSIFIER_ID,
         "version": CLASSIFIER_VERSION,
-        "method": "Exclusive filename/path/inventory-flag purpose categories and file-format labels; no target file contents are read.",
+        "method": "Exclusive filename/path/inventory-measurement purpose categories and file-format labels; no target file contents are read.",
         "limitations": [
             "Categories and formats are descriptive heuristics, not verified authorship, runtime use or parser support.",
             "Generated and third-party filename/path conventions take precedence over other purposes. Binary/asset flags precede manifest/documentation/source categories.",
+            "A .js/.mjs/.cjs/.css (or .ts) file with a sibling <file>.map, or a .js/.mjs/.cjs/.css file of at least 4,096 bytes averaging 250+ bytes per line, is a generated bundle; the line-length rule is a size heuristic and can label hand-written code with very long lines.",
             "Paths declared with --vendored are third-party unless a generated/build convention matches first; the declaration is the user's, not a verified provenance.",
             "Source-code LOC excludes configuration/data, dependency/project metadata, documentation, generated/vendor artifacts, assets/binaries and unrecognized files; it is not an analyzer coverage denominator.",
         ],

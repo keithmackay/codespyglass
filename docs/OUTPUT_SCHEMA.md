@@ -219,9 +219,10 @@ separate explicit selection. See the [complete field contract and exclusions](BE
 
 ## File classification contract 1.1
 
-`category_classifier` identifies `codespyglass.file-classification` version `1.1`
-(1.1 adds the `test_fixture` category; 1.0 results have none), its
-filename/path method and limitations. Every file retains its original measured
+`category_classifier` identifies `codespyglass.file-classification` version `1.2`
+(1.2 labels compiled and minified bundles `generated_build`; 1.1 adds the
+`test_fixture` category; 1.0 results have none), its filename/path method and
+limitations. Every file retains its original measured
 `language` and adds `file_format`, `file_category`, `file_category_label` and
 `classification_basis`. Format recognition is independent of analyzer support;
 JSON, YAML, HTML, CSS, Markdown and MSBuild formats can be named without claiming
@@ -235,9 +236,14 @@ like generated and third-party files, these are not judged as the team's code
 (`counts_as_team_code`), so they stay out of complexity, nesting, parse-coverage,
 source security-rule, test/documentation evidence, developer-activity and
 AI-attribution code totals. Their raw records stay in `files`, and their `code_origin`
-is still `team`. Categories use reviewed filename/path/binary-flag
-rules, not verified authorship or runtime use. The classifier never reads source
-contents. Raw file/LOC/byte totals are preserved, including zero-line binaries.
+is still `team`. Compiled and minified script/style bundles are `generated_build`
+(`code_origin` `generated`): a `.js`, `.mjs`, `.cjs` or `.css` file (or a `.ts`
+declaration file) whose sibling `<file>.map` source map is in the scan, and a `.js`,
+`.mjs`, `.cjs` or `.css` file of at least 4,096 bytes that averages 250 or more bytes
+per line. The second rule uses the inventory's byte and line counts, a size heuristic
+that can also catch a hand-written file with very long lines. Categories use reviewed
+filename/path/binary-flag rules and those inventory measurements, not verified
+authorship or runtime use. The classifier never reads source contents. Raw file/LOC/byte totals are preserved, including zero-line binaries.
 
 System and project composition add `categories`, `source_loc`, `source_files`
 and `category_classifier`. Each present category includes ID/label, file/LOC/byte

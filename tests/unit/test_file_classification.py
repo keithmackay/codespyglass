@@ -165,7 +165,7 @@ def test_categories_partition_all_files_and_reconcile_loc_bytes_and_denominators
 def test_metadata_states_descriptive_method_and_coverage_limitations():
     metadata = category_classifier_metadata()
     assert metadata["id"] == "codespyglass.file-classification"
-    assert metadata["version"] == "1.1"
+    assert metadata["version"] == "1.2"
     assert "no target file contents" in metadata["method"]
     assert any("not an analyzer coverage denominator" in value for value in metadata["limitations"])
 

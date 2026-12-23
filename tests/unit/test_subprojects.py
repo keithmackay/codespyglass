@@ -233,7 +233,7 @@ def test_purpose_categories_and_format_rows_partition_every_nested_scope():
     composition = build_project_composition(items, projects=projects)
     assert composition["source_loc"] == 150
     assert composition["source_files"] == 3
-    assert composition["category_classifier"]["version"] == "1.1"
+    assert composition["category_classifier"]["version"] == "1.2"
     assert {row["language"] for row in composition["languages"]} == {
         "Python",
         "JSON",
