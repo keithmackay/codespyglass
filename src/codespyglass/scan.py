@@ -45,6 +45,7 @@ from codespyglass.analyzers.package_licenses import (
 )
 from codespyglass.analyzers.process_artifacts import analyze_process_artifacts
 from codespyglass.analyzers.repository import analyze_repository
+from codespyglass.analyzers.secret_corroboration import corroborate, gitleaks_source, host_source
 from codespyglass.analyzers.secret_scan import DEFAULT_HISTORY_COMMITS
 from codespyglass.analyzers.secrets_crypto import (
     ANALYZER_NAMES as SECRETS_CRYPTO_ANALYZERS,
@@ -108,7 +109,7 @@ from codespyglass.optional_tools import (
     DEFAULT_TOOL_MAX_FILES,
     validate_tool_limits,
 )
-from codespyglass.priorities import build_priority_assessments
+from codespyglass.priorities import build_priority_assessments, refresh_exposed_secrets
 from codespyglass.reachability_tools import relevant_reachability_tools
 from codespyglass.remediation import build_remediation_plan
 from codespyglass.renderers.csv import render_inventory_csv
@@ -1671,6 +1672,10 @@ def write_scan(
         if external_failure:
             findings.append(external_failure)
     optional_seconds = perf_counter() - optional_started if external_tools else 0.0
+    gitleaks = gitleaks_source(external_runs)
+    if gitleaks is not None:
+        corroborate(secrets_crypto.section, [gitleaks])
+        priority_assessments = refresh_exposed_secrets(priority_assessments, secrets_crypto.section)
     prepared_by_id = {
         str(item.get("id")): item
         for item in external_tool_preparations
@@ -1793,6 +1798,14 @@ def write_scan(
         enriched = json.loads(serialized_results)
         dependency_usage = insights.pop("dependency_usage", None)
         enriched["insights"] = insights
+        host = host_source(insights.get("hosted"))
+        if host is not None:  # the same comparison the brief was built from
+            corroborate(secrets_crypto.section, [host])
+            priority_assessments = refresh_exposed_secrets(
+                priority_assessments, secrets_crypto.section
+            )
+            enriched["secrets_crypto_review"] = secrets_crypto.section
+            enriched["priority_assessments"] = [asdict(item) for item in priority_assessments]
         if dependency_usage is not None:
             enriched["dependency_usage_contract_version"] = dependency_usage.get("version")
             enriched["dependency_usage"] = dependency_usage
