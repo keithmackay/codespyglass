@@ -359,6 +359,45 @@ def test_license_visibility_thresholds(identified, total, expected):
     )
 
 
+def test_license_visibility_matches_go_versions_across_v_prefix_and_ecosystem_case():
+    # go.mod records "v0.33.4" under "go"; OSV-Scanner reports "0.33.4" under "Go" (#137).
+    deps = [
+        Dependency("go", "cel.dev/cel-go", "v0.33.4", "go.mod"),
+        Dependency("go", "example.com/pseudo", "v0.0.0-20230101000000-abcdef123456", "go.mod"),
+        Dependency("go", "example.com/compat", "v2.0.0+incompatible", "go.mod"),
+    ]
+    licenses = [
+        PackageLicense("cel.dev/cel-go", "Go", "0.33.4", ["Apache-2.0"], [], "go.mod"),
+        PackageLicense(
+            "example.com/pseudo", "Go", "0.0.0-20230101000000-abcdef123456", ["MIT"], [], "go.mod"
+        ),
+        PackageLicense(
+            "example.com/compat", "Go", "2.0.0+incompatible", ["BSD-3-Clause"], [], None
+        ),
+    ]
+    row = _row(
+        "dependencies.license_visibility",
+        dependencies=deps,
+        package_licenses=licenses,
+        analyzers=_complete_dependencies(),
+    )
+    assert "3 of 3" in row.summary
+    assert row.level == 5
+
+
+def test_license_visibility_strips_v_prefix_only_for_go():
+    # npm "v1.0.0" and "1.0.0" are distinct strings; only Go modules carry a "v" by convention.
+    deps = [Dependency("npm", "pkg", "v1.0.0", "package-lock.json")]
+    licenses = [PackageLicense("pkg", "npm", "1.0.0", ["MIT"], [], None)]
+    row = _row(
+        "dependencies.license_visibility",
+        dependencies=deps,
+        package_licenses=licenses,
+        analyzers=_complete_dependencies(),
+    )
+    assert "0 of 1" in row.summary
+
+
 @pytest.mark.parametrize(
     "percentage,level",
     [(0, 1), (19, 1), (20, 2), (49, 2), (50, 3), (79, 3), (80, 4), (89, 4), (90, 5), (100, 5)],
