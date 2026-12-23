@@ -30,6 +30,11 @@ from codespyglass.credential_checks import (
 from codespyglass.discovery import DiscoveredFile, detect_language, discover_files
 from codespyglass.env_file import credential, load_saved_credentials
 from codespyglass.file_classification import classify_file
+from codespyglass.folder_prompt import (
+    FolderSelectionCancelled,
+    guided_folder_choices,
+    remember_guided_folders,
+)
 from codespyglass.insights.enrich import InsightOptions
 from codespyglass.languages.registry import manifest
 from codespyglass.project_preferences import (
@@ -266,6 +271,7 @@ def _choose_tools(
     for field, label, fallback in (
         ("install_hint", "Setup", "Download once; reuse on later scans."),
         ("network", "Network", ""),
+        ("resources", "Resources", ""),
     ):
         notes: dict[str, list[str]] = {}
         for tool_id, item in tools.items():
@@ -275,10 +281,18 @@ def _choose_tools(
         for note, tool_ids in notes.items():
             scope = f" ({', '.join(tool_ids)})" if len(notes) > 1 else ""
             tell(f"  {label}{scope}: {note}")
+    opt_in = {tool_id for tool_id, item in tools.items() if item.get("opt_in") is True}
+    if opt_in:
+        tell(
+            "  Opt-in only (name the ID to include it): "
+            + ", ".join(sorted(opt_in))
+            + ". It is never selected by yes or by default."
+        )
     default = tuple(
         tool_id
         for tool_id in tools
-        if saved.selected_tools is None or tool_id in saved.selected_tools
+        if (saved.selected_tools is None and tool_id not in opt_in)
+        or (saved.selected_tools is not None and tool_id in saved.selected_tools)
     )
     shown = ", ".join(default) or "skip"
     while True:
@@ -288,7 +302,7 @@ def _choose_tools(
         if not answer:
             return default
         if answer in {"y", "yes", "all", "recommended"}:
-            return tuple(tools)
+            return tuple(tool_id for tool_id in tools if tool_id not in opt_in)
         if answer in {"n", "no", "none", "skip"}:
             return ()
         selected = tuple(dict.fromkeys(part.strip() for part in answer.split(",") if part.strip()))
@@ -708,6 +722,7 @@ def run_setup_wizard(
                 + (", …" if len(discovery.projects) > 8 else "")
                 + "."
             )
+        folder_choices, folder_view = guided_folder_choices(root, ask, tell)
         reporting = _reporting(root, discovery, ask, tell)
         prepare_website_tools = False
         if websites:
@@ -882,6 +897,7 @@ def run_setup_wizard(
             )
         except (SetupPreferencesError, ProjectPreferencesError, AssessmentStoreError):
             tell("Choices could not be saved. This scan can still continue.")
+        remember_guided_folders(root, folder_view, tell)
         output = create_report_directory(root)
         tell(f"Scanning… Reports will be saved in {output}")
         # Caller-owned options; the composed runner accepts exactly these keys and
@@ -894,6 +910,7 @@ def run_setup_wizard(
             "analysis_profile": "custom",
             "external_tool_preparations": tuple(prepared),
             "insight_options": insight_options,
+            "folder_choices": folder_choices,
         }
         online_lookups = bool(osv) and bool(metadata_sections)
         if websites:
@@ -964,6 +981,7 @@ def run_setup_wizard(
         _Cancelled,
         ContactPromptCancelled,
         SectionSelectionCancelled,
+        FolderSelectionCancelled,
     ):
         tell("CodeSpyglass cancelled.")
         return 0

@@ -501,6 +501,9 @@ def write_scan_collection(
                     for mapped in _mapped_vendored_globs(pattern, plan)
                 )
             )
+            if kwargs.get("folder_choices") is not None:
+                # Folder choices are relative to the overall root; re-root them per project.
+                kwargs["folder_choices"] = kwargs["folder_choices"].rerooted(plan.project.path)
             if plan.project.id == "root":
                 kwargs["_report_label"] = plan.project.name
             scan(plan.root, plan.output, **kwargs)

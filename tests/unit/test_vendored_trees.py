@@ -131,8 +131,11 @@ def test_scan_gives_each_vendored_tree_a_row_that_adds_up(project, tmp_path, mon
     assert alpha["other_findings"] != 0 and beta["other_findings"] != 0
     assert combined["other_findings"] != 0
     assert alpha["files"] == 3
-    third_party = [row for row in results["files"] if row["file_category"] == "third_party"]
-    assert combined["files"] == len(third_party)
+    # Vendored folders are unchecked by default (#161): they leave the `files` inventory,
+    # but each tree is still counted and says that the folder selection left it out.
+    assert not [row for row in results["files"] if row["file_category"] == "third_party"]
+    assert (alpha["code_metrics"], beta["code_metrics"]) == ("left_out", "left_out")
+    assert combined["files"] == combined["files_left_out"] == 5
 
     assert alpha["licence"]["files"] == [{"path": "libs/alpha/LICENSE", "identifier": "MIT"}]
     assert beta["licence"]["declared"] == ["ISC"]
@@ -146,6 +149,8 @@ def test_scan_gives_each_vendored_tree_a_row_that_adds_up(project, tmp_path, mon
 
     html = (output / "report.html").read_text(encoding="utf-8")
     markdown = (output / "report.md").read_text(encoding="utf-8")
+    assert "are unchecked, wholly or partly, in the folder selection" in markdown
+    assert "Not reviewed: folder unchecked" in html
     for tree in (alpha, beta):
         assert f'href="#{tree["id"]}"' in html and f'<details id="{tree["id"]}">' in html
         assert f"(#{tree['id']})" in markdown and f'<a id="{tree["id"]}">' in markdown
@@ -161,6 +166,44 @@ def test_reports_have_no_vendored_section_without_vendored_code(tmp_path):
     assert results["project_structure"]["vendored_trees"]["trees"] == []
     assert 'id="vendored-trees"' not in (output / "report.html").read_text(encoding="utf-8")
     assert "Vendored code by tree" not in (output / "report.md").read_text(encoding="utf-8")
+
+
+def test_checked_vendored_trees_feed_code_metrics_and_match_the_inventory(
+    project, tmp_path, monkeypatch
+):
+    from codespyglass.folder_selection import FolderChoices
+
+    results = _scan(
+        project,
+        tmp_path / "out",
+        monkeypatch,
+        vendored=("libs/alpha",),
+        include_package_licenses=False,
+        folder_choices=FolderChoices(include_categories=("vendored",)),
+    )
+    data = results["project_structure"]["vendored_trees"]
+    assert [tree["code_metrics"] for tree in data["trees"]] == ["included", "included"]
+    third_party = [row for row in results["files"] if row["file_category"] == "third_party"]
+    assert data["combined"]["files"] == len(third_party) == 5
+    assert data["combined"]["files_left_out"] == 0
+
+
+def test_tree_partly_left_out_by_the_folder_selection(tmp_path):
+    root = _write(
+        tmp_path / "project",
+        {"third_party/x/a.py": "a = 1\n", "third_party/x/sub/b.py": "b = 1\n"},
+    )
+    names = ("third_party/x/a.py", "third_party/x/sub/b.py")
+    items = [inventory_file(root / name, root) for name in names]
+    data = build_vendored_trees(root, items, in_code_metrics=lambda path: "/sub/" not in path)
+    (tree,) = data["trees"]
+    assert (tree["files"], tree["code_metrics"]) == (2, "partly_left_out")
+    assert data["combined"]["files_left_out"] == 1
+    markdown = "\n".join(render_vendored_trees_markdown(data, cell=str))
+    assert "1 of 1 vendored tree(s)" in markdown and "Not reviewed: folder unchecked" in markdown
+    # Without a folder selection nothing is claimed either way.
+    plain = build_vendored_trees(root, items)
+    assert plain["trees"][0]["code_metrics"] is None and plain["combined"]["files_left_out"] is None
 
 
 def test_checks_that_did_not_run_are_not_shown_as_zero(project, tmp_path, monkeypatch):

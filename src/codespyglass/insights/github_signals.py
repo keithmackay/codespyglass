@@ -38,6 +38,7 @@ from pathlib import Path
 from typing import Any
 
 from codespyglass.hosted_budget import PROGRESS_SECONDS, request_phrase, time_phrase
+from codespyglass.hosted_coverage import Window, coverage
 from codespyglass.hosted_paging import (
     CONNECTION,
     MALFORMED,
@@ -53,7 +54,17 @@ from codespyglass.hosted_paging import (
     retry_shrinking,
     timeout_cause,
 )
-from codespyglass.hosted_slicing import Slice, SliceRead, read_slices
+from codespyglass.hosted_slicing import (
+    DAY,
+    MINUTE,
+    ROW_LIMIT,
+    SPLIT,
+    Slice,
+    SliceRead,
+    SliceResult,
+    floor_to,
+    read_slices,
+)
 from codespyglass.insights import alert_context
 from codespyglass.insights.ado_pipelines import GROUPS as AZURE_GROUPS
 from codespyglass.insights.ado_pipelines import (
@@ -104,6 +115,14 @@ MAX_RUN_SECONDS = 35 * 86400  # GitHub's workflow run time limit
 # check_suite_id, created, event, head_sha or status; paging just ends there. The response's
 # total_count still says how many matched, so a window is read in `created` date slices.
 RESULT_CAP = 1000
+# `created` also takes full timestamps (`created=2026-12-15T13:00:00Z..2026-12-15T13:59:59Z`,
+# both ends inclusive; GitHub Docs, "Understanding the search syntax", Query for dates, which the
+# REST "List workflow runs for a repository" `created` parameter refers to:
+# https://docs.github.com/en/search-github/getting-started-with-searching-on-github/understanding-the-search-syntax#query-for-dates
+# and https://docs.github.com/en/rest/actions/workflow-runs). A day above the
+# limit is therefore split into hours and an hour into minutes, down to RUN_SLICE_FLOOR.
+RUN_SLICE_FLOOR = MINUTE
+RUN_TIME_RESOLUTION = timedelta(seconds=1)  # GitHub writes run times to the second
 # A long hosted read prints a progress line at most every PROGRESS_SECONDS (hosted_budget).
 # A covered span this long or longer is a long window for default-branch health; a shorter one
 # (a partial read) is reported but not graded as the year's picture.
@@ -933,13 +952,16 @@ def _run_rows(runs: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
 
 @dataclass
 class _RunWindow:
-    """Workflow runs of one filtered query, read in `created` date slices, newest first.
+    """Workflow runs of one filtered query, read in `created` slices, newest first.
 
-    `runs` holds the runs of the newest contiguous span read in full (`covered_from` to the
-    window's end), deduplicated by id; `seen` every run read, for last-run dates. `total` is
-    GitHub's `total_count` for the whole window. `truncated` lists the days that alone held
-    more runs than GitHub returns for one query. `cut` is what stopped the reading, if anything;
-    `capped` is True when that was the run cap (--hosted-max-runs).
+    `runs` holds the runs of the newest contiguous span of whole days read in full
+    (`covered_from` to the window's end), deduplicated by id; `seen` every run read, for
+    last-run dates. `total` is the sum of GitHub's `total_count` over the slices that cover the
+    window (None when unknown; `total_reason` then says why, unless GitHub gave no count for
+    a window read in one slice). `truncated` lists the one-minute slices that alone held more
+    runs than GitHub returns for one query. `unread` lists the slices left unread, newest
+    first. `cut` is what stopped the reading, if anything; `capped` is True when that was the
+    run cap (--hosted-max-runs).
     """
 
     runs: list[Mapping[str, Any]]
@@ -949,26 +971,94 @@ class _RunWindow:
     truncated: list[dict[str, Any]]
     cut: str | None
     capped: bool = False
+    total_reason: str | None = None
+    unread: list[Slice] = field(default_factory=list)
 
 
 def _cap_phrase(cap: int) -> str:
     return f"the run cap ({cap:,} runs, --hosted-max-runs)"
 
 
-def _run_day(run: Mapping[str, Any]) -> date | None:
-    stamp = _github_time(run.get("created_at"))
-    return stamp.date() if stamp else None
+def _run_time(run: Mapping[str, Any]) -> datetime | None:
+    """The run's creation time as GitHub wrote it (the slicer's stamp)."""
+    return _github_time(run.get("created_at"))
 
 
-def _run_midnight(run: Mapping[str, Any]) -> datetime | None:
-    """Midnight UTC of the run's creation date as GitHub wrote it (the slicer's unit)."""
-    day = _run_day(run)
-    return datetime(day.year, day.month, day.day, tzinfo=UTC) if day else None
+def _utc_stamp(moment: datetime) -> str:
+    return moment.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _created(part: Slice) -> str:
+    """GitHub's inclusive `created` range for a half-open UTC slice.
+
+    Whole days keep the date form (`2026-12-01..2026-12-15`); a part of a day is written as
+    UTC timestamps from its first to its last second (`2026-12-15T13:00:00Z..
+    2026-12-15T13:59:59Z`). Run times have one-second resolution and slices start on whole
+    minutes, so neighbouring ranges share no second and leave none out.
+    """
+    if part.whole_days:
+        return f"{_iso(part.first_day)}..{_iso(part.last_day)}"
+    return f"{_utc_stamp(part.start)}..{_utc_stamp(part.last_instant(RUN_TIME_RESOLUTION))}"
 
 
 def _run_id(run: Mapping[str, Any]) -> int | None:
     key = run.get("id")
     return key if isinstance(key, int) else None
+
+
+TOTAL_UNDERCOUNTED = (
+    "GitHub's total_count for a slice was below the runs it returned, so the window's total "
+    "is not known."
+)
+TOTAL_MISSING = "GitHub gave no total_count for a slice read, so the window's total is not known."
+TOTAL_BELOW_READ = (
+    "GitHub's total_count for the slices read was below the runs read, so the window's total "
+    "is not known."
+)
+
+
+def _slice_total(result: SliceResult) -> int | None:
+    """The window's run total from the slices' total_count values.
+
+    A slice that was halved counts as the sum of its halves when both are known; otherwise
+    (a half left unread) as its own total_count, or the known halves when they are more.
+    """
+    asked = {outcome.part: outcome for outcome in result.outcomes}
+
+    def total(part: Slice) -> int | None:
+        outcome = asked.get(part)
+        if outcome is None:
+            return None
+        if outcome.status != SPLIT:
+            return outcome.count
+        halves = [total(half) for half in part.halves(RUN_SLICE_FLOOR)]
+        known = sum(count for count in halves if count is not None)
+        if None not in halves:
+            return known
+        return None if outcome.count is None else max(outcome.count, known)
+
+    return total(result.window)
+
+
+def _window_total(
+    result: SliceResult, runs_read: int, undercounted: bool
+) -> tuple[int | None, str | None]:
+    """The window's total and, when it is unknown, why (no reason for a window read in one
+    slice that simply had no total_count, as before)."""
+    total = _slice_total(result)
+    if total is None:
+        if undercounted:
+            return None, TOTAL_UNDERCOUNTED
+        return None, TOTAL_MISSING if len(result.outcomes) > 1 else None
+    if total < runs_read:
+        return None, TOTAL_BELOW_READ
+    return total, None
+
+
+def _whole_days_from(moment: datetime) -> datetime:
+    """The first midnight (UTC) at or after `moment`."""
+    midnight = floor_to(moment, DAY)
+    return midnight if midnight == moment else midnight + DAY
 
 
 def _read_runs(state: _Repository, query: str, since: date, today: date) -> _RunWindow:
@@ -979,54 +1069,76 @@ def _read_runs(state: _Repository, query: str, since: date, today: date) -> _Run
 
     Read through the shared date-slice reader (`hosted_slicing.read_slices`): the whole window
     is asked for first; a slice whose total_count is above RESULT_CAP is halved, the newer
-    half read first, down to one day. A day still above it keeps the newest RESULT_CAP runs
-    and is recorded as truncated. When the request budget, the rate-limit reserve, a timeout
-    or the safety bound stops a slice, the days after the oldest run it returned were read in
-    full (the list is newest first) and the reading ends there. One request per page: the
-    first page of a slice carries its total_count, so counting costs no extra request.
+    half read first, by whole days, then a busy day by hours and an hour by minutes, down to
+    RUN_SLICE_FLOOR (one minute). A minute still above it keeps the newest RESULT_CAP runs and
+    is recorded as truncated. A total_count below the runs a slice returned is not trusted
+    (the slice then counts as over the limit when it returned RESULT_CAP runs). When the
+    request budget, the rate-limit reserve, a timeout or the safety bound stops a slice, the
+    minutes after the oldest run it returned were read in full (the list is newest first);
+    statistics use whole days only, so the span starts at the next midnight and the reading
+    ends there. One request per page: the first page of a slice carries its total_count, so
+    counting costs no extra request.
     """
     listing = f"{state.base}/actions/runs{query}"
     cap = state.session.max_runs
     cap_cut = _cap_phrase(cap)
+    undercounted = False
 
     def read(part: Slice, split_over: int | None, remaining: int | None) -> SliceRead:
+        nonlocal undercounted
         meta: dict[str, Any] = {}
-        created = f"{_iso(part.first_day)}..{_iso(part.last_day)}"
-        url = f"{state.base}/actions/runs?per_page=100{query}&created={created}"
+        url = f"{state.base}/actions/runs?per_page=100{query}&created={_created(part)}"
         rows, cut = state.session.pages(
             "pipelines", url, "workflow_runs", listing=listing, meta=meta,
             split_over=split_over, limit=(cap if remaining is None else remaining, cap_cut),
         )  # fmt: skip
-        return SliceRead(rows, meta.get("total_count"), cut)
+        count = meta.get("total_count")
+        if isinstance(count, int) and len(rows) > count:
+            undercounted, count = True, None
+        return SliceRead(rows, count, cut)
 
     result = read_slices(
         read, window=Slice.days(since, today), ceiling=RESULT_CAP, identity=_run_id,
-        stamp=_run_midnight, max_rows=cap, row_limit_stop=cap_cut,
+        stamp=_run_time, min_slice=RUN_SLICE_FLOOR, max_rows=cap, row_limit_stop=cap_cut,
         stop_reason=state.session.stop_phrase,
     )  # fmt: skip
     truncated = [
-        {"day": _iso(row.part.first_day), "runs_read": row.rows_read, "runs_total": row.count}
+        {
+            "day": _iso(row.part.first_day),
+            "from": _utc_stamp(row.part.start),
+            "to": _utc_stamp(row.part.last_instant(RUN_TIME_RESOLUTION)),
+            "runs_read": row.rows_read,
+            "runs_total": row.count,
+        }
         for row in result.truncated
     ]
     cut = result.stop if result.stopped else None
-    covered = result.covered_from.date() if result.covered_from else None
+    runs = result.rows
+    covered: date | None = None
+    if result.covered_from is not None:
+        begun = _whole_days_from(result.covered_from)
+        if begun != result.covered_from:  # a stop ended part-way through a day: drop that day
+            runs = [run for run in runs if (when := _run_time(run)) is None or when >= begun]
+        covered = begun.date() if begun < result.window.stop else None
+    total, reason = _window_total(result, len(runs), undercounted)
     return _RunWindow(
-        result.rows, result.seen, covered, result.first_count, truncated, cut, cut == cap_cut
+        runs, result.seen, covered, total, truncated, cut, cut == cap_cut, reason, result.unread
     )
 
 
-def _truncated_note(what: str, days: Sequence[Mapping[str, Any]]) -> str:
-    """Names the days on which GitHub's per-query limit hid runs."""
+def _truncated_note(what: str, slices: Sequence[Mapping[str, Any]]) -> str:
+    """Names the one-minute slices in which GitHub's per-query limit hid runs."""
     shown = [
-        f"{row['day']} ({row['runs_read']:,} of "
+        f"{str(row['from'])[:16].replace('T', ' ')} UTC ({row['runs_read']:,} of "
         + (f"{row['runs_total']:,}" if isinstance(row["runs_total"], int) else "more")
         + ")"
-        for row in days[:5]
+        for row in slices[:5]
     ]
-    more = f" and {len(days) - 5} more" if len(days) > 5 else ""
+    more = f" and {len(slices) - 5} more" if len(slices) > 5 else ""
     return (
         f"GitHub returns at most {RESULT_CAP:,} {what} for one filtered query, and "
-        f"{len(days)} day(s) had more, so only the newest {RESULT_CAP:,} of each were read: "
+        f"{len(slices)} minute(s) still had more after busy days were split into hours and "
+        f"minutes, so only the newest {RESULT_CAP:,} of each were read: "
         f"{', '.join(shown)}{more}."
     )
 
@@ -1052,6 +1164,47 @@ def _span_note(read: _RunWindow, today: date, covered_days: int) -> str:
         f"{WINDOW_DAYS}-day window; {len(read.runs):,} runs{total} for the window); stopped by "
         f"{read.cut}. Run statistics and default-branch health cover {span} only."
     )
+
+
+def _run_stop(state: _Repository, read: _RunWindow) -> tuple[str | None, int | None]:
+    """The shared stop behind a run window's `cut` phrase, and that stop's number."""
+    session = state.session
+    if read.cut is None:
+        return None, None
+    if read.capped:
+        return ROW_LIMIT, session.max_runs
+    if read.cut.startswith("the safety bound"):
+        return StopReason.PAGE_CAP, MAX_LISTING_PAGES
+    if session.stop is not None and read.cut == session.stop_phrase():
+        if session.stop == StopReason.BUDGET:
+            return session.stop, session.max_requests
+        if session.stop == StopReason.TIME:
+            return session.stop, session.max_seconds
+        return session.stop, None
+    return StopReason.TIMEOUT, None  # timed out (or the connection failed) at the floor
+
+
+def _run_coverage(
+    state: _Repository, read: _RunWindow, since: date, today: date, covered_days: int
+) -> dict[str, Any]:
+    """The workflow-run window's coverage record (additive; `window` keeps GitHub's fields).
+
+    `matched` is `window.runs_total`, the sum of GitHub's total_count over the slices read;
+    minutes above its per-query limit leave `read` below it, so such a window is partial even
+    when nothing stopped the reading. The covered span is the window's, as `window` gives it.
+    """
+    stop, limit = _run_stop(state, read)
+    covered_from = (since if read.cut is None else read.covered_from) if covered_days else None
+    record = coverage(
+        len(read.runs),
+        window=Window(since, today, WINDOW_DAYS),
+        matched=read.total,
+        covered_from=covered_from,
+        covered_to=today if covered_from is not None else None,
+        stop=stop,
+        limit=limit,
+    )
+    return record.record("workflow runs")
 
 
 def _pipelines(state: _Repository) -> tuple[dict[str, Any], str | None]:
@@ -1202,6 +1355,8 @@ def _pipelines(state: _Repository) -> tuple[dict[str, Any], str | None]:
         "because GitHub updates old runs later). Log retention limits logs and artifacts, not "
         "the run records counted here.",
     }
+    if read.total_reason is not None:
+        data["window"]["runs_total_reason"] = read.total_reason
     if workflows_cut is not None:
         notes.insert(0, f"Not every workflow was read; stopped by {workflows_cut}.")
     if read.truncated:
@@ -1216,6 +1371,7 @@ def _pipelines(state: _Repository) -> tuple[dict[str, Any], str | None]:
         )
     if not complete:
         data["window"]["incomplete_reason"] = notes[0] if notes else None
+    data["coverage"] = [_run_coverage(state, read, since, today, covered_days)]
     return data, " ".join(notes) or None
 
 

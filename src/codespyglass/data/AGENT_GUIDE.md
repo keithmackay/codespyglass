@@ -71,7 +71,7 @@ Show this list (ids and labels come from `src/codespyglass/sections.py`):
 | `documentation` | Documentation | yes | |
 | `architecture` | Architecture and operations | yes | Layers, data, observability, frontend |
 | `repository` | Repository activity | yes | Hygiene, delivery artifacts, Git history |
-| `developers` | Contributors | yes | Needs the choice in step 5 |
+| `developers` | Contributors | yes | Commits, changed areas, line changes and line rework (self, others, long-lived); a working-pattern view, not performance. Needs the choice in step 5 |
 | `delivery-work` | Quarterly delivery work mix | guided default only | Local Git commit-count mix. In `codespyglass scan` the id is accepted, but `sections.py` marks its report attachment "in progress". Do not offer it as a deliverable. |
 | `issue-tracker` | Issue tracker links and effort | no | Same status; do not offer. |
 | `extras` | Additional static checks | no | Optional extra tools, step 7 |
@@ -94,6 +94,23 @@ Ask: *"Which folder holds the code? Please give the full path."* Do not look ins
 2. Check it is not the tool folder, unless they really mean it.
 3. Look for repositories with a read-only listing, for example `find TARGET -maxdepth 3 -name .git`. If there are **two or more repositories or package roots** (the tool calls them nested projects), tell the person and ask step 3. The scan prints "Detected N nested project(s)" and, unattended, **refuses to start** without the step 3 flags.
 4. Hidden folders (names starting with `.`) are skipped by default, including lockfiles inside them. Conventional CI configuration is always included without the flag (`.github/workflows`, `.github/actions`, `.github/dependabot.yml`, `.gitlab-ci.yml`, `.gitlab/ci`, `.circleci`, `.buildkite`, `.azure-pipelines`, `.drone.yml`, `.travis.yml`, `.woodpecker`); other hidden files such as `.env` stay out, and `--exclude` still removes CI files. If the person says other important files are in a hidden folder, ask whether to add `--include-hidden`.
+
+### Step 2a. Folders to analyse (always ask; never skip)
+
+Code metrics (composition, complexity, quality, security rules, tests/docs metrics, dependency usage) use only **checked** folders. By default the tool unchecks three kinds of folder: **test files** (`test`, `tests`, `__tests__`, `spec`, `e2e` and language conventions such as `src/test` or `MyApp.Tests`), **build files** (build output, caches, installed dependencies and editor/OS/CI metadata such as `node_modules`, `.venv`, `dist`, `build`, `target`, `.idea`, `.github`) and **vendored files** (`vendor`, `third_party`, `external`, bundled libraries and `--vendored` folders). Dependency manifests and lockfiles, CI workflows and infrastructure files inside unchecked folders are still read by their own checks, and the secret review reads every folder.
+
+1. Before building the command, show the person the folder tree and the plain-words summary. Run the dry listing, which reads only folder names, file sizes and line counts, writes nothing and exits without scanning:
+
+   ```shell
+   codespyglass scan "/path/to/target" --list-folders
+   ```
+
+   Add any `--exclude`, `--vendored` or `--include-hidden` flags already agreed, so the listing matches the scan. Show the person the unchecked folders with their reasons and the files and lines they remove (summarise; do not paste a huge tree).
+2. **Ask, and wait for an answer to each:** *"Should test files be included in the code metrics? Should build files (build output, caches, installed dependencies, tool metadata) be included? Should vendored or third-party files be included? Is any folder here misidentified, or is there another folder to leave out?"* Do not accept the defaults silently, even if the person said "you choose" earlier; say what the defaults are and get a yes.
+3. Turn the answers into flags: `--include-tests` or `--exclude-tests`, `--include-build` or `--exclude-build`, `--include-vendored` or `--exclude-vendored` (pass one of each pair, so the command records the answer), plus `--include-folder PATH` / `--exclude-folder PATH` (repeatable) for individual folders. A folder name without `/` matches that name at any depth; a path with `/` is relative to the target. Precedence: folder flags beat category flags, which beat choices remembered for this target, which beat the defaults. If the answers change the tree, rerun `--list-folders` with the new flags and show the result.
+4. Record the person's three answers (tests, build, vendored) and any folder changes; you must repeat them in the summary after the run (section 6).
+
+Git history (repository activity, contributors, delivery insights, the secret history scan) is not path-scoped by this selection; say so if the person asks why history still covers test folders.
 
 ### Step 3. Layout and activity view (only for nested projects)
 
@@ -155,7 +172,9 @@ codespyglass tools available TARGET          # reviewed tools that match this fo
 codespyglass tools prepare gitleaks scc      # explicit download of pinned tools; ask first
 ```
 
-Tool ids: `scc`, `gitleaks`, `ruff`, `bandit`, `hadolint`, `osv`. Add `--extra-tool ID` per chosen tool (repeatable) and, if `--section` is used, `--section extras`. A scan never downloads a missing tool; an unprepared one shows as unavailable. Each tool reads a capped copy of the files, first-party code first (defaults 50,000 files and 512 MiB); if a run reports first-party files omitted by snapshot limits, rerun with a higher `--tool-max-files N` or `--tool-max-bytes SIZE`. Details: [Native tools](docs/NATIVE_TOOLS.md).
+Tool ids: `scc`, `gitleaks`, `ruff`, `bandit`, `hadolint`, `osv`, `sonarqube`. Add `--extra-tool ID` per chosen tool (repeatable) and, if `--section` is used, `--section extras`. A scan never downloads a missing tool; an unprepared one shows as unavailable. Each tool reads a capped copy of the files, first-party code first (defaults 50,000 files and 512 MiB); if a run reports first-party files omitted by snapshot limits, rerun with a higher `--tool-max-files N` or `--tool-max-bytes SIZE`. Details: [Native tools](docs/NATIVE_TOOLS.md).
+
+`sonarqube` is opt-in only; offer it only if the person asks for SonarQube metrics or a deeper code-quality cross-check. Explain the cost before preparing it: a one-time download of about 0.9 GB from SonarSource, Java 21 (bundled for macOS, Linux x64/arm64 and Windows x64), about 4 GB of free memory and several minutes per scan. It runs a throw-away SonarQube server on 127.0.0.1 with telemetry off, never runs the project's build, deletes the server data afterwards and adds a separate SonarQube section whose A to E ratings are not CodeSpyglass grades. If the report says "SonarQube not run: Java 21 or newer not found", tell the person; do not install Java yourself.
 
 ### Step 8. Other options (ask only if relevant)
 
@@ -240,7 +259,7 @@ Ask: *"Where should the report go? It must be outside the code folder."* Suggest
 - Never read the saved credentials file or any `.env` file.
 - Give the person the exact command to run **in their own terminal**, with hidden input, and wait for them to say it is done. If your harness lets the person run a shell command inside this session (some use a prefix character), you may mention that as a convenience; do not assume any particular syntax.
 
-Saved credentials live in an owner-only `.env` in the tool's settings folder (`~/Library/Application Support/CodeSpyglass/.env` on macOS, `%APPDATA%\CodeSpyglass\.env` on Windows, `~/.config/codespyglass/.env` on Linux, or under `$CODESPYGLASS_CONFIG_DIR`). Lookup order: a value typed this run, the environment, that file, then a `.env` in the launch folder. A `.env` inside the scanned project is never read. Saved values stay in memory and are not passed to child processes. Accepted names: `ADO_TOKEN`, `ANTHROPIC_API_KEY`, `GITHUB_TOKEN`, `GH_TOKEN`. `codespyglass credentials set` needs an interactive terminal, so you cannot run it for them.
+Saved credentials live in an owner-only `.env` in the tool's settings folder (`~/Library/Application Support/CodeSpyglass/.env` on macOS, `%APPDATA%\CodeSpyglass\.env` on Windows, `~/.config/codespyglass/.env` on Linux, or under `$CODESPYGLASS_CONFIG_DIR`). Lookup order: a value typed this run, the environment, that file, then a `.env` in the launch folder. A `.env` inside the scanned project is never read. Saved values stay in memory and are not passed to child processes. Accepted names: `ADO_TOKEN`, `ANTHROPIC_API_KEY`, `GITHUB_TOKEN`, `GH_TOKEN`, `ZENDESK_API_TOKEN`. `codespyglass credentials set` needs an interactive terminal, so you cannot run it for them.
 
 ### Azure DevOps
 
@@ -273,6 +292,10 @@ Preferred: they run `gh auth login` themselves. Token lookup order: `GITHUB_TOKE
 
 They create a key in the Claude Console (`https://platform.claude.com/keys/api-keys`; shown once) and run `codespyglass credentials set ANTHROPIC_API_KEY` themselves. For `claude-cli` nothing is saved; they only need to be signed in to Claude Code.
 
+### Zendesk Support (only for `codespyglass integrate zendesk`)
+
+Only if the person asks for support-ticket flow. An admin creates an API token in Admin Center > Apps and integrations > APIs > API tokens (shown once); the person runs `codespyglass credentials set ZENDESK_API_TOKEN` themselves. You then run `codespyglass integrate zendesk SUBDOMAIN --email USER_EMAIL --since ... --until ... --output ...` with the subdomain only (`acme` for `acme.zendesk.com`) and the email of the Zendesk user the token acts as (an agent who can view the tickets; windows above 1,000 tickets are read fastest with an admin). It keeps counts, dates, durations and status groups only, never ticket text, ids or identities. See [Zendesk Support tickets](README.md#zendesk-support-tickets).
+
 ### Verify without revealing anything
 
 Run these yourself; none prints a secret:
@@ -297,7 +320,7 @@ The tool's own messages (in the terminal or in the report's hosted or AI section
 | `GitHub refused the request or did not find the resource.` | A private repository the token cannot see, or a missing permission. |
 | `The Anthropic API rejected the API key` / `The Anthropic API denied access` | Key wrong, revoked or expired. Create a new one. |
 | `--llm anthropic-api needs an API key in the ANTHROPIC_API_KEY environment variable; it is not set.` | The scan stopped before starting (exit 2). Save a key, rerun. |
-| `... rate limit was reached` | Not a credential problem. Results are partial. Rerun later. |
+| `... rate limit was reached` / `stopped by the API rate limit` | Not a credential problem. Results are partial. Rerun later. |
 
 To **replace** a credential the person runs `codespyglass credentials set NAME` again. To **remove** one, `codespyglass credentials remove NAME`. If the same name is also set in their environment, that value wins; they must update or unset it there.
 
@@ -313,6 +336,7 @@ Flags that stop each prompt (an unattended run must never wait):
 |---|---|
 | encryption seed | `--developer-pseudonyms`, `--no-developer-tracking` or `--minimal` |
 | nested-project layout or activity view | `--report-layout` and `--activity-view` (or saved preferences) |
+| folder selection | never prompts in `scan`; pass the step 2a answers as `--include-*`/`--exclude-*` and folder flags |
 | run contact | `--contact-name` and `--contact-email`, or `--use-saved-contact` |
 | a missing credential | nothing prompts; the feature is recorded unavailable, or the scan exits with a message |
 
@@ -324,8 +348,11 @@ Nothing leaves the machine: no advisory lookup, no developer tracking.
 
 ```shell
 codespyglass scan "/path/to/target" --output "$HOME/codespyglass-reports/target-2026-12-18" \
-  --minimal --contact-name "Example Owner" --contact-email owner@example.com
+  --minimal --contact-name "Example Owner" --contact-email owner@example.com \
+  --exclude-tests --exclude-build --exclude-vendored
 ```
+
+The last line records the person's step 2a answers (here: keep tests, build and vendored files out of the code metrics, the defaults).
 
 ### Example (ii): typical, with advisories, GitHub flow and AI review
 
@@ -370,7 +397,7 @@ Output folder contents (overall layout):
 |---|---|
 | `report.html` | Start here. Offline report: graded brief, composition, analysis, what is missing. |
 | `evidence.html` | Searchable complete evidence, including every dependency advisory by severity. Keep it beside `report.html`. |
-| `report.md` | The assessment as text, starting with the same graded brief (grade, scorecard, fix order, To reach A): a summary with at most 20 examples per finding. |
+| `report.md` | The assessment as text, starting with the same graded brief (grade, scorecard, fix order, Best practices): a summary with at most 20 examples per finding. |
 | `findings.md` | Every finding with its complete evidence list. Can be very large; do not load it whole. |
 | `files.csv` | File inventory: relative paths, languages, line counts. |
 | `results.json` | Full normalized results. Can be hundreds of megabytes on a large repository; query it, do not load it whole. |
@@ -405,7 +432,7 @@ If `brief.available` is false, the scan ran without insights; summarise from `pr
 
 Tell the person, in this order and in plain language:
 
-1. **What was measured**: the sections run, areas graded out of total, and the profile (full, custom or minimal).
+1. **What was measured**: the sections run, areas graded out of total, and the profile (full, custom or minimal). State the person's step 2a answers (test, build and vendored files included or not, and any folder changes) and the folder summary from `folder_selection.summary` in `results.json` (folders checked, files and lines left out), plus which unchecked folders were still read for purpose-built checks (`folder_selection.kept_inputs`).
 2. **The grade** and the top two or three risks, naming the area and whether each is measured.
 3. **First actions**: the first few `actions` in rank order, with effort.
 4. **What was not covered**, explicitly: every analyzer `skipped` for a reason other than "no supported files here", every `partial` or failed one, each `unmeasured` entry, hosted groups "not collected", and any skipped AI task. Give the tool's stated reason and how to enable it (missing OSV-Scanner, a credential scope, an excluded section, `--include-hidden`).
@@ -433,8 +460,10 @@ Offer next steps: rerun with an added option (advisory lookup, extra tools, host
 | `OSV-Scanner is not installed or not found. Run codespyglass tools prepare osv ...` | Ask, run `codespyglass tools prepare osv`, then rerun into a new output folder. |
 | Advisory lookup `skipped`: "no supported lockfiles or manifests" | Nothing to check, or the lockfiles are in a hidden folder. Consider `--include-hidden`; the dependency analyzer message counts skipped files. |
 | Hosted result "No remote is configured" or "not in a supported form" | The repository has no GitHub or Azure DevOps Services `origin`. |
-| Hosted result partial with a rate-limit message | Rerun later; for Azure DevOps lower `--hosted-review-threads`. |
-| GitHub or Azure DevOps result partial, skipped or "Not read": "stopped by the request budget" | Rerun with a larger `--hosted-max-requests` (the reason says what was read; each provider has its own budget). "Stopped by the rate-limit reserve" means GitHub's hourly limit is nearly used: rerun after it resets. |
+| Hosted result partial with a rate-limit message | Rerun later; for Azure DevOps lower `--hosted-review-threads`. Azure DevOps throttling (HTTP 429, `Retry-After`) was already waited out and retried (at most three times, 60 seconds a wait, never past `--hosted-max-seconds`); a larger `--hosted-max-seconds` leaves room for longer waits. |
+| Azure DevOps result partial: "stopped by timeouts at the smallest page size" | Azure DevOps kept timing out even on 5-row pages. Rerun later. |
+| Hosted result partial, not read or unavailable (any provider) | Read its `coverage` records in `results.json` (or the brief's "<Noun> (<provider>, <where>) <state>: ..." lines): each says how many records were read of how many matched, over which days of the window, and what stopped it. Report that span; never treat `not_read` or `unavailable` as zero. |
+| GitHub or Azure DevOps result partial, skipped or "Not read" / "No ... were read": "stopped by the request budget" | Rerun with a larger `--hosted-max-requests` (the reason says what was read; each provider has its own budget). "Stopped by the rate-limit reserve" means GitHub's hourly limit is nearly used: rerun after it resets. |
 | GitHub or Azure DevOps result partial or skipped: "stopped by the time budget" / GitHub pipelines "stopped by the run cap" | Rerun with a larger `--hosted-max-seconds` or `--hosted-max-runs`; the reason names the span and runs covered. |
 | AI review failed or partial | `claude` missing or signed out, key rejected, or timeout. The rest of the report is valid. See section 4. |
 | Extra tool unavailable | Not prepared. `codespyglass tools prepare ID`, rerun. |
@@ -449,6 +478,7 @@ Offer next steps: rerun with an added option (advisory lookup, extra tools, host
 |---|---|---|---|
 | 1 | Which sections? | none, or `--section ID` (repeat) | all built-in sections |
 | 2 | Target folder (confirm resolved path) | `PATH` | required |
+| 2a | Show `--list-folders`; include test, build and vendored files? Any folder to change? (always ask, record the answers) | `--include-tests`/`--exclude-tests`, `--include-build`/`--exclude-build`, `--include-vendored`/`--exclude-vendored`, `--include-folder PATH`, `--exclude-folder PATH` | all three left out; ask anyway |
 | 3 | Nested layout and activity view | `--report-layout overall\|subprojects\|both`, `--activity-view separate\|aggregate` | overall, aggregate (nested only) |
 | 4 | Contact | `--contact-name` `--contact-email` [`--contact-phone`], or `--use-saved-contact` | ask; supply in practice |
 | 5 | Contributor mode | `--developer-pseudonyms` / `--no-developer-tracking` / `--encrypt-developer-identities` (person runs it) | pseudonyms |
@@ -471,6 +501,7 @@ Offer next steps: rerun with an added option (advisory lookup, extra tools, host
 - ask for, echo, log or store a token, key or seed, or read a `.env` file
 - enable an online feature the person did not choose, or pick `--pagespeed`, `--llm-excerpts` or `--finding-detail` for them
 - use `--force` or `--include-hidden` without asking
+- accept the default folder selection silently: show `--list-folders` and confirm test, build and vendored files first (step 2a)
 - call a skipped, partial or unavailable check "passed"
 - load `report.md`, `findings.md` or `results.json` whole into your context; read the agent bundle and query `results.json`
 - invent findings, or paste source or evidence into the chat
@@ -483,6 +514,7 @@ This guide mirrors behaviour defined in these files. Recheck it when they change
 - `src/codespyglass/cli.py` and `codespyglass scan --help`: flags, validation messages, prompts, exit codes
 - `src/codespyglass/sections.py`: section ids, labels, defaults, opt-in features
 - `src/codespyglass/setup_wizard.py`: order and wording of guided questions, and what the guided flow forces (pseudonyms, adding `repository` for the hosted flow)
+- `src/codespyglass/folder_selection.py`, `folder_cli.py` and `candidate_exclusions.py`: folder-selection defaults, reasons, flags, precedence and `--list-folders` output
 - `src/codespyglass/credential_prompts.py`, `env_file.py`, `credential_checks.py`: credential commands, locations, precedence, rejection wording
 - `src/codespyglass/integrations/azure_token.py` (`ADO_PAT_SCOPES`) and `github_token.py` (`GITHUB_PERMISSIONS`): token scopes
 - `src/codespyglass/insights/hosted.py` and `insights/llm.py`: hosted providers, token resolution, error wording, AI providers and defaults

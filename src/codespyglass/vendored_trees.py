@@ -17,7 +17,7 @@ import re
 import subprocess
 import tomllib
 from collections import defaultdict
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -151,7 +151,7 @@ _LICENCE_TEXTS: tuple[tuple[str, tuple[str, ...]], ...] = (
 
 LIMITATIONS = [
     "Rows cover paths the classifier labels vendored. Generated or build output inside a vendored tree keeps its generated label and is not counted here.",
-    "Files and lines cover the file inventory. Committed files in default-ignored folders such as vendor/ are checked for secrets and weak cryptography but are not inventoried.",
+    "Files and lines cover every inventoried file, including folders left unchecked in the folder selection: those files feed no code metric, but advisories, licences, secrets and cryptography still cover them. Committed files in default-ignored folders such as vendor/ are checked for secrets and weak cryptography but are not inventoried.",
     "An advisory match is recorded once per package version. It counts in the tree of the lockfile it is recorded under; other trees with the same match list it as shared.",
     "Upstream and pin are what the tree states about itself. They are not checked against the upstream project.",
     "Source security and code quality checks do not review vendored code. Other findings counts only what other checks recorded, so none recorded is not a clean result.",
@@ -258,6 +258,9 @@ class VendoredTree:
     cryptography: int | None = None
     # Never 0: most source checks skip vendored code, so nothing recorded is not a clean result.
     other_findings: int | None = None
+    # Whether the folder selection kept the tree's files in the code metrics: "included",
+    # "left_out" or "partly_left_out"; None without a folder selection or inventoried files.
+    code_metrics: str | None = None
     # None when no file of the tree is in the inventory, so nothing was read.
     licence: dict[str, Any] | None = None
     upstream: dict[str, Any] | None = None
@@ -513,8 +516,13 @@ def build_vendored_trees(
     declared_licences: Sequence[DeclaredPackageLicense] = (),
     secrets_crypto: Mapping[str, Any] | None = None,
     advisory_status: str = "skipped",
+    in_code_metrics: Callable[[str], bool] | None = None,
 ) -> dict[str, Any]:
     """The per-tree breakdown, the combined vendored totals and what could not be attributed.
+
+    ``items`` is every inventoried file, unchecked folders included, so a tree the folder
+    selection leaves out is still counted. ``in_code_metrics`` says whether a file fed the
+    code metrics; each tree records the answer in ``code_metrics``.
 
     ``advisory_status`` is the lookup's own outcome. The analyzer status cannot be used: a
     successful offline lookup and one that never finished are both ``partial`` there.
@@ -559,12 +567,26 @@ def build_vendored_trees(
         if len(tree.details[kind]) < MAX_DETAIL_ROWS:
             tree.details[kind].append(row)
 
+    left_out: dict[str, int] = defaultdict(int)
     for item in items:
         if tree := tree_of(item.path):
             tree.files += 1
             tree.loc += item.loc
             tree.lines += item.total_lines
             paths[tree.path].append(item.path)
+            if in_code_metrics is not None and not in_code_metrics(item.path):
+                left_out[tree.path] += 1
+    if in_code_metrics is not None:
+        for tree in trees.values():
+            if tree.files:
+                missing = left_out[tree.path]
+                tree.code_metrics = (
+                    "included"
+                    if not missing
+                    else "left_out"
+                    if missing == tree.files
+                    else "partly_left_out"
+                )
 
     for match in sorted(vulnerabilities, key=vulnerability_sort_key):
         owner = tree_of(match.source_path) if match.vendored else None
@@ -640,6 +662,8 @@ def build_vendored_trees(
     vendored_matches = [match for match in vulnerabilities if match.vendored]
     combined: dict[str, Any] = {
         "files": sum(tree.files for tree in rows),
+        # Files of trees the folder selection kept out of the code metrics; None without one.
+        "files_left_out": sum(left_out.values()) if in_code_metrics is not None else None,
         "loc": sum(tree.loc for tree in rows),
         "lines": sum(tree.lines for tree in rows),
         "advisories": {

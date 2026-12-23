@@ -80,6 +80,106 @@ the report evidence browser; previews are explicitly bounded. Original tool
 severities do not become CodeSpyglass metric grades, and overlapping tools do not
 silently inflate a blended score.
 
+## SonarQube Community Build (opt-in)
+
+`codespyglass tools prepare sonarqube` and `codespyglass scan PATH --extra-tool
+sonarqube` add SonarQube's own metrics as a separate report section. It is never
+part of the default scan, and the guided setup lists it as opt-in only: it is not
+pre-selected and answering "yes" to the tool question does not include it.
+
+**Cost.** Preparation downloads about 0.9 GB (SonarQube Community Build
+26.12.0.136340, 880,082,796 bytes, plus SonarScanner CLI 8.3.1.16491, 10,247,193
+bytes) and unpacks about 1 GB into the tool cache. Each scan starts a Java server
+(about 4 GB of memory: SonarQube's default heaps are 1 GB web, 1.5 GB compute
+engine and 512 MB search, plus 1.5 GB for the scanner), needs about 3 GB free in
+the temporary folder and usually takes several minutes. Time limits: 10 minutes for
+server start, 30 for the scanner, 20 for the compute engine.
+
+**Pins.** `src/codespyglass/data/sonarqube-v1.json` holds the URLs, exact sizes and
+SHA-256 digests copied from SonarSource's published `.sha256` files on
+binaries.sonarsource.com (the archives were not downloaded to compute them). The
+archives are platform-independent; downloads must come from that host over HTTPS,
+match the pinned size and digest, and unpack without links, escapes or oversize
+members. Each scan re-checks a digest of every installed file and refuses an
+installation with changed or extra files (only SonarQube's `data`, `temp` and
+`logs` folders are ignored; a run never uses them).
+
+**Java.** SonarQube Community Build needs Java 21 or 25. The pinned archive ships
+Eclipse Temurin 21 JREs under `jres/` for macOS (arm64, x64), Linux (glibc arm64,
+x64) and Windows x64; preparation unpacks the one for this platform, covered by
+the same archive digest, so no separate Java download or administrator access is
+needed. Without a bundled JRE (other platforms) CodeSpyglass uses `JAVA_HOME`, then
+`java` on PATH. A missing or older Java is an explicit "not run" state such as
+"SonarQube not run: Java 21 or newer not found", never a silent skip. A user-folder
+JDK unpacked from a zip works without administrator rights.
+
+**Ephemeral server.** Each run:
+
+1. copies the selected files (the same scope, excludes and snapshot caps as the
+   other tools, `--tool-max-files` and `--tool-max-bytes`) into a read-only owned
+   copy, leaving out `sonar-project.properties`, `.sonarcloud.properties` and
+   `sonar-scanner.properties` so the project cannot configure the analysis, and the
+   C#/VB.NET files that would need a build;
+2. picks free loopback ports (checking nothing already answers on them) and starts
+   `sonar-application` with `sonar.web.host=127.0.0.1`, `sonar.search.host=127.0.0.1`,
+   `sonar.telemetry.enable=false`, `sonar.updatecenter.activate=false` and data,
+   temporary and log folders inside a fresh workspace in the system temporary
+   folder; if the server exits during startup it retries on new ports (three tries);
+3. waits for `/api/system/status` to report `UP` with the pinned version (any other
+   answer stops the run before credentials are sent), replaces the default
+   `admin/admin` password with a random one-time value, creates an analysis token
+   and the snapshot project. Both secrets stay in memory, the token reaches the
+   scanner only through its `SONAR_TOKEN` environment variable, and every record is
+   scrubbed for them before it is returned;
+4. runs SonarScanner CLI with `sonar.scm.disabled=true` (no Git blame or authors),
+   `sonar.scanner.skipJreProvisioning=true`, an owned user home and working folder,
+   and a clean environment;
+5. polls the compute-engine task, then reads results with GET requests only:
+   server version, measures, quality gate, quality profiles, issue totals and
+   facets, the most severe issues (at most 100 rows) and rule names;
+6. stops the server process group (terminate, then kill after two minutes; on
+   Windows `taskkill /T /F`) and deletes the workspace, including SonarQube's data
+   folder. The report records `cleanup: deleted` or `failed`.
+
+**No build.** CodeSpyglass never runs the project's build, tests or scripts.
+Python, JavaScript, TypeScript, Go, PHP, Kotlin, HTML, CSS, XML, Terraform, Flex,
+Docker and the IaC formats are analysed from source. Java is analysed without
+compiled classes (`sonar.java.binaries` points to an empty folder), so rules that
+need bytecode or full type information are reduced; the run is marked partial and
+says so. C# and VB.NET need SonarScanner for .NET plus a build and are listed as
+"Skipped: needs a build". Languages outside Community Build (C, C++, Objective-C,
+Swift, Ruby, Rust, Scala, shell, PL/SQL, T-SQL, Apex, COBOL, ABAP and others) are
+listed as "Not in Community Build". A build-first mode that compiles the project
+before analysis is deliberately not implemented; it would execute project code and
+needs its own reviewed, explicit opt-in (future work).
+
+**Coverage.** Coverage is reported only when a coverage report (`lcov.info`,
+`coverage.xml`, `jacoco.xml`, `coverage.out`, `clover.xml`) is among the selected
+files and SonarQube imported it; otherwise it is "not available", not zero.
+
+**Licensing and edition limits.** The SonarQube platform and SonarScanner CLI are
+LGPL-3.0; the bundled language analyzers are under the SONAR Source-Available
+License v1.0. CodeSpyglass does not redistribute either: the user's own
+`tools prepare` fetches the unmodified release from SonarSource for local use.
+Community Build analyses one main branch only (no branch or pull-request analysis),
+lacks injection (taint) detection, advanced Java rules, Advanced SAST and SCA, and
+omits the languages above. The section states these limits so missing coverage is
+not read as a clean result.
+
+**Keeping grades apart.** SonarQube's quality gate and A to E ratings are shown as
+SonarQube's, labelled with the SonarQube version and quality profiles. They are
+never merged with CodeSpyglass's five-point ratings, priorities or findings
+(`findings` stays empty in the run record). Where both measure complexity,
+duplication or security rules, the section adds a short note that the definitions
+and scope differ, without calling either one correct.
+
+**Status.** `completed`, `partial` (snapshot limits, skipped languages, Java
+without classes, a failed read or cleanup), `skipped` (not prepared, no suitable
+Java, running as root, which the embedded Elasticsearch refuses, or too little
+disk) or `failed` (server start, scanner, compute engine or result reads failed or
+timed out). No live run was recorded for the first implementation; the fake-server
+tests cover the protocol, failures, cleanup and privacy.
+
 ## Maintenance and verification
 
 Updating a tool requires exact official release hashes or a regenerated full
@@ -93,4 +193,7 @@ The CI managed-launcher job exercises first and cached/offline startup from a
 different working directory on Windows, macOS and Linux. The [verified matrix](https://github.com/keithmackay/codespyglass/actions/runs/47002930953)
 passes all three operating systems, six tool preparations and five static scans.
 Additional architectures/configurations still require actual execution evidence;
-a manifest entry alone is not proof of platform support.
+a manifest entry alone is not proof of platform support. CI does not download or
+run SonarQube (its size and runtime would cost too much of the Actions allowance);
+updating its pin means copying the new published `.sha256` values and running one
+manual live check.

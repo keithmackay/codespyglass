@@ -51,6 +51,23 @@ applications, **overall** gives one report with per-application breakdowns;
 **separate** and **both** are also available. Aggregate repository activity is
 the usual default, with repository details retained.
 
+Next comes the **folder tree**: every folder with a checkbox, its file count and
+its nonblank-line count. Only checked folders are analysed for code metrics
+(composition, complexity, quality, security rules, tests/docs metrics and
+dependency usage). Three kinds start unchecked, each with its reason beside it and a
+plain summary of the files and lines that removes: **test folders** (`tests`,
+`__tests__`, `spec`, `e2e`, `src/test` and similar), **build folders** (build output,
+caches, installed dependencies and editor, OS or CI metadata such as `node_modules`,
+`.venv`, `dist`, `build`, `target`, `.idea` and `.github`) and **vendored folders**
+(`vendor`, `third_party`, `external` and bundled libraries). Type a folder's number
+(or its path) to check or uncheck it, `+N` to open a folder and `-N` to close it,
+**all** to check everything, **defaults** to restore the defaults, or **source** for
+only folders holding source code; press Enter to continue. Dependency manifests,
+lockfiles, CI workflows and infrastructure files inside unchecked folders are still
+read by their own checks, the secret review still reads every folder, and Git
+history is not limited by this choice. Your choice is remembered for this folder,
+outside the project, and the report shows what was left out and why.
+
 You can also drop a folder onto a launcher, or use `codespyglass start PATH` after a
 manual installation. The wizard remembers your last folder and choices on this
 computer, outside the scanned checkout.
@@ -70,6 +87,15 @@ CodeSpyglass never installs the target project’s packages or runs its tests/bu
 | Bandit | Python | Static Python security review candidates |
 | Hadolint | Dockerfiles | Dockerfile and supported shell-rule findings |
 | OSV-Scanner | Dependency manifests | Known advisory matches and package-license metadata through existing CodeSpyglass adapters |
+| SonarQube Community Build (opt-in) | Python, JavaScript, TypeScript, Java, Go, PHP, Kotlin, web and IaC files | A separate SonarQube section: quality gate, A to E ratings, bugs, vulnerabilities, hotspots, code smells, debt, duplication, complexity and top issues by rule and location |
+
+SonarQube is never pre-selected; type `sonarqube` to include it. It is heavy: a
+one-time download of about 0.9 GB, Java 21 (bundled for macOS, Linux x64/arm64 and
+Windows x64, otherwise set `JAVA_HOME`), about 4 GB of free memory and several
+minutes per scan. It runs a throw-away SonarQube server on 127.0.0.1 with
+telemetry off, never builds the project, and deletes the server's data afterwards.
+Its ratings are SonarQube's and stay separate from CodeSpyglass's. Details:
+[SonarQube in native tools](NATIVE_TOOLS.md#sonarqube-community-build-opt-in).
 
 CodeSpyglass’s built-in language packs still handle JavaScript, TypeScript, Java,
 C#, PHP and the other supported languages. Not every language has a dedicated
@@ -292,6 +318,15 @@ saved reports.
   are not blanket-supported configurations.
 - **Need scripts or CI:** the advanced CLI remains available. A no-argument call
   without an interactive terminal prints help instead of waiting for input.
+- **Choose folders unattended:** `codespyglass scan PATH --list-folders` prints the
+  folder tree with the default checks and reasons, then exits without scanning. Pass
+  `--include-tests`, `--include-build` or `--include-vendored` (or the matching
+  `--exclude-*`) to decide a whole kind of folder, and repeat `--include-folder PATH`
+  or `--exclude-folder PATH` for single folders. Folder flags beat category flags,
+  which beat choices remembered for this folder, which beat the defaults;
+  `--save-project-preferences` remembers the result. An AI agent running the scan for
+  you must show you this listing and ask whether test, build and vendored files
+  should be included before it scans.
 
 ```shell
 # Manual Python installation remains an advanced fallback (Python 3.11+)

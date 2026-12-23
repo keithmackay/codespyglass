@@ -198,6 +198,93 @@ comment lines, so thousands of changed text lines differ from current nonblank
 KLOC. Detailed contributor rows remain local; see the separate
 [public benchmark proposal](PUBLIC_BENCHMARKS_PROPOSAL.md).
 
+## Line rework
+
+The **Line rework** table, below the line-change table, shows how long each
+contributor's lines last and who later rewrites or removes them. Like the other
+contributor views, it describes working patterns, not individual performance.
+Rework also comes from review feedback, refactoring, pairing, changing
+requirements and normal iteration. It feeds no grade, priority or brief tile.
+
+For every line a contributor added in the analysed window:
+
+| Category | Meaning |
+|---|---|
+| Self-rework | The same contributor rewrote or removed the line within the window (default 21 days, `--rework-window-days N`, 1 to 365). |
+| Reworked by others | A different author did so within the window. Bot and AI-agent authors are included and also counted separately. |
+| Long-lived | The line survived the window. It may have changed later. |
+| Pending | The line is younger than one window at the end of the observed history, whether or not it was already reworked. Pending lines are not in any share, so a recent contributor's shares cannot be inflated by early rework. |
+| Untracked | Its ownership could not be followed through the whole window (a merge conflict resolution, inconsistent history or a limit). Not in any share. |
+
+Shares divide by **classified lines** (self + others + long-lived), and the report
+shows that denominator beside each share. Median line survival is a Kaplan-Meier
+estimate in days, so lines that are still alive count as censored, not as
+removed. When more than half of the lines survive, the table shows "over N days"
+instead of a median. A row with fewer than 50 classified lines or fewer than 3
+authoring commits shows **Not enough history** and no percentages. Each
+contributor row also counts the other contributors' lines that contributor
+reworked. The same figures are given for all contributors together, for each
+repository and for each language.
+
+### How lines are followed
+
+For each selected repository, one streamed `git log --reverse --topo-order -p
+-U0 -w --find-renames` pass replays every commit in the window, oldest first.
+It keeps a map from each file version to its lines and their owners. Versions are
+keyed by blob id, so commits on parallel branches apply to the right parent.
+Removed text is checked against each line's stored content. If it does not
+match, ownership for that file starts again as unknown rather than being guessed.
+Lines that existed before the window, or before the commit limit, have unknown
+ownership and are never counted.
+
+What is not rework, or not counted:
+
+- Whitespace-only edits (`-w`), and formatting-only hunks whose removed and added
+  text are identical once all whitespace is removed. Owners are kept.
+- Renames, and moves of non-trivial lines (four or more non-space characters)
+  within one commit, inside a file or across files. Owners are kept.
+- Merge commits. They neither author nor rework lines. Their first-parent diff only
+  carries the merged branch's lines forward. Lines a merge adds that no branch
+  commit explains, such as conflict resolutions, are unattributed.
+- Revert commits (subject starting `Revert`). They rework the lines they remove,
+  and those lines are also tagged as revert rework. Lines a revert restores are not
+  counted as new authorship.
+- Bot and AI-agent authors, as recognized by a small, versioned rule
+  (`codespyglass.bot-author`) that reads only the recorded name and email. They
+  author no counted lines. Unlisted automation counts as a person.
+- Files that are not source code: generated, build-output, vendored (including
+  `--vendored`), `--exclude`d, documentation, configuration and dependency files.
+  Blank lines never count.
+
+### Bounds and explicit states
+
+The rework read is bounded to 5,000 commits per repository, 2,000,000 counted
+lines, 4,000,000 tracked lines per repository, 100,000 lines per file, 200,000
+diff lines per commit, 60 seconds per repository and 90 seconds overall, in
+addition to the developer collection's own limits. Each repository row has a
+`state`:
+
+- `completed`: the window was replayed in full.
+- `shallow`: the clone is shallow. Lines from the shallow boundary commit have
+  unknown ownership.
+- `limit_reached`: a commit or line limit stopped the read.
+- `timed_out`: a deadline stopped the read.
+- `partial_clone`: a blob-less partial clone was found. Rework needs file
+  contents, and CodeSpyglass never fetches them, so rework is not measured.
+- `history_unavailable`: Git could not read the history.
+- `skipped`: the developer collection did not read this repository.
+
+When a read stops early, lines are observed only up to the last commit read. An
+unmeasured repository reports null figures, never zero.
+
+Rework is part of developer tracking. `--no-developer-tracking` and `--minimal`
+turn it off. It runs locally, makes no network request and never executes project
+code. It publishes only report aliases and aggregate counts: no names, emails,
+commit ids, file paths or source text. Times use UTC committer timestamps, and
+lines are attributed to the commit author. See the [output
+contract](OUTPUT_SCHEMA.md#developer-activity-contract-10) and
+[schema](../schemas/developer-rework-v1.schema.json).
+
 ## GitHub handles without guessing
 
 Handle lookup is opt-in. It recognizes strict github.com origins and asks the

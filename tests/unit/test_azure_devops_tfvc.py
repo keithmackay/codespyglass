@@ -172,4 +172,8 @@ def test_tfvc_reports_pagination_limit(monkeypatch):
     )
     result = adapter.collect("org", "project", IntegrationConfig("project"), "secret")
     assert result.status == "partial"
-    assert "20-page limit" in result.message
+    # The message names the cap in force (patched to one page here), not a fixed "20".
+    assert result.message == (
+        "Read 100 TFVC changesets over 1 day (2026-01-01 to 2026-01-01); the provider did not "
+        "report a total; stopped by the configured 1-page limit."
+    )

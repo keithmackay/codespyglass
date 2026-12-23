@@ -65,13 +65,24 @@ from codespyglass.composition_graph import (
     validate_graph_max_nodes,
 )
 from codespyglass.developer_report import DeveloperCollection, collect_developer_report
+from codespyglass.developer_rework import DEFAULT_WINDOW_DAYS as DEFAULT_REWORK_WINDOW_DAYS
 from codespyglass.discovery import (
     CONVENTIONAL_CI_PATTERNS,
     IGNORED_DIRECTORIES,
     admitted_by_convention,
     count_excluded_conventional_ci_files,
     discover_files,
+    folder_filter,
     relative_exclusions,
+)
+from codespyglass.folder_selection import (
+    CONTRACT_VERSION as FOLDER_SELECTION_CONTRACT_VERSION,
+)
+from codespyglass.folder_selection import (
+    FolderChoices,
+    FolderSelection,
+    build_folder_selection,
+    purpose_kinds,
 )
 from codespyglass.git_history_bounds import analyzer_window
 from codespyglass.identity_crypto import encrypt_identity_map
@@ -363,6 +374,45 @@ def _dependency_inventory_message(
     return " ".join(parts)
 
 
+def _folder_scoped(
+    selection: FolderSelection | None,
+    mode: Any,
+    analyzer: Callable[[], T],
+) -> T:
+    """Run one analyzer with the folder selection applied to its file discovery."""
+    with folder_filter(selection.filter(mode) if selection is not None else None):
+        return analyzer()
+
+
+def _select_folders(
+    root: Path,
+    choices: FolderChoices | None,
+    *,
+    excludes: tuple[str, ...],
+    include_hidden: bool,
+    exclude_paths: tuple[Path, ...],
+    vendored: tuple[str, ...],
+) -> tuple[FolderSelection | None, AnalyzerStatus]:
+    """Resolve the folder tree once; a failure leaves every folder in scope, visibly."""
+    try:
+        selection = build_folder_selection(
+            root,
+            choices,
+            excludes=excludes,
+            include_hidden=include_hidden,
+            exclude_paths=exclude_paths,
+            vendored=vendored,
+        )
+    except (OSError, ValueError, RecursionError) as exc:
+        return None, AnalyzerStatus(
+            "folder_selection",
+            "failed",
+            f"Folder selection failed ({type(exc).__name__}); every folder was analysed.",
+        )
+    state: AnalyzerState = "partial" if selection.tree.truncated else "completed"
+    return selection, AnalyzerStatus("folder_selection", state, selection.status_message())
+
+
 def collect_inventory(
     root: Path,
     excludes: tuple[str, ...] = (),
@@ -431,6 +481,8 @@ def write_scan(
     tool_max_bytes: int = DEFAULT_TOOL_MAX_BYTES,
     lookup_timeout: int = DEFAULT_LOOKUP_TIMEOUT_SECONDS,
     secret_history_commits: int = DEFAULT_HISTORY_COMMITS,
+    rework_window_days: int = DEFAULT_REWORK_WINDOW_DAYS,
+    folder_choices: FolderChoices | None = None,
 ) -> None:
     from codespyglass.sections import normalize_sections
 
@@ -619,6 +671,8 @@ def write_scan(
                 "run_contact": run_contact,
                 "insight_options": insight_options,
                 "secret_history_commits": secret_history_commits,
+                "rework_window_days": rework_window_days,
+                "folder_choices": folder_choices,
                 **({"report_sections": selected_sections} if selected_sections is not None else {}),
             },
         )
@@ -659,6 +713,15 @@ def write_scan(
             mapping_scan_paths = (resolved_mapping_path,)
             identity_mapping_file_excluded = True
     analyzer_excluded_paths = tuple(excluded_scan_paths)
+    # Which folders feed code metrics (issue #161); purpose-built checks keep their inputs.
+    folder_selection, folder_selection_status = _select_folders(
+        root,
+        folder_choices,
+        excludes=excludes,
+        include_hidden=include_hidden,
+        exclude_paths=analyzer_excluded_paths,
+        vendored=tuple(vendored),
+    )
     discovered_projects = subproject_discovery or discover_subprojects(
         root,
         excludes=excludes,
@@ -694,15 +757,36 @@ def write_scan(
     repository_activity = asdict(nested_activity)
     inventory_result, inventory_error, inventory_failure = run_selected(
         "inventory",
-        lambda: collect_inventory(
-            root,
-            excludes=excludes,
-            include_hidden=include_hidden,
-            exclude_paths=analyzer_excluded_paths,
+        lambda: _folder_scoped(
+            folder_selection,
+            "admit",
+            lambda: collect_inventory(
+                root,
+                excludes=excludes,
+                include_hidden=include_hidden,
+                exclude_paths=analyzer_excluded_paths,
+            ),
         ),
         cast(tuple[list[FileInventory], list[str]], ([], [])),
     )
-    items, unreadable_files = inventory_result
+    # ``all_items`` is every file in scope (the secret review reads them all); ``items``
+    # holds checked folders only and feeds the code metrics. CI and infrastructure
+    # files from unchecked folders still reach their purpose-built language checks.
+    all_items, all_unreadable_files = inventory_result
+    retained_items: list[FileInventory] = []
+    if folder_selection is None:
+        items, unreadable_files = all_items, all_unreadable_files
+    else:
+        items = [item for item in all_items if folder_selection.metric_file(item.path)]
+        unreadable_files = [
+            path for path in all_unreadable_files if folder_selection.metric_file(path)
+        ]
+        retained_items = [
+            item
+            for item in all_items
+            if not folder_selection.metric_file(item.path)
+            and purpose_kinds(item.path) & {"ci", "infrastructure"}
+        ]
     sql_parsed = selected_sections is None or wanted("security", "architecture")
 
     def language_packs() -> tuple[list[SourceAnalysis], list[Finding], SqlDialectSelection]:
@@ -713,7 +797,7 @@ def write_scan(
         )
         results, findings = analyze_language_bundle(
             root,
-            items,
+            [*items, *retained_items],
             sql_dialect=selection.dialect,
             sql_dialect_overrides=sql_dialect_overrides,
             c_header_language=c_header_language,
@@ -768,22 +852,30 @@ def write_scan(
     )
     complexity_result, complexity_error, complexity_failure = run_selected(
         "complexity",
-        lambda: analyze_python_complexity(
-            root,
-            excludes=excludes,
-            exclude_paths=analyzer_excluded_paths,
-            include_hidden=include_hidden,
+        lambda: _folder_scoped(
+            folder_selection,
+            "strict",
+            lambda: analyze_python_complexity(
+                root,
+                excludes=excludes,
+                exclude_paths=analyzer_excluded_paths,
+                include_hidden=include_hidden,
+            ),
         ),
         cast(tuple[list[Finding], AnalyzerState, str], ([], "failed", "Analyzer failed.")),
     )
     complexity_findings, complexity_status, complexity_message = complexity_result
     security_result, security_error, security_failure = run_selected(
         "source_security",
-        lambda: analyze_python_security(
-            root,
-            excludes=excludes,
-            exclude_paths=analyzer_excluded_paths,
-            include_hidden=include_hidden,
+        lambda: _folder_scoped(
+            folder_selection,
+            "strict",
+            lambda: analyze_python_security(
+                root,
+                excludes=excludes,
+                exclude_paths=analyzer_excluded_paths,
+                include_hidden=include_hidden,
+            ),
         ),
         cast(tuple[list[Finding], AnalyzerState, str], ([], "failed", "Analyzer failed.")),
     )
@@ -792,7 +884,7 @@ def write_scan(
         "secrets_crypto",
         lambda: review_secrets_and_crypto(
             root,
-            items,
+            all_items,
             existing_findings=[*language_findings, *security_findings],
             scan_git_history=discovered_projects.root_is_git,
             history_commits=secret_history_commits,
@@ -822,17 +914,21 @@ def write_scan(
     )
     tests_docs_result, tests_docs_error, tests_docs_failure = run_selected(
         "tests_docs_discovery",
-        lambda: analyze_tests_docs(
-            root,
-            excludes=excludes,
-            exclude_paths=analyzer_excluded_paths,
-            **(
-                {}
-                if selected_sections is None
-                else {
-                    "include_tests": wanted("tests"),
-                    "include_documentation": wanted("documentation"),
-                }
+        lambda: _folder_scoped(
+            folder_selection,
+            "test_presence",
+            lambda: analyze_tests_docs(
+                root,
+                excludes=excludes,
+                exclude_paths=analyzer_excluded_paths,
+                **(
+                    {}
+                    if selected_sections is None
+                    else {
+                        "include_tests": wanted("tests"),
+                        "include_documentation": wanted("documentation"),
+                    }
+                ),
             ),
         ),
         cast(tuple[list[Finding], AnalyzerState], ([], "failed")),
@@ -977,33 +1073,45 @@ def write_scan(
         )
     observability_result, observability_error, observability_failure = run_selected(
         "observability_standards",
-        lambda: analyze_observability_standards(
-            root,
-            dependencies,
-            excludes=excludes,
-            exclude_paths=analyzer_excluded_paths,
+        lambda: _folder_scoped(
+            folder_selection,
+            "purpose_built",
+            lambda: analyze_observability_standards(
+                root,
+                dependencies,
+                excludes=excludes,
+                exclude_paths=analyzer_excluded_paths,
+            ),
         ),
         cast(tuple[list[Finding], AnalyzerState, str], ([], "failed", "Analyzer failed.")),
     )
     observability_findings, observability_status, observability_message = observability_result
     data_layer_result, data_layer_error, data_layer_failure = run_selected(
         "data_layer",
-        lambda: analyze_data_layer(
-            root,
-            dependencies,
-            excludes=excludes,
-            exclude_paths=analyzer_excluded_paths,
+        lambda: _folder_scoped(
+            folder_selection,
+            "purpose_built",
+            lambda: analyze_data_layer(
+                root,
+                dependencies,
+                excludes=excludes,
+                exclude_paths=analyzer_excluded_paths,
+            ),
         ),
         cast(tuple[list[Finding], AnalyzerState, str], ([], "failed", "Analyzer failed.")),
     )
     data_layer_findings, data_layer_status, data_layer_message = data_layer_result
     accessibility_result, accessibility_error, accessibility_failure = run_selected(
         "frontend_accessibility",
-        lambda: analyze_frontend_accessibility(
-            root,
-            dependencies,
-            excludes=excludes,
-            exclude_paths=analyzer_excluded_paths,
+        lambda: _folder_scoped(
+            folder_selection,
+            "purpose_built",
+            lambda: analyze_frontend_accessibility(
+                root,
+                dependencies,
+                excludes=excludes,
+                exclude_paths=analyzer_excluded_paths,
+            ),
         ),
         cast(tuple[list[Finding], AnalyzerState, str], ([], "failed", "Analyzer failed.")),
     )
@@ -1025,6 +1133,7 @@ def write_scan(
                 project_paths=tuple(project.path for project in discovered_projects.projects),
                 excludes=excludes,
                 exclude_paths=analyzer_excluded_paths,
+                rework_window_days=rework_window_days,
             ),
             DeveloperCollection(
                 {
@@ -1296,6 +1405,7 @@ def write_scan(
     ]
     analyzers.extend(
         [
+            folder_selection_status,
             AnalyzerStatus(
                 "subproject_discovery",
                 discovered_projects.status,
@@ -1315,7 +1425,7 @@ def write_scan(
             excluded_ci_files = count_excluded_conventional_ci_files(
                 root,
                 excludes,
-                {item.path for item in items} | set(unreadable_files),
+                {item.path for item in all_items} | set(all_unreadable_files),
                 exclude_paths=analyzer_excluded_paths,
             )
     except OSError:
@@ -1343,7 +1453,7 @@ def write_scan(
         conventional_ci_paths=() if include_hidden else CONVENTIONAL_CI_PATTERNS,
         conventional_ci_files_admitted=0
         if include_hidden
-        else sum(admitted_by_convention(item.path) for item in items),
+        else sum(admitted_by_convention(item.path) for item in all_items),
         conventional_ci_files_excluded=excluded_ci_files,
     )
     analyzers.extend(
@@ -1458,13 +1568,16 @@ def write_scan(
         "vendored_trees",
         lambda: build_vendored_trees(
             root,
-            items,
+            # Every inventoried file: a tree left unchecked by the folder selection is still
+            # counted, and says so, rather than reading as an empty tree (issues #126, #161).
+            all_items,
             vulnerabilities=vulnerability_result.vulnerabilities,
             findings=findings,
             analyzers=analyzers,
             declared_licences=declared_package_licenses,
             secrets_crypto=secrets_crypto.section,
             advisory_status=vulnerability_result.status,
+            in_code_metrics=folder_selection.metric_file if folder_selection is not None else None,
         ),
         None,
     )
@@ -1532,14 +1645,18 @@ def write_scan(
 
         external_runs, external_error, external_failure = run_selected(
             "external_tools",
-            lambda: run_optional_tools(
-                root,
-                external_tools,
-                excludes=excludes,
-                exclude_paths=analyzer_excluded_paths,
-                include_hidden=include_hidden,
-                max_files=tool_max_files,
-                max_bytes=tool_max_bytes,
+            lambda: _folder_scoped(
+                folder_selection,
+                "purpose_built",
+                lambda: run_optional_tools(
+                    root,
+                    external_tools,
+                    excludes=excludes,
+                    exclude_paths=analyzer_excluded_paths,
+                    include_hidden=include_hidden,
+                    max_files=tool_max_files,
+                    max_bytes=tool_max_bytes,
+                ),
             ),
             [
                 {
@@ -1657,6 +1774,15 @@ def write_scan(
         run_contact=run_contact,
         secrets_crypto=secrets_crypto.section,
     )
+    folder_selection_data: dict[str, Any] | None = None
+    if folder_selection is not None:
+        folder_selection_data = folder_selection.to_results()
+        with_folders = json.loads(serialized_results)
+        with_folders["folder_selection_contract_version"] = FOLDER_SELECTION_CONTRACT_VERSION
+        with_folders["folder_selection"] = folder_selection_data
+        serialized_results = (
+            json.dumps(with_folders, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
+        )
     insights = _build_insights(
         root,
         serialized_results,
@@ -1742,6 +1868,7 @@ def write_scan(
                 work_mix_estimate=((insights or {}).get("delivery") or {}).get("work_mix_estimate"),
                 insights=insights,
                 secrets_crypto=secrets_crypto.section,
+                folder_selection=folder_selection_data,
             ),
             False,
         ),

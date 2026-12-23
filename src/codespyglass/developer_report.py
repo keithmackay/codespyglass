@@ -22,8 +22,14 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from codespyglass.analyzers.inventory import FileInventory
+from codespyglass.developer_rework import (
+    DEFAULT_WINDOW_DAYS,
+    RepositoryTarget,
+    collect_rework,
+    failed_rework,
+)
 from codespyglass.discovery import detect_language, is_excluded_path
-from codespyglass.file_classification import classify_file
+from codespyglass.file_classification import classify_file, counts_as_team_code
 from codespyglass.git_history_bounds import (
     commit_limit_reason,
     deadline_label,
@@ -281,14 +287,20 @@ class _Accumulator:
             or is_declared_vendored(path)
         )
 
+    def token(self, name: str, email: str) -> str:
+        """The keyed pseudonymous token for an author after explicit alias mapping."""
+        original = (name.strip(), email.strip())
+        canonical = self.mapping.get(_normal_pair(*original), original)
+        return hmac.new(
+            self.key, "\0".join(_normal_pair(*canonical)).encode("utf-8"), hashlib.sha256
+        ).hexdigest()
+
     def author(
         self, name: str, email: str, repository: str, sha: str, timestamp: str
     ) -> str | None:
         original = (name.strip(), email.strip())
         canonical = self.mapping.get(_normal_pair(*original), original)
-        token = hmac.new(
-            self.key, "\0".join(_normal_pair(*canonical)).encode("utf-8"), hashlib.sha256
-        ).hexdigest()
+        token = self.token(name, email)
         if token not in self.developers:
             if len(self.developers) >= MAX_DEVELOPERS:
                 return None
@@ -613,8 +625,12 @@ def collect_developer_report(
     project_paths: Sequence[str] = (),
     excludes: Sequence[str] = (),
     exclude_paths: Sequence[Path] = (),
+    rework: bool = True,
+    rework_window_days: int = DEFAULT_WINDOW_DAYS,
 ) -> DeveloperCollection:
-    """Collect local author activity without persisting the private identity namespace."""
+    """Collect local author activity without persisting the private identity namespace.
+
+    ``rework`` adds the per-developer line rework block (developer tracking only)."""
     lower, upper = _requested_date(since), _requested_date(until)
     if lower is not None and upper is not None and lower > upper:
         raise ValueError("history since must not follow until")
@@ -643,6 +659,7 @@ def collect_developer_report(
     )
     deadline = time.monotonic() + TOTAL_TIMEOUT_SECONDS
     records: list[dict[str, Any]] = []
+    directories: dict[str, Path] = {}
     seen: set[tuple[int, int]] = set()
     attempted = 0
     for index, requested in enumerate(sorted(set(repositories)), 1):
@@ -690,6 +707,7 @@ def collect_developer_report(
             record["reason"] = "The repository-count or total-time collection limit was reached."
             continue
         attempted += 1
+        directories[relative] = directory
 
         def run(*args: str, _directory: Path = directory) -> _GitResult:
             remaining = deadline - time.monotonic()
@@ -924,6 +942,19 @@ def collect_developer_report(
                 )
             )
     measured = sum(record["commits"] is not None for record in records)
+    rework_block = (
+        _collect_rework(
+            accumulator,
+            records,
+            directories,
+            {token: (aliases[token], "dev " + aliases[token][3:]) for token in aliases},
+            since=since,
+            until=until,
+            window_days=rework_window_days,
+        )
+        if rework
+        else None
+    )
     status = (
         "skipped"
         if not measured and all(record["status"] == "skipped" for record in records)
@@ -1078,6 +1109,8 @@ def collect_developer_report(
             f"Collection is bounded to {MAX_REPOSITORIES} repositories, {HISTORY_COMMIT_LIMIT:,} commits per repository (streamed, so output size does not limit history), {HISTORY_TIMEOUT_SECONDS:g} seconds per history read and {TOTAL_TIMEOUT_SECONDS:g} seconds overall; incomplete coverage is marked partial with the commits and dates read.",
         ],
     }
+    if rework_block is not None:
+        report["rework"] = rework_block
     findings = (
         [
             Finding(
@@ -1093,3 +1126,86 @@ def collect_developer_report(
         else []
     )
     return DeveloperCollection(report, decoder_records, identity_map, findings)
+
+
+def _collect_rework(
+    accumulator: _Accumulator,
+    records: Sequence[Mapping[str, Any]],
+    directories: Mapping[str, Path],
+    aliases: Mapping[str, tuple[str, str]],
+    *,
+    since: str | None,
+    until: str | None,
+    window_days: int,
+) -> dict[str, Any]:
+    """Line rework for the repositories this collection read, under the same aliases."""
+    targets = []
+    for record in records:
+        path = str(record["path"])
+        directory = directories.get(path)
+        if directory is None or not record.get("commits"):
+            targets.append(
+                RepositoryTarget(
+                    path,
+                    None,
+                    record.get("reason")
+                    or "No commits were observed for this repository in the requested window.",
+                )
+            )
+        else:
+            targets.append(RepositoryTarget(path, directory))
+    languages: dict[str, str | None] = {}
+
+    def classify(path: str) -> str | None:
+        if path not in languages:
+            if len(languages) >= 65_536:
+                languages.clear()
+            safe = _safe_path(path)
+            language = None
+            if safe is not None and not accumulator.excluded(safe) and counts_as_team_code(safe):
+                selected = classify_file(FileInventory(safe, detect_language(safe), 0, 0, 0, 0))
+                if selected.category == "source_code":
+                    language = selected.file_format
+            languages[path] = language
+        return languages[path]
+
+    def identify(name: str, email: str) -> str | None:
+        if max(len(name), len(email)) > MAX_IDENTITY_FIELD_LENGTH:
+            return None
+        token = accumulator.token(name, email)
+        return token if token in aliases else None
+
+    def run_for(directory: Path, deadline: float) -> Any:
+        def run(*args: str) -> _GitResult:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return _GitResult(None, reason="The total rework time budget was exhausted.")
+            return _git(
+                directory,
+                *args,
+                timeout=min(GIT_TIMEOUT_SECONDS, remaining),
+                max_output_bytes=MAX_GIT_OUTPUT_BYTES,
+            )
+
+        return run
+
+    try:
+        return collect_rework(
+            targets,
+            identify=identify,
+            classify=classify,
+            aliases=aliases,
+            run_for=run_for,
+            since=since,
+            until=until,
+            window_days=window_days,
+        )
+    except ValueError:
+        raise
+    except Exception:  # noqa: BLE001 - a rework failure must not discard developer activity
+        return failed_rework(
+            window_days,
+            since,
+            until,
+            "Rework collection failed; no rework figures are available.",
+        )
