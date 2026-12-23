@@ -179,3 +179,15 @@ def test_vendored_matches_still_grade():
 def test_remediation_plan_leaves_out_fixture_criticals():
     fixture = _vulnerability("GHSA-fixt", "tests/fixtures/package-lock.json", "fixture", "CRITICAL")
     assert build_remediation_plan({"vulnerabilities": [fixture.to_dict()]}) is None
+
+
+def test_markdown_links_an_action_plan_only_when_a_production_critical_has_one():
+    from codespyglass.renderers.markdown import render_report
+
+    fixture = _vulnerability("GHSA-FIX", "tests/fixtures/package-lock.json", "fixture", "CRITICAL")
+    production = _vulnerability("GHSA-PROD", "package-lock.json", "first_party", "CRITICAL")
+    only_fixture = render_report("demo", [], vulnerabilities=[fixture])
+    assert "## Action plan" not in only_fixture and "remediation.html" not in only_fixture
+    assert build_remediation_plan({"vulnerabilities": [fixture.to_dict()]}) is None
+    mixed = render_report("demo", [], vulnerabilities=[fixture, production])
+    assert "## Action plan" in mixed

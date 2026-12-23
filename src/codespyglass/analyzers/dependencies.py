@@ -519,7 +519,7 @@ ARCHIVED_DIRS = frozenset({"archived", "archive"})
 NON_PRODUCTION_ORIGINS = frozenset({"fixture", "archived"})
 NON_PRODUCTION_REASONS = {
     "fixture": "Path heuristic: the manifest is inside a test-fixture folder "
-    "(fixtures, __fixtures__, testdata or test-data).",
+    "(fixtures, fixture, __fixtures__, testdata, test-data or test_data).",
     "archived": "Path heuristic: the manifest is inside an archived folder (archived or archive).",
 }
 

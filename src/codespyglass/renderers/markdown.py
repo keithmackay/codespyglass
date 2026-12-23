@@ -640,7 +640,11 @@ def render_report(
     }
     lines.extend(render_markdown_brief(insights, local_anchors))
     lines.extend(_composition_sections(project_structure))
-    if any(str(row.severity).upper() == "CRITICAL" for row in vulnerabilities):
+    # Same rule as build_remediation_plan: fixture and archived criticals get no plan page.
+    if any(
+        str(row.severity).upper() == "CRITICAL" and not row.non_production
+        for row in vulnerabilities
+    ):
         lines.extend(
             [
                 "",
