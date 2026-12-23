@@ -136,7 +136,8 @@ def source_analysis_record(item: SourceAnalysis) -> dict[str, object]:
                 continue
         metrics.append(asdict(value))
     record["metrics"] = metrics
-    record["per_callable_values"] = "functions"
+    if collapsed:
+        record["per_callable_values"] = "functions"
     return record
 
 

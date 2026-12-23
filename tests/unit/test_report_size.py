@@ -91,7 +91,8 @@ def test_file_without_callables_and_unparsed_file_are_written_unchanged():
         record = records[source.path]
         assert "aggregation" not in json.dumps(record["metrics"])
         assert len(record["metrics"]) == len(source.metrics)
-    assert records["broken.py"].get("per_callable_values") is None
+    assert "per_callable_values" not in records["broken.py"]
+    assert "per_callable_values" not in records["empty.py"]
     na = [m for m in records["empty.py"]["metrics"] if m["metric_id"] in PER_CALLABLE]
     assert {m["status"] for m in na} == {"not_applicable"}
 

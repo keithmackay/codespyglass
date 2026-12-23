@@ -241,8 +241,9 @@ def _project_overflow(shown: int, total: int, ranking: str) -> list[str]:
         "",
         (
             f"Showing {shown} of {total} subprojects, {ranking}. Every subproject is in "
-            "evidence.html (Projects) and in results.json under project_structure.projects; "
-            "rerun with --report-layout subprojects for one report per subproject."
+            "evidence.html (Project / application composition) and in results.json under "
+            "project_structure.projects; --report-layout subprojects or both writes one report "
+            "per subproject."
         ),
     ]
 
