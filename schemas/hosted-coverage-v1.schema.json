@@ -45,6 +45,10 @@
         "state": { "enum": ["complete", "partial", "not_read", "unavailable"] },
         "window": { "$ref": "#/$defs/window" },
         "matched": { "$ref": "#/$defs/count" },
+        "matched_at_least": {
+          "const": true,
+          "description": "Present only when matched is a lower bound: the provider's count was capped (#180)."
+        },
         "read": { "type": "integer", "minimum": 0 },
         "covered_from": { "$ref": "#/$defs/date" },
         "covered_to": { "$ref": "#/$defs/date" },

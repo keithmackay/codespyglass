@@ -2443,21 +2443,21 @@ def test_a_minute_over_the_result_limit_is_reported_truncated(tmp_path):
 def test_budget_stop_keeps_the_newest_span_read_in_full(tmp_path):
     # Flow (2) + repository (1) + workflows (1) + two probes over the limit + 3 pages of the
     # newest slice = 9: 300 of its runs were read, ten a day.
-    fake = BusyGitHub(quiet=0, runs=_spread(2500, 1, 10))
+    fake = BusyGitHub(quiet=0, runs=_spread(2490, 1, 10))  # off GitHub's 2,500 count ceiling (#180)
     report = _budgeted(tmp_path, fake, groups=("pipelines",), max_requests=9)
     pipelines = report["github"]["repositories"][0]["groups"]["pipelines"]
     assert pipelines["status"] == "partial"
     # The oldest day read (2026-11-16) is incomplete, so the span starts the day after it.
     assert pipelines["reason"].startswith(
         "Workflow runs created from 2026-11-17 to 2026-12-17 were read in full (31 of the "
-        "365-day window; 296 runs of the 2,500 GitHub reported for the window); stopped by the "
+        "365-day window; 296 runs of the 2,490 GitHub reported for the window); stopped by the "
         "request budget (9 requests, --hosted-max-requests). Run statistics and default-branch "
         "health cover 2026-11-17 to 2026-12-17 only."
     )
     window = pipelines["window"]
     assert window["from"] == "2026-11-17" and window["covered_days"] == 31
     assert window["long_window"] is False and window["complete"] is False
-    assert (window["runs_total"], window["runs_read"], pipelines["runs"]) == (2500, 296, 296)
+    assert (window["runs_total"], window["runs_read"], pipelines["runs"]) == (2490, 296, 296)
     # Every statistic is computed on the 296 runs of the span, not the 300 read.
     assert pipelines["events"] == {"pull_request": 74, "push": 222}
     assert pipelines["queue_seconds"]["count"] == 296
@@ -2823,13 +2823,13 @@ def test_run_coverage_of_a_whole_window_is_complete(tmp_path):
 
 
 def test_run_coverage_of_a_budget_stop_names_the_span_and_the_budget(tmp_path):
-    fake = BusyGitHub(quiet=0, runs=_spread(2500, 1, 10))
+    fake = BusyGitHub(quiet=0, runs=_spread(2490, 1, 10))  # off the 2,500 count ceiling (#180)
     pipelines, record = _run_record(
         _budgeted(tmp_path, fake, groups=("pipelines",), max_requests=9)
     )
     assert (record["state"], record["stop"], record["limit"]) == ("partial", "budget", 9)
     assert record["sentence"] == (
-        "Read 296 of 2,500 workflow runs over 31 of 365 days (2026-11-17 to 2026-12-17); "
+        "Read 296 of 2,490 workflow runs over 31 of 365 days (2026-11-17 to 2026-12-17); "
         "stopped by the request budget (9 requests, --hosted-max-requests)."
     )
     # GitHub's reason keeps its own wording.
@@ -3169,3 +3169,70 @@ def test_no_ci_config_text_matches_the_priority_summary():
     from codespyglass.insights.brief_pipelines import NO_CI_CONFIG
 
     assert NO_CI_CONFIG in inspect.getsource(priorities)
+
+
+class _CappedCount(BusyGitHub):
+    """GitHub's total_count stopping at 2,500 for one query, as seen on react/react (#180)."""
+
+    def __call__(self, method, url, body, token):
+        payload = super().__call__(method, url, body, token)
+        if "/actions/runs?per_page" in url and isinstance(payload.get("total_count"), int):
+            payload["total_count"] = min(payload["total_count"], 2500)
+        return payload
+
+
+def test_a_capped_total_count_is_a_lower_bound_never_an_exact_denominator(tmp_path):
+    fake = _CappedCount(quiet=0, runs=_spread(20000, 1, 400))
+    report = _limited(tmp_path, fake, groups=("pipelines",), max_runs=5000)
+    pipelines = report["github"]["repositories"][0]["groups"]["pipelines"]
+    window = pipelines["window"]
+    assert window["runs_total_at_least"] is True
+    assert (window["runs_total"], window["runs_read"]) == (6301, 5001)
+    assert "GitHub reported" not in pipelines["reason"]
+    assert f"of at least {window['runs_total']:,} GitHub counted" in pipelines["reason"]
+    assert pipelines["reason"].endswith(
+        "That total is a lower bound: a GitHub total_count it rests on was capped (counts "
+        "appear to stop at 2,500 for one query)."
+    )
+    record = pipelines["coverage"][0]
+    assert record["matched_at_least"] is True and record["matched"] == 6301
+    assert record["sentence"].startswith("Read 5,001 of at least 6,301 workflow runs")
+    from codespyglass.hosted_coverage import sentence_of
+
+    assert sentence_of(record | {"sentence": None}) == record["sentence"]
+    from test_hosted_coverage import _validate_schema
+
+    _validate_schema([record])
+
+
+def test_an_uncapped_total_stays_exact(tmp_path):
+    fake = BusyGitHub(quiet=0, runs=_spread(12000, 1, 40))
+    report = _limited(tmp_path, fake, groups=("pipelines",), max_runs=500)
+    window = report["github"]["repositories"][0]["groups"]["pipelines"]["window"]
+    assert "runs_total_at_least" not in window and window["runs_total"] == 12000
+
+
+def test_a_truncated_minute_at_the_count_ceiling_reads_as_a_lower_bound():
+    from codespyglass.insights.github_signals import _truncated_note
+
+    note = _truncated_note(
+        "workflow runs",
+        [
+            {"from": "2026-12-19T10:00:00Z", "runs_read": 1000, "runs_total": 2500},
+            {"from": "2026-12-18T10:00:00Z", "runs_read": 1000, "runs_total": 1472},
+            {"from": "2026-12-17T10:00:00Z", "runs_read": 1000, "runs_total": None},
+        ],
+    )
+    assert "(1,000 of 2,500+)" in note and "(1,000 of 1,472)" in note
+    assert "(1,000 of more)" in note
+
+
+def test_an_exact_count_of_2500_errs_towards_at_least(tmp_path):
+    """#180: a count of exactly 2,500 cannot be told from GitHub's ceiling, so it reads as a
+    lower bound; that understates nothing ("at least 2,500" stays true)."""
+    fake = BusyGitHub(quiet=0, runs=_spread(2500, 1, 10))
+    pipelines, record = _run_record(
+        _budgeted(tmp_path, fake, groups=("pipelines",), max_requests=9)
+    )
+    assert pipelines["window"]["runs_total_at_least"] is True
+    assert record["sentence"].startswith("Read 296 of at least 2,500 workflow runs")
