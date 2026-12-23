@@ -226,3 +226,27 @@ def test_file_level_cfg_test_marks_the_whole_file() -> None:
 def test_c_raw_strings_are_skipped() -> None:
     lines = ["#[test]", "fn t() {", '    let s = cr#"}"#;', "}", "fn prod() {}"]
     assert rust_test_lines(lines) == frozenset({0, 1, 2, 3})
+
+
+def test_blank_runs_after_item_modifiers_stay_linear() -> None:
+    started = time.monotonic()
+    for modifier in ("extern", "pub", "async", 'extern "C"', "unsafe"):
+        rust_test_lines(["#[test]", modifier + " " * 40000])
+    assert time.monotonic() - started < 5
+
+
+def test_union_field_is_not_an_item_but_items_still_are() -> None:
+    lines = ["let c = Config {", "    #[cfg(test)]", "    union: true,", '    url: "live",', "};"]
+    assert rust_test_lines(lines) == frozenset()
+    items = [
+        "#[cfg(test)]",
+        "extern crate quickcheck;",
+        "#[cfg(test)]",
+        "const fn helper() -> u8 { 1 }",
+        "#[cfg(test)]",
+        "union Bits { a: u8 }",
+        "#[cfg(test)]",
+        'pub(crate) unsafe extern "C" fn shim() {}',
+        "fn prod() {}",
+    ]
+    assert rust_test_lines(items) == frozenset(range(8))

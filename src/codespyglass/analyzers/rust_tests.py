@@ -24,10 +24,12 @@ _TEST_ATTRIBUTE = re.compile(
 _NOT_TEST = re.compile(r"\bnot\s*\(\s*test\b")
 # What may sit between the attribute and the item keyword: blanks and other attributes.
 _ITEM_START = re.compile(
+    # Every repeat is possessive, so a long blank run (a blanked literal) cannot backtrack.
     r"(?:\s*+#\[[^\]]{0,200}\]){0,32}+\s*+"
-    r"(?:pub\s*(?:\([^)]{0,40}\)\s*)?)?"
-    r"(?:(?:async|const|unsafe|default|extern\s*(?:\"[^\"]{0,20}\"\s*)?)\s+)*"
-    r"(?:mod|fn|impl|use|const|static|struct|enum|union|type|trait|macro_rules!)(?![A-Za-z0-9_])"
+    r"(?:pub\s*+(?:\([^)]{0,40}\)\s*+)?+)?+"
+    r"(?:(?:async|unsafe|default|extern(?:\s*+\"[^\"]{0,20}\")?+)\s++){0,8}+"
+    r"(?:union\s++(?=[A-Za-z_])"
+    r"|(?:mod|fn|impl|use|const|static|struct|enum|type|trait|crate|macro_rules!)(?![A-Za-z0-9_]))"
 )
 # A file-level `#![cfg(test)]` before any item makes the whole file test code.
 _FILE_TEST = re.compile(r"(?:\s*+#!\[[^\]]{0,200}\]){0,32}?\s*+#!\[\s*cfg\s*\(\s*test\s*\)\s*\]")
