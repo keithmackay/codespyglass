@@ -56,7 +56,12 @@ _SUPPORT_FOLDERS = TEST_PARTS | {
 
 
 def _support_path(path: str) -> bool:
-    return any(part.casefold() in _SUPPORT_FOLDERS for part in PurePosixPath(path).parts)
+    """Whether a folder is test, sample or tooling content (``packages/testing`` is not)."""
+    parts = [part.casefold() for part in PurePosixPath(path).parts]
+    return any(
+        part in _SUPPORT_FOLDERS and not (index and parts[index - 1] in _WORKSPACE_FOLDERS)
+        for index, part in enumerate(parts)
+    )
 
 
 @dataclass(frozen=True)

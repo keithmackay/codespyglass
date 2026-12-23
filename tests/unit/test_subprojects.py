@@ -104,9 +104,15 @@ def test_test_example_and_script_manifests_are_not_nested_projects(tmp_path):
     assert discover_subprojects(tmp_path).projects == []
 
     _write(tmp_path, "apps/web/package.json", "{}")
+    _write(tmp_path, "packages/testing/package.json", "{}")
+    _write(tmp_path, "packages/testing/tests/helper/package.json", "{}")
     (tmp_path / "examples/vendored-repo/.git").mkdir(parents=True)
     result = discover_subprojects(tmp_path)
-    assert [item.path for item in result.projects] == ["apps/web", "examples/vendored-repo"]
+    assert [item.path for item in result.projects] == [
+        "apps/web",
+        "examples/vendored-repo",
+        "packages/testing",
+    ]
 
 
 def test_discovery_limits_are_explicit_and_output_exclusion_does_not_hide_ancestors(tmp_path):

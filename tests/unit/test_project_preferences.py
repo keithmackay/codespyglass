@@ -238,6 +238,9 @@ def test_nested_unattended_activity_default_applies_only_to_overall_reports(
     message = capsys.readouterr().err
     assert "using --report-layout" not in message
     assert "using --activity-view aggregate" in message
+    assert main(_arguments(root, output) + ["--report-layout", "both"]) == 0
+    assert observed["scan_kwargs"]["activity_view"] == "aggregate"
+    capsys.readouterr()
     assert main(_arguments(root, output) + ["--report-layout", "subprojects"]) == 0
     assert observed["scan_kwargs"]["activity_view"] == "separate"
     assert "using --activity-view" not in capsys.readouterr().err
