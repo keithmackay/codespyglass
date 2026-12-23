@@ -140,3 +140,13 @@ def test_uv_workspace_root_lockfile_resolves_member_declarations():
         Dependency("pypi", "idna", "3.10", "packages/web/uv.lock"),
     ]
     assert without_lock_resolved_declarations(dependencies) == dependencies[1:]
+
+
+def test_the_nearest_lockfile_decides():
+    dependencies = [
+        Dependency("pypi", "certifi", "==2023.7.22", "sub/pyproject.toml", "declared"),
+        Dependency("pypi", "certifi", "2026.11.20", "uv.lock"),
+        # sub/ has its own lockfile, which does not list certifi.
+        Dependency("pypi", "idna", "3.10", "sub/uv.lock"),
+    ]
+    assert without_lock_resolved_declarations(dependencies) == dependencies

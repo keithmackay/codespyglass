@@ -554,8 +554,8 @@ def without_lock_resolved_declarations(dependencies: Sequence[Dependency]) -> li
     """Drop ``pyproject.toml`` declarations that a Python lockfile resolves.
 
     A declared specifier (``>=2026.10.19``, ``==1.2.1``) names a range, not a release,
-    and a lockfile in the same directory or a parent one (a uv workspace root) already
-    records the version installed and lists the package. For
+    and the nearest lockfile in the same directory or a parent one (a uv workspace
+    root) already records the version installed when it lists the package. For
     a per-version measure such as license visibility, counting both would count one
     package twice. A declaration also made in another manifest, or with no lockfile
     listing the package, is kept.
@@ -568,13 +568,21 @@ def without_lock_resolved_declarations(dependencies: Sequence[Dependency]) -> li
         if PurePosixPath(path).name.lower() in _PYTHON_LOCKFILES
     }
 
+    lock_folders = {folder for folder, _ in locked}
+
+    def nearest_lock_folder(path: str) -> PurePosixPath | None:
+        # The lockfile sits beside the pyproject.toml or, in a uv workspace, above it;
+        # the nearest one is the project's own and a lockfile further up is not.
+        return next(
+            (folder for folder in PurePosixPath(path).parents if folder in lock_folders), None
+        )
+
     def resolved(item: Dependency) -> bool:
         paths = {path for path in (item.source_path, *item.source_paths) if path}
         name = _canonical_package_name("pypi", item.name)
-        # The lockfile sits beside the pyproject.toml or, in a uv workspace, above it.
         return bool(paths) and all(
             PurePosixPath(path).name.lower() == "pyproject.toml"
-            and any((folder, name) in locked for folder in PurePosixPath(path).parents)
+            and (nearest_lock_folder(path), name) in locked
             for path in paths
         )
 
