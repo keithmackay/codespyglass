@@ -129,3 +129,14 @@ def test_other_ecosystems_are_untouched():
         Dependency("npm", "left-pad", "1.3.0", "uv.lock"),
     ]
     assert without_lock_resolved_declarations(dependencies) == dependencies
+
+
+def test_uv_workspace_root_lockfile_resolves_member_declarations():
+    dependencies = [
+        Dependency("pypi", "certifi", ">=2026.10.19", "packages/api/pyproject.toml", "declared"),
+        Dependency("pypi", "certifi", "2026.11.20", "uv.lock"),
+        # A lockfile in a sibling member's folder is not above this member.
+        Dependency("pypi", "idna", ">=3", "packages/api/pyproject.toml", "declared"),
+        Dependency("pypi", "idna", "3.10", "packages/web/uv.lock"),
+    ]
+    assert without_lock_resolved_declarations(dependencies) == dependencies[1:]

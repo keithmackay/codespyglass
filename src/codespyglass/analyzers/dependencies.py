@@ -546,18 +546,19 @@ def team_dependencies(dependencies: list[Dependency]) -> tuple[list[Dependency],
     return kept, left_out
 
 
-# Python lockfiles this module parses; each resolves its directory's pyproject.toml.
+# Python lockfiles this module parses; each resolves the pyproject.toml files at or below it.
 _PYTHON_LOCKFILES = frozenset({"uv.lock", "poetry.lock"})
 
 
 def without_lock_resolved_declarations(dependencies: Sequence[Dependency]) -> list[Dependency]:
-    """Drop ``pyproject.toml`` declarations that a sibling Python lockfile resolves.
+    """Drop ``pyproject.toml`` declarations that a Python lockfile resolves.
 
     A declared specifier (``>=2026.10.19``, ``==1.2.1``) names a range, not a release,
-    and the lockfile in the same directory already records the version installed. For
+    and a lockfile in the same directory or a parent one (a uv workspace root) already
+    records the version installed and lists the package. For
     a per-version measure such as license visibility, counting both would count one
     package twice. A declaration also made in another manifest, or with no lockfile
-    beside it, is kept.
+    listing the package, is kept.
     """
     locked = {
         (PurePosixPath(path).parent, _canonical_package_name("pypi", item.name))
@@ -570,9 +571,10 @@ def without_lock_resolved_declarations(dependencies: Sequence[Dependency]) -> li
     def resolved(item: Dependency) -> bool:
         paths = {path for path in (item.source_path, *item.source_paths) if path}
         name = _canonical_package_name("pypi", item.name)
+        # The lockfile sits beside the pyproject.toml or, in a uv workspace, above it.
         return bool(paths) and all(
             PurePosixPath(path).name.lower() == "pyproject.toml"
-            and (PurePosixPath(path).parent, name) in locked
+            and any((folder, name) in locked for folder in PurePosixPath(path).parents)
             for path in paths
         )
 
