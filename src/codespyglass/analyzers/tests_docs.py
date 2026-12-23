@@ -7,10 +7,9 @@ from pathlib import Path
 from typing import Literal
 
 from codespyglass.discovery import discover_files
-from codespyglass.file_classification import team_code_entries
+from codespyglass.file_classification import is_test_source_path, team_code_entries
 from codespyglass.models import Evidence, Finding
 
-TEST_DIRECTORY_NAMES = {"test", "tests", "spec", "specs"}
 DOC_DIRECTORY_NAMES = {"docs", "documentation"}
 DOC_FILENAMES = {"readme", "contributing", "architecture", "development"}
 COVERAGE_FILENAMES = {"coverage.xml", "lcov.info", "cobertura.xml", "jacoco.xml"}
@@ -68,11 +67,8 @@ def analyze_tests_docs(
         parts = Path(entry.relative_path).parts
         lower_parts = {part.lower() for part in parts}
         stem = Path(parts[-1]).stem.lower()
-        if include_tests and (
-            lower_parts & TEST_DIRECTORY_NAMES
-            or stem.startswith(("test_", "test.", "spec_", "spec."))
-            or stem.endswith(("_test", ".test", "_spec", ".spec"))
-        ):
+        # The shared test-path heuristic, limited to source-code files (#214).
+        if include_tests and is_test_source_path(entry.relative_path):
             test_evidence.append(Evidence(kind="test_file", path=entry.relative_path))
         if include_documentation and (lower_parts & DOC_DIRECTORY_NAMES or stem in DOC_FILENAMES):
             doc_evidence.append(Evidence(kind="documentation_file", path=entry.relative_path))

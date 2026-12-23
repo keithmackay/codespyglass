@@ -210,7 +210,7 @@ _PROJECT_FILTERS = r"""
 """
 
 _INVENTORY_HELPERS = r"""
-  const inventoryCategoryNames = {source_code:'Source code',configuration_data:'Configuration and data',dependency_metadata:'Dependency and project metadata',documentation:'Documentation',generated_build:'Generated and build artifacts',third_party:'Third-party and vendored files',test_fixture:'Test fixture data',type_declarations:'Type declarations',assets_binary:'Assets and binaries',unknown:'Unrecognized files',classification_unavailable:'Classification not supplied'};
+  const inventoryCategoryNames = {source_code:'Source code',configuration_data:'Configuration and data',localization_data:'Localization catalogs',dependency_metadata:'Dependency and project metadata',documentation:'Documentation',generated_build:'Generated and build artifacts',third_party:'Third-party and vendored files',test_fixture:'Test fixture data',type_declarations:'Type declarations',assets_binary:'Assets and binaries',unknown:'Unrecognized files',classification_unavailable:'Classification not supplied'};
   const inventoryCategory = record => typeof record.file_category === 'string' && record.file_category ? record.file_category : 'classification_unavailable';
   const inventoryCategoryLabel = record => typeof record.file_category_label === 'string' && record.file_category_label ? record.file_category_label : Object.hasOwn(inventoryCategoryNames,inventoryCategory(record)) ? inventoryCategoryNames[inventoryCategory(record)] : humanize(inventoryCategory(record));
   const inventoryFormat = record => typeof record.file_format === 'string' && record.file_format ? record.file_format : typeof record.language === 'string' && record.language !== 'unknown' ? record.language : 'Format not supplied';

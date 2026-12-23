@@ -3,8 +3,17 @@
 import pytest
 
 from codespyglass.analyzers.inventory import FileInventory
+from codespyglass.file_classification import classify_file, code_origin, counts_as_team_code
 from codespyglass.languages.runner import MAX_SOURCE_BYTES, analyze_languages, analyze_source
-from codespyglass.languages.source_origin import ROOT_DEPS_REASON, classify_source_origin
+from codespyglass.languages.source_origin import (
+    MINIFIED_BUNDLE_REASON,
+    ROOT_DEPS_REASON,
+    SOURCE_MAP_SIBLING_REASON,
+    classify_source_origin,
+    generated_bundle_paths,
+    generated_bundles_scope,
+    record_generated_bundles,
+)
 
 
 @pytest.mark.parametrize(
@@ -159,3 +168,126 @@ def test_conventional_vendor_reason_wins_inside_deps():
     origin, reason = classify_source_origin("deps/cjs-module-lexer/node_modules/x/index.js")
     assert origin == "vendor"
     assert reason == "Conventional third-party dependency directory."
+
+
+def test_bundles_with_a_source_map_or_minified_lines_are_generated() -> None:
+    found = generated_bundle_paths(
+        [
+            ("plugin/scripts/worker.cjs", 3_262_608, 656),
+            ("plugin/scripts/worker.cjs.map", 9_000_000, 1),
+            ("types/index.d.ts", 900, 30),
+            ("types/index.d.ts.map", 400, 1),
+            ("ui/assets/index-DG1bWAaL.js", 669_822, 49),
+            ("ui/assets/chunk-Ab12Cd34.js", 7_200, 1),
+            ("ui/Site.CSS", 50_000, 2),
+            ("src/app.js", 40_000, 900),
+            ("src/tiny.js", 4_000, 1),
+            ("src/long.py", 90_000, 3),
+            ("docs/app.js.md", 90_000, 1),
+            ("lib/App.js", 900, 30),
+            ("lib/app.js.map", 400, 1),
+            ("edge/at.js", 4_096, 16),
+            ("edge/below-size.js", 4_095, 1),
+            ("edge/below-ratio.js", 4_980, 20),
+        ]
+    )
+    assert found == {
+        "plugin/scripts/worker.cjs": SOURCE_MAP_SIBLING_REASON,
+        "types/index.d.ts": SOURCE_MAP_SIBLING_REASON,
+        "ui/assets/index-DG1bWAaL.js": MINIFIED_BUNDLE_REASON,
+        "ui/assets/chunk-Ab12Cd34.js": MINIFIED_BUNDLE_REASON,
+        "ui/Site.CSS": MINIFIED_BUNDLE_REASON,
+        "edge/at.js": MINIFIED_BUNDLE_REASON,
+    }
+
+
+def test_recorded_bundles_are_generated_only_within_their_scan() -> None:
+    path = "plugin/scripts/worker.cjs"
+    assert classify_source_origin(path) == ("project", None)
+    assert counts_as_team_code(path)
+    with generated_bundles_scope():
+        record_generated_bundles({path: SOURCE_MAP_SIBLING_REASON})
+        assert classify_source_origin(path) == ("generated", SOURCE_MAP_SIBLING_REASON)
+        assert classify_file(FileInventory(path, "JavaScript", 1, 0, 1, 10)).category == (
+            "generated_build"
+        )
+        assert not counts_as_team_code(path)
+        assert code_origin(path) == ("generated", SOURCE_MAP_SIBLING_REASON)
+        assert counts_as_team_code("src/app.js")
+    # The scan's set is gone afterwards, and cached answers do not leak across scans.
+    assert classify_source_origin(path) == ("project", None)
+    assert counts_as_team_code(path)
+    assert code_origin(path)[0] == "team"
+
+
+def test_scan_grades_no_finding_from_compiled_or_minified_bundles(tmp_path) -> None:
+    import csv
+    import json
+
+    from codespyglass.scan import write_scan
+
+    root = tmp_path / "project"
+    (root / "plugin" / "scripts").mkdir(parents=True)
+    (root / "plugin" / "ui" / "assets").mkdir(parents=True)
+    (root / "src").mkdir()
+    body = ";".join(
+        f"function f{i}(a,b){{if(a>b){{for(var j=0;j<a;j++){{if(j%2){{b+=j}}"
+        f"else if(j%3){{b-=j}}else{{while(b>0){{b--}}}}}}}}return a&&b||a}}"
+        for i in range(80)
+    )
+    halves = f"{body[: len(body) // 2]}\n{body[len(body) // 2 :]}"
+    (root / "plugin/scripts/worker.cjs").write_text("\n".join([halves] * 20) + "\n")
+    (root / "plugin/scripts/worker.cjs.map").write_text('{"version":3,"mappings":""}')
+    (root / "plugin/ui/assets/index-DG1bWAaL.js").write_text(body + "\n")
+    (root / "src/app.js").write_text(
+        "\n".join(f"function g{i}(a, b) {{\n  return a > b ? a : b;\n}}" for i in range(30)) + "\n"
+    )
+    output = tmp_path / "out"
+    write_scan(root, output, vulnerability_mode=None, include_package_licenses=False)
+
+    with (output / "files.csv").open(newline="") as handle:
+        rows = {row["path"]: row for row in csv.DictReader(handle)}
+    assert rows["plugin/scripts/worker.cjs"]["file_category"] == "generated_build"
+    assert rows["plugin/scripts/worker.cjs"]["classification_basis"] == SOURCE_MAP_SIBLING_REASON
+    assert rows["plugin/ui/assets/index-DG1bWAaL.js"]["file_category"] == "generated_build"
+    assert rows["src/app.js"]["file_category"] == "source_code"
+    results = json.loads((output / "results.json").read_text())
+    findings = json.dumps(results["findings"])
+    assert "worker.cjs" not in findings
+    assert "index-DG1bWAaL" not in findings
+
+
+def test_collection_files_list_bundles_as_generated(tmp_path) -> None:
+    import csv
+    import subprocess
+
+    from codespyglass.scan import write_scan
+
+    root = tmp_path / "proj"
+    for sub in ("a", "b"):
+        project = root / sub
+        project.mkdir(parents=True)
+        subprocess.run(["git", "init", "-q", str(project)], check=True, timeout=30)
+        (project / "pyproject.toml").write_text("[project]\nname='x'\n")
+        (project / "w.cjs").write_text("x=1;" * 2000 + "\n")
+        (project / "w.cjs.map").write_text("{}")
+    output = tmp_path / "out"
+    write_scan(
+        root,
+        output,
+        vulnerability_mode=None,
+        include_package_licenses=False,
+        report_layout="subprojects",
+    )
+    listed = list(output.rglob("files.csv"))
+    assert len(listed) >= 3  # the collection's own list and one per project
+    categories = {}
+    for path in listed:
+        with path.open(newline="") as handle:
+            for row in csv.DictReader(handle):
+                if row["path"].endswith("w.cjs"):
+                    categories[(str(path.relative_to(output)), row["path"])] = row["file_category"]
+    assert len(categories) == 4
+    assert set(categories.values()) == {"generated_build"}
+    # Outside a scan nothing stays recorded.
+    assert classify_source_origin("a/w.cjs") == ("project", None)
