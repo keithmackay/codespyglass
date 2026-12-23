@@ -26,7 +26,12 @@ from codespyglass.file_classification import (
 )
 from codespyglass.languages.profiles import PROFILE_METRICS
 from codespyglass.languages.registry import PACK_IDS, manifest
-from codespyglass.languages.runner import LIMITATIONS, SourceAnalysis, summaries
+from codespyglass.languages.runner import (
+    LIMITATIONS,
+    SourceAnalysis,
+    source_analysis_record,
+    summaries,
+)
 from codespyglass.models import AnalyzerStatus, Finding, MetricAssessment, ScanScope
 from codespyglass.priorities import (
     PRIORITY_CONTRACT_VERSION,
@@ -129,7 +134,7 @@ def render_results(
         "priority_assessment_contract_version": PRIORITY_CONTRACT_VERSION,
         "priority_assessments": [asdict(item) for item in priority_assessments],
         "language_analysis": {
-            "contract_version": "2.0",
+            "contract_version": "2.1",
             "metric_profile": "per-pack-capabilities-v2",
             "metric_profiles": PROFILE_METRICS,
             "metric_ids": sorted(
@@ -137,13 +142,18 @@ def render_results(
             ),
             "limitations": LIMITATIONS,
             "raw_metrics_include_generated_vendor": True,
+            "file_metrics_per_callable": (
+                "Each file record keeps one entry per per-callable metric: the largest value, "
+                "the line of that callable and the callable count. Every callable's own values "
+                "are in that file's functions list."
+            ),
             "priority_source_origins": ["project"],
             "source_origin_project_meaning": (
                 "No generated or third-party path rule matched; authorship is not verified."
             ),
             "packs": [manifest(key) for key in PACK_IDS],
             "summary": summaries(language_analysis),
-            "files": [asdict(item) for item in language_analysis],
+            "files": [source_analysis_record(item) for item in language_analysis],
         },
         "files": [
             {
