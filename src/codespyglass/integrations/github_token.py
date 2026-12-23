@@ -102,7 +102,7 @@ GITHUB_PERMISSIONS: tuple[GitHubPermission, ...] = (
         "Secret scanning alerts (Read)",
         "`repo` or `security_events`",
         False,
-        "whether secret scanning is on, and the open alert count (never the secret)",
+        "whether secret scanning is on, the open alert count and the path and line of each open alert (never the secret)",
         True,
         needs="repository admin or security manager; private repositories need GitHub Secret "
         "Protection",

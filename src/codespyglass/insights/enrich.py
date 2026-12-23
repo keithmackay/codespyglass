@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import sys
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
+from codespyglass.analyzers.secret_corroboration import corroborate, host_source
 from codespyglass.analyzers.secrets_crypto import secret_coverage_gaps
 from codespyglass.file_classification import counts_as_team_code
 from codespyglass.insights import llm
@@ -39,7 +40,7 @@ from codespyglass.insights.module_graph import (
     collect_imports,
 )
 from codespyglass.insights.thresholds import Thresholds, default_thresholds
-from codespyglass.priorities import CI_PATH_MARKERS
+from codespyglass.priorities import CI_PATH_MARKERS, NOT_REQUESTED, exposed_secrets
 from codespyglass.sql_dialect_inference import brief_coverage_gaps
 
 CONTRACT_VERSION = "1.0"
@@ -197,6 +198,24 @@ def _annotate_advisory_action(brief: dict[str, Any], usage: Mapping[str, Any]) -
             row["examples"] = responsible_examples(usage) or row.get("examples") or []
 
 
+def _priorities_with_host_evidence(
+    payload: Mapping[str, Any], hosted: Mapping[str, Any]
+) -> list[Mapping[str, Any]]:
+    """The rated metrics, with the secrets row restated once the host's alerts are known."""
+    rows: list[Mapping[str, Any]] = list(payload.get("priority_assessments") or [])
+    section, host = payload.get("secrets_crypto_review"), host_source(hosted)
+    if host is None or not isinstance(section, Mapping):
+        return rows
+    corroborate(section, [host])
+    fresh = exposed_secrets(section)
+    return [
+        asdict(fresh)
+        if row.get("metric_id") == fresh.metric_id and row.get("coverage") != NOT_REQUESTED
+        else row
+        for row in rows
+    ]
+
+
 def build_insights(
     root: Path,
     payload: Mapping[str, Any],
@@ -269,6 +288,10 @@ def build_insights(
         ).items()
     }
     hotspots = _hotspots(metrics, collection.file_stats, thresholds)
+    payload = {
+        **payload,
+        "priority_assessments": _priorities_with_host_evidence(payload, hosted),
+    }
     knowledge = _knowledge(graph, thresholds)
     hidden = _hidden_coupling(collection.report.get("co_change") or [], assignments, graph)
     brief = build_brief(

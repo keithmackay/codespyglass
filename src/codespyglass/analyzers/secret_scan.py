@@ -36,9 +36,16 @@ from codespyglass.analyzers.review_rules import (
 )
 from codespyglass.analyzers.secret_values import (
     cannot_be_secret,
+    host_exposure,
+    is_comment_line,
+    is_default_connection,
+    is_development_default,
     is_file_checksum,
     is_identifier,
     is_lock_file,
+    is_pattern_or_grammar,
+    is_random_value,
+    is_secret_like_name,
     names_a_secret,
     value_parts,
 )
@@ -79,6 +86,14 @@ HISTORY_STATE_STATUS: dict[str, Literal["completed", "partial", "skipped", "fail
     "not_requested": "skipped",
     "failed": "failed",
 }
+
+
+# Positive evidence that a value is a credential. The name of a setting is never enough.
+BASIS_FORMAT = "provider_format"
+BASIS_KEY_BLOCK = "key_block"
+BASIS_CONNECTION = "connection_password"
+BASIS_RANDOM = "random_value"
+BASIS_NAME = "name_only"
 
 
 @dataclass(frozen=True)
@@ -123,10 +138,24 @@ class SecretMatch:
     test_or_example: bool
     commit: str | None = None
     secret_name: bool = False  # the value names a secret kept elsewhere, or is an identifier
+    basis: str = BASIS_NAME  # what the row rests on: positive evidence, or the name alone
+    development_default: bool = False  # a stock, local or test value that protects nothing
+    exposure: str | None = None  # connection passwords: local, internal or public host
+
+    @property
+    def assessment(self) -> str:
+        """The one class a row is counted in. Only ``credential`` is live-looking."""
+        if self.test_or_example:
+            return "test_or_example"
+        if self.likely_placeholder:
+            return "placeholder"
+        if self.development_default:
+            return "development_default"
+        return "named_like_secret" if self.basis == BASIS_NAME else "credential"
 
     @property
     def live_looking(self) -> bool:
-        return not (self.likely_placeholder or self.test_or_example or self.secret_name)
+        return self.assessment == "credential"
 
 
 @dataclass
@@ -302,6 +331,40 @@ def _accept_value(
     return True
 
 
+_CONNECTION_USER = re.compile(r"(?i)\b(?:user id|userid|uid|username|user)\s{0,3}=\s{0,3}([^;]+)")
+
+
+@dataclass(frozen=True)
+class _Evidence:
+    basis: str
+    development_default: bool = False
+    exposure: str | None = None
+
+
+def _evidence(rule: SecretRule, match: re.Match[str], value: str, path: str) -> _Evidence | None:
+    """What makes this match a credential, or None when it describes one (a pattern)."""
+    groups = match.groupdict()
+    if rule.category == "private_key":
+        return _Evidence(BASIS_KEY_BLOCK)
+    if rule.category == "connection_string":
+        user = groups.get("user") or ""
+        if not user:
+            named = _CONNECTION_USER.search(match.group(0))
+            user = named.group(1).strip() if named else ""
+        if is_pattern_or_grammar(value, user):
+            return None
+        exposure = host_exposure(groups.get("host") or "", path)
+        return _Evidence(
+            BASIS_CONNECTION, is_default_connection(user, value, exposure, path), exposure
+        )
+    if rule.confidence == "confirmed_pattern":
+        return _Evidence(BASIS_FORMAT)
+    name = groups.get("name") or ""
+    default = is_development_default(name, value, path)
+    random = is_random_value(value) and is_secret_like_name(name) and not names_a_secret(value)
+    return _Evidence(BASIS_RANDOM if random else BASIS_NAME, default)
+
+
 def scan_secret_lines(
     lines: Sequence[str],
     path: str,
@@ -337,6 +400,11 @@ def scan_secret_lines(
             value = match.group("value") if "value" in rule.regex.groupindex else match.group(0)
             if value is None or not _accept_value(rule, match, value, rules, path):
                 continue
+            evidence = _evidence(rule, match, value, path)
+            if evidence is None:
+                continue
+            if evidence.basis == BASIS_NAME and is_comment_line(lines[position]):
+                continue
             following = list(lines[position + 1 : position + 1 + rule.following_lines])
             reference = False
             if rule.following_lines:
@@ -365,6 +433,9 @@ def scan_secret_lines(
                 test_or_example=test_path,
                 commit=commit,
                 secret_name=reference,
+                basis=evidence.basis,
+                development_default=evidence.development_default,
+                exposure=evidence.exposure,
             )
             (heuristic_positions if heuristic else confirmed_positions).add(position)
     return sorted(found.values(), key=lambda item: (item.line or 0, item.rule_id))

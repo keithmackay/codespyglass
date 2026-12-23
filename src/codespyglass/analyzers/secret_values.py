@@ -2,13 +2,15 @@
 
 A secret-like name says little: most values under `key`, `token` or `secret` are identifiers,
 versions, addresses or the names of secrets kept elsewhere. These checks read the value in
-memory and return only a yes or no; nothing is stored.
+memory and return only a yes or no (or a class); nothing is stored.
 """
 
 from __future__ import annotations
 
 import re
 from pathlib import PurePosixPath
+
+from codespyglass.analyzers.review_rules import shannon_entropy
 
 _WORD_SEPARATORS = re.compile(r"[-_.]+")
 _CAMEL_PARTS = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|[0-9]+|[^A-Za-z0-9]+")
@@ -180,3 +182,143 @@ def is_file_checksum(name: str, before: str, value: str) -> bool:
     """A file name mapped to a content hash, as provenance and checksum files record it."""
     is_file = before.endswith(("/", "\\")) or bool(_FILE_NAME.fullmatch(name))
     return is_file and bool(_HEX_DIGEST.fullmatch(value))
+
+
+# --- positive evidence (issue #101) ----------------------------------------------------------
+
+MIN_RANDOM_CHARS = 16
+_HEX = re.compile(r"(?i)[0-9a-f]+")
+_SECRET_NAME_WORDS = (
+    "password", "passwd", "passphrase", "pwd", "secret", "token", "credential", "private", "auth",
+    "apikey", "accesskey", "signature",
+)  # fmt: skip
+# A "key" is secret-like only next to one of these; sortKey, dataKey and a bare key are not.
+_KEY_QUALIFIERS = frozenset(
+    {
+        "access", "account", "admin", "aes", "api", "app", "client", "consumer", "cookie",
+        "decryption", "deploy", "encrypt", "encryption", "hmac", "jwt", "license", "master",
+        "rsa", "server", "service", "session", "shared", "sign", "signing", "ssh", "storage",
+        "subscription", "webhook",
+    }
+)  # fmt: skip
+_COMMENT_LINE = re.compile(r"^\s*(?:#(?!define\b)|//|/\*|\*(?!\w)|--\s|;|<!--|%\s)")
+# Characters a real URL password must percent-encode, but a pattern or grammar contains.
+_PATTERN_CHARACTERS = re.compile(r"[\[\]^\\{}|<>]")
+_PLACEHOLDER_PASSWORDS = frozenset(
+    {"password", "passwd", "pass", "pwd", "secret", "username", "user", "token", "pw", "mypassword"}
+)
+_DEFAULT_PASSWORDS = frozenset(
+    {
+        "admin", "airflow", "cassandra", "docker", "elastic", "grafana", "guest", "keycloak",
+        "localdev", "mariadb", "minio", "minioadmin", "mongo", "mongodb", "mysql", "neo4j",
+        "postgres", "postgresql", "rabbitmq", "redis", "root", "rootpassword", "sa", "temporal",
+        "toor",
+    }
+) | _PLACEHOLDER_PASSWORDS  # fmt: skip
+_COMPOSE_FILE = re.compile(r"(?i)^(?:docker-)?compose(?:[._-][\w.-]+)?\.ya?ml$")
+_DEVELOPMENT_FOLDERS = frozenset(
+    {"dev", "development", "devcontainer", ".devcontainer", "local", "e2e", "e2etest", "e2etests",
+     "e2e-test", "e2e-tests", "e2e_tests", "integrationtest", "integrationtests",
+     "integration-tests", "integration_tests"}
+)  # fmt: skip
+_LOCAL_HOST = re.compile(
+    r"(?i)(?:localhost|.+\.localhost|127(?:\.\d{1,3}){1,3}|0\.0\.0\.0|\[?::1\]?"
+    r"|host\.docker\.internal|host\.containers\.internal)"
+)
+_PRIVATE_HOST = re.compile(
+    r"(?i)(?:10(?:\.\d{1,3}){3}|192\.168(?:\.\d{1,3}){2}|172\.(?:1[6-9]|2\d|3[01])(?:\.\d{1,3}){2}"
+    r"|.+\.svc(?:\.[\w.-]+)?|.+\.cluster\.local)"
+)
+
+
+def _reads_as_words(value: str) -> bool:
+    """Mostly words, as in ``MyCompanyApiKey2024``: few digit groups and long word pieces."""
+    parts = value_parts(value)
+    if sum(part.isdigit() for part in parts) >= 3 or len(value) / len(parts) < 2.8:
+        return False
+    words = sum(len(part) for part in parts if len(part) >= 3 and part.isalpha() and _is_word(part))
+    return words / len(value) >= 0.5
+
+
+def is_random_value(value: str) -> bool:
+    """A random-looking value of credential length: hex, base62, base64 or a mix with symbols."""
+    core = value.rstrip("=")
+    if len(core) < MIN_RANDOM_CHARS or is_identifier(core) or core.count(":") >= 3:
+        return False
+    digits = any(char.isdigit() for char in core)
+    if _HEX.fullmatch(core):
+        return digits and any(char.isalpha() for char in core) and shannon_entropy(core) >= 2.5
+    mixed_case = any(char.islower() for char in core) and any(char.isupper() for char in core)
+    return (digits or mixed_case) and shannon_entropy(core) >= 3.0 and not _reads_as_words(core)
+
+
+def is_secret_like_name(name: str) -> bool:
+    """``client_secret`` and ``signingKey`` are; ``key``, ``sortKey`` and ``dataKey`` are not."""
+    folded = re.sub(r"[^a-z0-9]", "", name.casefold())
+    if any(word in folded for word in _SECRET_NAME_WORDS):
+        return True
+    parts = [part.casefold() for part in value_parts(name)]
+    return any(
+        part in {"key", "keys"} and parts[index - 1] in _KEY_QUALIFIERS
+        for index, part in enumerate(parts)
+        if index
+    )
+
+
+def is_comment_line(line: str) -> bool:
+    return bool(_COMMENT_LINE.match(line))
+
+
+def is_pattern_or_grammar(*texts: str) -> bool:
+    """A regular expression or URL grammar that describes credentials instead of holding one."""
+    return any(_PATTERN_CHARACTERS.search(text) for text in texts)
+
+
+def _is_development_path(path: str) -> bool:
+    parts = PurePosixPath(path.replace("\\", "/")).parts
+    return any(part.casefold() in _DEVELOPMENT_FOLDERS for part in parts[:-1])
+
+
+def is_development_default(name: str, value: str, path: str) -> bool:
+    """A password setting that holds a stock, service-name or test value, not a chosen secret."""
+    folded_name, folded = re.sub(r"[^a-z0-9]", "", name.casefold()), value.casefold()
+    if re.match(r"(?:test|Test|TEST)(?:[A-Z_.-]|$)", name):
+        return True
+    if not any(word in folded_name for word in ("pass", "pwd")):
+        return False
+    plain = re.sub(r"[^a-z0-9]", "", folded)
+    return (
+        folded in _DEFAULT_PASSWORDS
+        or (len(plain) >= 4 and plain in folded_name)
+        or _is_development_path(path)
+        or bool(_COMPOSE_FILE.match(PurePosixPath(path).name) and re.fullmatch(r"[a-z]+", value))
+    )
+
+
+def host_exposure(host: str, path: str) -> str:
+    """What a connection address says about reach: ``local``, ``internal`` or ``public``.
+
+    An inference from the name: a host with no dot is resolved only inside a compose project or
+    a cluster. In a compose file it is that project's own service, so it counts as local.
+    """
+    name = re.sub(r"^(?:tcp|lpc|np):", "", host.strip().casefold())
+    name = re.split(r"[/?,#]", name, maxsplit=1)[0]
+    if not name.startswith("["):
+        name = name.split(":", 1)[0]
+    if _LOCAL_HOST.fullmatch(name) or name in {"", ".", "(local)", "(localdb)"}:
+        return "local"
+    if "." not in name:
+        return "local" if _COMPOSE_FILE.match(PurePosixPath(path).name) else "internal"
+    return "internal" if _PRIVATE_HOST.fullmatch(name) else "public"
+
+
+def is_default_connection(user: str, password: str, exposure: str, path: str) -> bool:
+    """A connection that protects nothing reachable: listed, but a development default.
+
+    A stock password on a public address stays a finding: anyone could guess it.
+    """
+    folded = password.casefold()
+    if folded in _PLACEHOLDER_PASSWORDS or exposure == "local":
+        return True
+    stock = folded in _DEFAULT_PASSWORDS or (bool(user) and folded == user.casefold())
+    return exposure != "public" and (stock or _is_development_path(path))
