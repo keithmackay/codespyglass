@@ -55,7 +55,14 @@ TRIAGE_LIMIT = 15
 SUBJECT_LIMIT = 1000
 SUBJECT_BATCH = 250
 THEME_LIMIT = 4
-WINDOW_KEYS = ("window_days", "commits_in_window", "history_covers_window", "from", "to")
+WINDOW_KEYS = (
+    "window_days",
+    "commits_in_window",
+    "history_covers_window",
+    "history_starts_in_window",
+    "from",
+    "to",
+)
 ROLES = frozenset(
     {
         "entry point",

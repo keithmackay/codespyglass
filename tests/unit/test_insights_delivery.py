@@ -202,3 +202,80 @@ def test_shallow_clone_does_not_claim_to_cover_the_window(tmp_path):
     info = _window(tmp_path, "shallow")
     assert info["commits_in_window"] == 12 and info["history_covers_window"] is False
     assert info["from"] == "2026-05-09"
+
+
+def test_activity_figures_record_the_dates_they_cover(tmp_path, monkeypatch):
+    recent = [f"2026-05-{day:02d}T10:00:00+00:00" for day in range(1, 21)]
+    _history(tmp_path, "busy", ["2024-01-01T10:00:00+00:00", *recent])
+
+    def periods(**kwargs):
+        report = collect_delivery_insights(tmp_path, ["busy"], now=NOW, **kwargs).report
+        return report["activity_periods"]
+
+    full = periods()
+    assert set(full) == {
+        "contributors",
+        "active_accounts",
+        "inactive_accounts",
+        "history",
+    }
+    assert full["contributors"]["status"] == "completed"
+    assert (full["contributors"]["from"], full["contributors"]["to"]) == (
+        "2025-05-20",
+        "2026-05-20",
+    )
+    assert full["history"] == {"from": "2024-01-01", "to": "2026-05-20"}
+    assert periods(since="2026-05-10")["active_accounts"]["reason"] == "not_read"
+
+    monkeypatch.setattr(delivery, "COMMIT_LIMIT", 15)
+    cut = periods()["contributors"]
+    assert cut["status"] == "partial" and cut["reason"] == "not_read"
+    assert cut["from"] == "2026-05-06"
+
+
+def test_file_change_counts_carry_their_own_repository_period(tmp_path):
+    for name, date in (("a", "2024-03-01"), ("b", "2026-05-01")):
+        root = _history(tmp_path, name, [])
+        _commit(root, "core.py", "feat: start", f"{date}T10:00:00+00:00")
+    stats = collect_delivery_insights(
+        tmp_path, ["a", "b"], ["a/core.py", "b/core.py"], now=NOW
+    ).file_stats
+
+    assert stats["a/core.py"].period["to"] == "2024-03-01"
+    assert stats["b/core.py"].period["to"] == "2026-05-01"
+
+
+def test_work_mix_window_says_when_the_history_starts_inside_it(tmp_path):
+    recent = [f"2026-05-{day:02d}T10:00:00+00:00" for day in range(1, 21)]
+    _history(tmp_path, "young", recent)
+    _history(tmp_path, "old", ["2024-01-01T10:00:00+00:00", *recent])
+
+    assert _window(tmp_path, "young")["history_starts_in_window"] is True
+    assert _window(tmp_path, "old")["history_starts_in_window"] is False
+
+
+def test_unreadable_repository_marks_the_period_partial_but_an_empty_one_does_not(tmp_path):
+    dates = ["2024-01-01T10:00:00+00:00"]
+    dates += [f"2026-05-{day:02d}T10:00:00+00:00" for day in range(1, 21)]
+    _history(tmp_path, "good", dates)
+    _history(tmp_path, "empty", [])
+    broken = _history(tmp_path, "broken", dates)
+    head = subprocess.run(
+        ["git", "-C", str(broken), "rev-parse", "HEAD"], check=True, capture_output=True, text=True
+    ).stdout.strip()
+    stored = broken / ".git/objects" / head[:2] / head[2:]
+    stored.chmod(0o644)  # Git writes objects read-only, and Windows will not delete those.
+    stored.unlink()
+    bad_ref = _history(tmp_path, "bad-ref", dates)
+    (bad_ref / ".git/refs/heads/main").write_text("garbage\n")
+    refused = _history(tmp_path, "refused", dates)
+    (refused / ".git/config").write_text("[core\n")
+
+    def result(*paths):
+        collection = collect_delivery_insights(tmp_path, list(paths), now=NOW)
+        period = collection.report["activity_periods"]["contributors"]
+        return period["status"], collection.subject_window["history_covers_window"]
+
+    assert result("good", "empty") == ("completed", True)
+    for unreadable in ("broken", "bad-ref", "refused"):
+        assert result("good", unreadable) == ("partial", False), unreadable

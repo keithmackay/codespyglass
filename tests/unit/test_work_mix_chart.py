@@ -229,3 +229,8 @@ def test_fallback_window_keeps_the_newest_commits_heading():
     assert "(most recent 199 commits)" in html and "Too few commits" in html
     assert "&lt;b&gt;" in html and "<b>" not in html
     assert "(most recent 199 commits)" in render_work_mix(_mix(window="nope"))
+
+
+def test_history_that_starts_inside_the_period_is_marked_partial():
+    text = _text(render_work_mix(_mix(window=_window(history_starts_in_window=True))))
+    assert "The history starts less than 90 days ago" in text and "partial view" in text

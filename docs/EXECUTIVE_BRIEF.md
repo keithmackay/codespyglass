@@ -79,7 +79,8 @@ It covers the last 90 days, and the heading says how many commits that is, for e
 1,000 of 9,400 commits sampled". Up to 1,000 subjects are sent, in requests of at most 250. A longer list
 is sampled evenly across the period, so a busy day supplies only its proportional share. A note gives the
 dates covered, and says so when the Git history that was read (a shallow clone, the 20,000-commit limit, a
-stopped read, `--since` or `--until`) does not cover the full 90 days. With fewer than 10 commits in the period,
+stopped read, `--since` or `--until`) does not cover the full 90 days,
+or when the history itself starts inside them. With fewer than 10 commits in the period,
 the newest commits (up to 200) are used and the heading reads "most recent N commits". When some requests
 fail, the task is `partial` and the counts cover the subjects that were classified.
 
@@ -812,6 +813,17 @@ status outcomes, past approval waits, flaky tests and coverage values are not co
 | Change hotspots | commits in the last year times the worst function decision score in the file | where the next defect is most likely |
 | Single-author modules | one account made 80% or more of a module's line changes | knowledge concentration by area |
 | Hidden coupling | files in different modules that change together with no import link | duplicated logic or an implicit contract |
+
+**Dates behind these figures.** Contributor and change counts look back from the latest commit that was
+read, not from today, so the report gives the dates next to each period, for example "in the last year
+(2025-12-21 to 2026-12-21)". When the history is shorter than the period, the dates are marked
+**partial** with the reason: older history was not read (commit limit, stopped read, shallow clone or
+`--since`), or the history starts at least a day later. With several repositories, contributor figures
+look back from the latest commit of all of them, and a newer repository beside one that spans the period
+is not partial. Change counts look back from each repository's own latest commit: the module map gives
+each module's dates, and hotspots list the dates per file when they differ. `results.json` holds the
+dates in `insights.delivery.activity_periods`, each hotspot's `period` and each module's
+`change_periods`.
 
 With `--hosted github`: pull-request cycle time, time to first review, share with an independent
 review, share self-merged without review, size, linked issues, open age; issue resolution time,
