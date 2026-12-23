@@ -516,7 +516,7 @@ def _summarize(repos: Sequence[_Repo], now: int, thresholds: Thresholds) -> dict
             source_commits += 1
             with_tests += tests
             # Rust keeps unit tests inline in the source file (#225): a file list cannot see them.
-            rust_source_commits += ".rs" in suffixes
+            rust_source_commits += suffixes == {".rs"}
 
     def concentration(pool: Iterable[_Commit]) -> dict[str, Any]:
         counts = Counter(

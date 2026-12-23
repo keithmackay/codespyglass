@@ -173,3 +173,56 @@ def test_tile_explains_the_inline_test_caveat() -> None:
     text = " ".join(str(value) for value in tile.values())
     assert "#[cfg(test)]" in text
     assert "neutral" in tile.values()
+
+
+def test_attribute_on_a_field_arm_or_parameter_marks_nothing() -> None:
+    lines = [
+        "fn url(env: Env) -> &'static str {",
+        "    match env {",
+        "        #[cfg(test)]",
+        '        Env::Test => "memory",',
+        '        Env::Prod => "live",',
+        "    }",
+        "}",
+        "fn config() -> Config {",
+        "    Config {",
+        "        #[cfg(test)]",
+        "        mock: true,",
+        '        url: "live",',
+        "    }",
+        "}",
+        "pub fn connect(#[cfg(test)] _m: Mock, pool: Pool) {",
+        '    pool.open("live");',
+        "}",
+    ]
+    assert rust_test_lines(lines) == frozenset()
+
+
+def test_unbalanced_or_unterminated_items_are_linear_and_mark_nothing() -> None:
+    started = time.monotonic()
+    assert rust_test_lines(["#[test]"] * 20000) == frozenset()
+    assert rust_test_lines(["#[test]", "fn t() {"] * 10000) == frozenset()
+    assert time.monotonic() - started < 5
+    lines = ["#[cfg(test)]", "mod t {", "    fn a() {", "}", 'fn prod() { "live" }']
+    assert rust_test_lines(lines) == frozenset()
+
+
+def test_quoted_feature_names_are_not_test_cfgs() -> None:
+    lines = [
+        '#[cfg(all(feature = "test-utils", unix))]',
+        "pub mod utils {",
+        "}",
+        '#[cfg(any(feature = "integration-test"))]',
+        "pub fn shipped() {}",
+    ]
+    assert rust_test_lines(lines) == frozenset()
+
+
+def test_file_level_cfg_test_marks_the_whole_file() -> None:
+    lines = ["//! Test helpers.", "#![cfg(test)]", "", "pub fn helper() {}"]
+    assert rust_test_lines(lines) == frozenset(range(4))
+
+
+def test_c_raw_strings_are_skipped() -> None:
+    lines = ["#[test]", "fn t() {", '    let s = cr#"}"#;', "}", "fn prod() {}"]
+    assert rust_test_lines(lines) == frozenset({0, 1, 2, 3})
