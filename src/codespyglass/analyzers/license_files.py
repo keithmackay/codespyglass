@@ -2,24 +2,21 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 from codespyglass.discovery import discover_files
 from codespyglass.models import Evidence, Finding
 
-# Both the American "license" and British "licence" spellings are common root names.
-LICENSE_NAMES = {
-    "license",
-    "license.txt",
-    "license.md",
-    "licence",
-    "licence.txt",
-    "licence.md",
-    "copying",
-    "copying.txt",
-    "notice",
-    "notice.txt",
-}
+# A license stem (American "license" or British "licence", COPYING, NOTICE), then an
+# optional variant such as the Cargo dual-license "-APACHE"/"-MIT" or ".MIT", then an
+# optional text extension. Code and markup files like license.py never match.
+LICENSE_NAME = re.compile(
+    r"(?:licen[cs]e|copying|notice)"
+    r"(?:[-_][a-z0-9][\w-]{0,39}|\.(?:mit|apache|bsd|gpl|lgpl|agpl|mpl|isc))?"
+    r"(?:\.(?:txt|md|rst))?",
+    re.IGNORECASE,
+)
 
 
 def analyze_license_files(
@@ -36,7 +33,7 @@ def analyze_license_files(
             )
             if Path(entry.relative_path).parent == Path(".")
             and entry.path.is_file()
-            and entry.path.name.casefold() in LICENSE_NAMES
+            and LICENSE_NAME.fullmatch(entry.path.name) is not None
         ),
         key=lambda path: path.name.casefold(),
     )
