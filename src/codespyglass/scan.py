@@ -191,6 +191,27 @@ _EXTERNAL_ATTRIBUTION = (
 )
 
 
+def _warn_incomplete_lookups(result: OsvScanResult, include_licenses: bool) -> None:
+    """Print a stderr warning when a dependency lookup ended partial (#195).
+
+    The report records the same partial state; the warning makes a timed-out or
+    failed lookup visible in the console and in any captured scan log as well.
+    The messages are composed by the OSV adapter and contain no scanner output.
+    """
+    if result.status == "partial":
+        print(
+            "codespyglass: warning: vulnerability lookup is incomplete: "
+            + (result.message or "OSV-Scanner did not complete."),
+            file=sys.stderr,
+        )
+    if include_licenses and result.license_status == "partial":
+        print(
+            "codespyglass: warning: package-license lookup is incomplete: "
+            + (result.license_message or "license metadata is partial."),
+            file=sys.stderr,
+        )
+
+
 def _external_status_message(run: Mapping[str, Any]) -> str:
     """The run's specific reason (limits and counts, coverage, omissions), then attribution."""
     reason = run.get("reason")
@@ -1330,6 +1351,7 @@ def write_scan(
         )
     )
     vulnerability_result, vulnerability_error, vulnerability_failure = vulnerability_run
+    _warn_incomplete_lookups(vulnerability_result, include_package_licenses)
     exceptions = ExceptionOutcome(vulnerability_result.vulnerabilities)
     exceptions_error: AnalyzerStatus | None = None
     exceptions_failure: Finding | None = None
@@ -1581,7 +1603,13 @@ def write_scan(
             else "skipped",
             message=(
                 vulnerability_result.license_message
-                or vulnerability_result.message
+                # The license lookup has its own status since #195; inherit the advisory
+                # message only from results that carry no license state of their own.
+                or (
+                    vulnerability_result.message
+                    if vulnerability_result.license_status is None
+                    else None
+                )
                 or f"{len(vulnerability_result.licenses)} record(s) from deps.dev via OSV-Scanner."
                 if include_package_licenses
                 else "Package-license lookup was omitted by the selected scan profile or flag."
