@@ -495,3 +495,23 @@ def test_folders_already_unchecked_are_not_suggested_but_declared_ones_keep_evid
     declared = _scan(project, tmp_path / "declared", vendored=("libs/flags",))
     assert [row["decision"] for row in declared["vendored_candidates"]] == ["declared_vendored"]
     assert declared["folder_selection"]["summary"]["removed"]["folders"] >= 1
+
+
+def test_setup_suggestions_count_no_lockfile_lines(project):
+    # Issue #194: setup and suggest-vendored use the scan's lockfile rule, so a folder's
+    # lines and share do not change when a large lockfile is added to it.
+    _write(
+        project,
+        {
+            "libs/flags/LICENSE": MIT.format("2019 Upstream Maintainers"),
+            "libs/flags/go.mod": "module github.com/upstream/flags/v2\n",
+            "libs/flags/code.py": CODE,
+        },
+    )
+    _commit(project, "import flags")
+    before = _rows(project)["libs/flags"]
+    _write(project, {"libs/flags/package-lock.json": '{\n  "a": 1\n}\n' * 5000})
+    _commit(project, "lockfile")
+    after = _rows(project)["libs/flags"]
+    assert after["loc"] == before["loc"]
+    assert after["share_of_lines"] == before["share_of_lines"]
