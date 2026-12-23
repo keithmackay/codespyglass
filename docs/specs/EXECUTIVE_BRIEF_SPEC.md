@@ -28,7 +28,7 @@ Every statement is labelled by basis: unlabelled is a measured count, **Inferred
 
 ## 3. Grading
 
-- Each area takes its worst graded signal. The overall grade is the average of graded areas, held to at most `grade.overall_max_above_weakest` levels (default 2) above the weakest graded area.
+- Each area takes its worst graded signal, raised one level (up to A) when it has at least `grade.credit_min_signals` graded signals (default 3) and at least `grade.credit_healthy_share` of them (default 0.6) are level 4 or 5. A credited area carries `credit` (`worst_grade`, `healthy_signals`, `graded_signals`) and a `credit_note` that the brief shows beside its headline. The overall grade is the average of graded areas, held to at most `grade.overall_max_above_weakest` levels (default 2) above the weakest graded area.
 - Signals from rated metrics use the metric's level-5 criterion as the A target. Signals inferred from Git, pull requests or the module map use a target written from the configured thresholds. An area with no evidence states what must be measured before it can be graded. The overall target lists the areas to raise.
 - `results.json` carries this under `insights.brief.areas[].to_reach_a` and `insights.brief.overall.to_reach_a` (`null` for an area at A).
 - The rating guide wording describes the overall grade as a heuristic.

@@ -56,7 +56,7 @@ module map, hotspots) stay in `report.html`. When no brief could be built, `repo
 
 The security tile includes the local secret and cryptography review: `security.exposed_secrets`
 (a live-looking private key or cloud credential is Must fix, the worst level, and the tile takes
-its worst signal)
+its worst signal, raised at most one step by the roll-up credit below)
 and `security.cryptography` (quantum-vulnerable public-key use alone stays at "Improve for best
 practice"). Their fix items read "Rotate exposed credentials and purge them from Git history" (or, without a
 confirmed high or critical pattern, "Check the possible secrets and move any real one to a secret store", at a lower priority and
@@ -1053,7 +1053,11 @@ default number (`over_1000_lines_share`, `unmerged_over_90_days`, `over_500_line
 
 ## Limits
 
-- Grades are a heuristic roll-up for orientation. Each area takes its worst graded signal; the
+- Grades are a heuristic roll-up for orientation. Each area takes its worst graded signal, raised
+  one step (up to A) when it has at least `grade.credit_min_signals` graded signals (3 by default)
+  and at least `grade.credit_healthy_share` of them (60% by default) are B or better. An area
+  graded this way says so next to its headline, naming its worst signal's grade, and
+  `insights.json` records it under the area's `credit`. The
   overall grade is the average of graded areas, held to within two steps of the weakest (by
   default; see [Thresholds](#thresholds)).
 - Thresholds (for example, 20% independent review, 21-day branch tail) are review prompts chosen
