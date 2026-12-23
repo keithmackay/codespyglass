@@ -602,3 +602,26 @@ def test_clean_advisory_grade_is_capped_when_inventory_has_records_osv_scanner_c
         "vcpkg.json",
         "src/App/App.csproj",
     }
+
+
+def test_advisory_scan_gap_is_cleared_by_a_lockfile_record_and_ignores_vendored_records():
+    central = Dependency(
+        "nuget",
+        "Moq",
+        "4.20.70",
+        "Directory.Packages.props",
+        "declared",
+        ("Directory.Packages.props", "src/App/App.csproj"),
+    )
+    locked = Dependency("nuget", "moq", "4.20.70", "src/App/packages.lock.json")
+    vendored = Dependency(
+        "vcpkg", "fmt", "unpinned", "third_party/x/vcpkg.json", "declared", origin="vendored"
+    )
+
+    row = _row(
+        "dependencies.known_advisories",
+        dependencies=[central, locked, vendored],
+        analyzers=_complete_dependencies(),
+    )
+
+    assert row.level == 5

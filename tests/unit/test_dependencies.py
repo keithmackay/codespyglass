@@ -230,8 +230,9 @@ def test_nuget_central_package_management_joins_versionless_project_references(t
     )
     _write(
         tmp_path / "src/nested/Directory.Packages.props",
-        "<Project><ItemGroup><PackageVersion Include='Moq' Version='4.18.0' />"
-        "</ItemGroup></Project>",
+        '<Project><Import Project="$([MSBuild]::GetPathOfFileAbove(Directory.Packages.props, '
+        '$(MSBuildThisFileDirectory)..))" />'
+        "<ItemGroup><PackageVersion Include='Moq' Version='4.18.0' /></ItemGroup></Project>",
     )
     _write(
         tmp_path / "src/App/App.csproj",
@@ -262,7 +263,7 @@ def test_nuget_central_package_management_joins_versionless_project_references(t
         ("analyzers.global", "3.3.4"),
     }
     assert all(item.ecosystem == "nuget" for item in dependencies)
-    # The nearest central file decides; a package it lacks falls back to the one above.
+    # The nearest central file decides; one it imports supplies the packages it lacks.
     assert rows[("moq", "4.18.0")] == (
         "src/nested/Directory.Packages.props",
         "src/nested/Tests/Tests.csproj",
@@ -358,3 +359,44 @@ def test_malformed_new_nuget_and_vcpkg_manifests_are_reported(tmp_path):
         "packages.config",
         "vcpkg.json",
     }
+
+
+def test_nuget_central_lookup_stops_at_nearest_file_that_does_not_import_its_parent(tmp_path):
+    _write(
+        tmp_path / "Directory.Packages.props",
+        "<Project><ItemGroup><PackageVersion Include='Moq' Version='4.20.70' />"
+        "</ItemGroup></Project>",
+    )
+    _write(
+        tmp_path / "template/Directory.Packages.props",
+        "<Project><ItemGroup><PackageVersion Include='Other' Version='1.0.0' />"
+        "</ItemGroup></Project>",
+    )
+    _write(
+        tmp_path / "template/App/App.csproj",
+        "<Project><ItemGroup><PackageReference Include='Moq' /></ItemGroup></Project>",
+    )
+
+    dependencies = discover_dependencies(tmp_path)
+
+    assert [(item.name, item.version, item.source_paths) for item in dependencies] == [
+        ("Moq", "unresolved", ("template/App/App.csproj",))
+    ]
+
+
+def test_vcpkg_output_and_port_trees_are_not_read_as_project_manifests(tmp_path):
+    port = json.dumps({"name": "x", "dependencies": ["zlib"]})
+    for folder in (
+        "vcpkg_installed/x64-windows/share/fmt",
+        "vcpkg/buildtrees/fmt",
+        "vcpkg/ports/fmt",
+        "external/vcpkg/packages/fmt_x64",
+    ):
+        _write(tmp_path / folder / "vcpkg.json", port)
+    _write(tmp_path / "deps/vcpkg-overlays/spdlog/vcpkg.json", port)
+
+    dependencies = discover_dependencies(tmp_path)
+
+    assert [(item.name, item.source_paths) for item in dependencies] == [
+        ("zlib", ("deps/vcpkg-overlays/spdlog/vcpkg.json",))
+    ]

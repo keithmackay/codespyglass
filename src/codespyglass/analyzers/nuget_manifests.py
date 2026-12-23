@@ -56,6 +56,8 @@ class CentralVersions:
     source_path: str
     # casefolded package id -> (package id as written, version)
     versions: Mapping[str, tuple[str, str]] = field(default_factory=dict)
+    # MSBuild reads only the nearest file unless it imports the one above it.
+    imports_parent: bool = False
 
 
 def read_project(path: Path, relative: str) -> tuple[list[Declaration], list[str]]:
@@ -82,8 +84,14 @@ def read_central_versions(path: Path, relative: str) -> tuple[CentralVersions, l
     """Central versions, and ``GlobalPackageReference`` items (which apply to every project)."""
     versions: dict[str, tuple[str, str]] = {}
     global_references: list[Declaration] = []
+    imports_parent = False
     for element in ET.parse(path).getroot().iter():
         tag = _local(element.tag)
+        if tag == "Import":
+            imports_parent |= (
+                "directory.packages.props" in element.attrib.get("Project", "").lower()
+            )
+            continue
         if tag not in {"PackageVersion", "GlobalPackageReference"}:
             continue
         name = element.attrib.get("Include") or element.attrib.get("Update")
@@ -95,7 +103,7 @@ def read_central_versions(path: Path, relative: str) -> tuple[CentralVersions, l
         else:
             global_references.append((name, version, relative))
     directory = PurePosixPath(relative).parent
-    return CentralVersions(directory, relative, versions), global_references
+    return CentralVersions(directory, relative, versions, imports_parent), global_references
 
 
 def read_packages_config(path: Path, relative: str) -> list[Declaration]:
@@ -111,14 +119,27 @@ def read_packages_config(path: Path, relative: str) -> list[Declaration]:
 
 
 def _governing(project: str, centrals: Iterable[CentralVersions]) -> list[CentralVersions]:
-    """Central version files above ``project``, nearest first."""
+    """The central version files MSBuild reads for ``project``, nearest first.
+
+    That is the nearest one above the project, then each further one only while the
+    file below it imports its parent.
+    """
     folder = PurePosixPath(project).parent
-    above = [
-        central
-        for central in centrals
-        if central.directory == folder or central.directory in folder.parents
-    ]
-    return sorted(above, key=lambda central: len(central.directory.parts), reverse=True)
+    above = sorted(
+        (
+            central
+            for central in centrals
+            if central.directory == folder or central.directory in folder.parents
+        ),
+        key=lambda central: len(central.directory.parts),
+        reverse=True,
+    )
+    chain: list[CentralVersions] = []
+    for central in above:
+        chain.append(central)
+        if not central.imports_parent:
+            break
+    return chain
 
 
 def resolve_central_references(

@@ -388,16 +388,26 @@ _UNSCANNED_VERSIONS = frozenset({"unresolved", "unpinned"})
 
 
 def _advisory_scan_gaps(dependencies: Sequence[Dependency]) -> list[Dependency]:
+    """First-party records the advisory scan could not check and no lockfile record covers."""
+    locked = {
+        (item.ecosystem.casefold(), item.name.casefold())
+        for item in dependencies
+        if item.version_kind == "resolved"
+    }
     return [
         item
         for item in dependencies
-        if item.ecosystem.casefold() in _UNSCANNED_ECOSYSTEMS
-        or item.version in _UNSCANNED_VERSIONS
-        or (
-            item.ecosystem.casefold() == "nuget"
-            and any(
-                PurePosixPath(path).name.casefold() == "directory.packages.props"
-                for path in (item.source_path, *item.source_paths)
+        if item.origin != "vendored"
+        and (item.ecosystem.casefold(), item.name.casefold()) not in locked
+        and (
+            item.ecosystem.casefold() in _UNSCANNED_ECOSYSTEMS
+            or item.version in _UNSCANNED_VERSIONS
+            or (
+                item.ecosystem.casefold() == "nuget"
+                and any(
+                    PurePosixPath(path).name.casefold() == "directory.packages.props"
+                    for path in (item.source_path, *item.source_paths)
+                )
             )
         )
     ]

@@ -299,8 +299,20 @@ VCPKG_UNPINNED = "unpinned"
 _VCPKG_VERSION_FIELDS = ("version", "version-semver", "version-date", "version-string")
 
 
+# vcpkg's own output and port trees hold a vcpkg.json per installed or available port.
+_VCPKG_OUTPUT_FOLDERS = frozenset({"vcpkg_installed", "buildtrees", "packages"})
+
+
+def _is_vcpkg_port_tree(relative: str) -> bool:
+    folders = [part.casefold() for part in PurePosixPath(relative).parts[:-1]]
+    # ``ports/<port>/vcpkg.json`` is a registry or vcpkg checkout, not the project's manifest.
+    return bool(_VCPKG_OUTPUT_FOLDERS.intersection(folders)) or folders[-2:-1] == ["ports"]
+
+
 def _vcpkg_manifest(path: Path, relative: str) -> list[Dependency]:
     """Direct ports of a ``vcpkg.json``: an ``overrides`` pin, else ``version>=``, else unpinned."""
+    if _is_vcpkg_port_tree(relative):
+        return []
     data = _json_object(path)
     dependencies, overrides = data.get("dependencies", []), data.get("overrides", [])
     if not isinstance(dependencies, list) or not isinstance(overrides, list):
