@@ -170,13 +170,14 @@ the guided setup):
 - **What is stored:** results.json, report.html and report.md keep SonarQube's
   version, quality profiles and gate, measures, ratings, issue counts, and up to 100
   issue rows with rule key, rule name, severity, software quality, relative path and
-  line number. They also list up to 500 selected files SonarQube did not analyse, by
-  relative path and reason (for example over the size limit, binary, needs a build,
-  or left out by the input policy). That list can name where a private key file or
-  identity map sits in the repository, but never its contents. Issue messages,
-  source text, code flows, authors and raw logs are never copied. The server's database, search index and logs live in the temporary
-  workspace and are deleted when the run ends; the report says whether deletion
-  succeeded.
+  line number. results.json and report.html also list up to 500 selected files
+  SonarQube did not analyse (report.md the first 25), by relative path and reason
+  (for example over the size limit, binary, needs a build, or left out by the input
+  policy). That list can name where a private key file or identity map sits in the
+  repository, but never its contents. Issue messages, source text, code flows,
+  authors and raw logs are never copied. The server's database, search index and
+  logs live in the temporary workspace and are deleted when the run ends; the report
+  says whether deletion succeeded.
 - **Credentials:** the one-time administrator password and analysis token exist
   only in memory for the run; they are never printed, logged, written to a file or
   put on a command line, and records are scrubbed for them before they are saved.

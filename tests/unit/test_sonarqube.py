@@ -748,12 +748,12 @@ def test_skipped_paths_are_escaped_in_html_and_markdown():
 
     block = sonarqube.empty_block("partial", "reason")
     block["snapshot"].update(
-        skipped=[{"path": "a|b\n<img src=x>.py", "reason": "binary"}], skipped_total=1
+        skipped=[{"path": "a|b\r\n<img src=x>.py", "reason": "binary"}], skipped_total=1
     )
     html = render_sonarqube_html(block, escape=escape)
     assert "<img src=x>" not in html and "&lt;img src=x&gt;" in html
     markdown = "\n".join(render_sonarqube_markdown(block))
-    assert "| a\\|b <img src=x>.py | Binary file |" in markdown
+    assert "| a\\|b  <img src=x>.py | Binary file |" in markdown
 
 
 def test_coverage_report_is_imported_only_when_found(tmp_path, fake, cache):
