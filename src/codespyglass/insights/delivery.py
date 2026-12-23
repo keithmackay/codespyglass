@@ -18,7 +18,7 @@ from statistics import median
 from typing import Any
 
 from codespyglass.developer_report import _AI_COAUTHOR_EMAILS
-from codespyglass.file_classification import TEST_PATH
+from codespyglass.file_classification import TEST_PATH, is_test_path, is_test_source_path
 from codespyglass.git_history_bounds import commit_limit_reason, stopped_reason
 from codespyglass.git_partial_clone import (
     PARTIAL_CLONE_REASON,
@@ -533,9 +533,10 @@ def _summarize(repos: Sequence[_Repo], now: int, thresholds: Thresholds) -> dict
     source_commits = with_tests = rust_source_commits = 0
     for commit in changes:
         paths = [path for path, _ in commit.files]
-        tests = any(_TEST_PATH.search(path) for path in paths)
+        # A commit "changes a test" only through a test-path source file, not a doc or image.
+        tests = any(is_test_source_path(path) for path in paths)
         suffixes = {
-            Path(path).suffix.lower() for path in paths if not _TEST_PATH.search(path)
+            Path(path).suffix.lower() for path in paths if not is_test_path(path)
         } & _CODE_SUFFIXES
         if suffixes:
             source_commits += 1
