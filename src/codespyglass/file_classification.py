@@ -1,7 +1,8 @@
 """Descriptive file formats and exclusive purpose categories from inventory only.
 
 Filename/path clues do not establish authorship, contents, parser support or
-runtime use. This module never opens a target file or executes project code.
+runtime use. This module never opens a target file or executes project code; the
+only content clues it uses are inventory flags (binary, tokenizer table).
 """
 
 from __future__ import annotations
@@ -15,6 +16,8 @@ from pathlib import PurePosixPath
 from typing import Any, Literal, Protocol, TypeVar
 
 from codespyglass.analyzers.inventory import FileInventory
+from codespyglass.analyzers.notebook import FILE_FORMAT as NOTEBOOK_FORMAT
+from codespyglass.analyzers.notebook import NOTEBOOK_SUFFIX
 from codespyglass.languages.source_origin import (
     DECLARED_VENDORED_REASON,
     classify_source_origin,
@@ -111,6 +114,7 @@ CLASSIFIER_VERSION = "1.1"
 CATEGORY_LABELS = {
     "source_code": "Source code",
     "configuration_data": "Configuration and data",
+    "localization_data": "Localization catalogs",
     "dependency_metadata": "Dependency and project metadata",
     "documentation": "Documentation",
     "generated_build": "Generated and build artifacts",
@@ -240,9 +244,25 @@ _CONFIG_FORMATS = {
     ".env": "Environment configuration",
     ".lock": "Lock data",
     ".log": "Log text",
-    ".ipynb": "Jupyter notebook",
     ".pubxml": "MSBuild publish profile",
 }
+# Translation catalog formats, recognized wherever they sit.
+_LOCALIZATION_FORMATS = {
+    ".po": "Gettext catalog",
+    ".pot": "Gettext template",
+    ".xlf": "XLIFF",
+    ".xliff": "XLIFF",
+    ".arb": "Flutter ARB",
+    ".strings": "Apple strings",
+}
+# Structured-data files in one of these folders are translation catalogs
+# (``src/lib/i18n/locales/de-DE/translation.json``, ``config/locales/fr.yml``).
+_LOCALIZATION_DIRS = frozenset(
+    {"i18n", "l10n", "locale", "locales", "translation", "translations", "lang", "langs"}
+)
+_LOCALIZATION_DATA_SUFFIXES = frozenset(
+    {".json", ".jsonc", ".json5", ".yaml", ".yml", ".toml", ".properties"}
+)
 _DOCUMENT_FORMATS = {
     ".md": "Markdown",
     ".markdown": "Markdown",
@@ -526,6 +546,14 @@ class FileClassification:
         return self.category == "third_party" and self.basis == DECLARED_VENDORED_REASON
 
 
+TOKENIZER_TABLE_FORMAT = "Tokenizer vocabulary/merges table"
+TOKENIZER_TABLE_BASIS = (
+    "Known tokenizer filename (merges, vocab, tokenizer.json or bpe_simple_vocab) whose measured "
+    "content is a token table: at least 1,000 nonblank lines, with at least 90% of up to 10,000 "
+    "evenly spaced lines being token, token-pair or token-to-id entries. Machine data, so like a "
+    "binary it adds no LOC; its physical and blank line counts stay in the inventory."
+)
+
 TEST_PARTS = frozenset({"test", "tests", "spec", "specs", "__tests__"})
 TEST_FIXTURE_DIRS = frozenset({"testdata", "test_data", "test-data"})
 TEST_FIXTURE_REASON = (
@@ -565,7 +593,9 @@ def _format_name(filename: str, language: str, binary: bool) -> str:
         return "Gradle build script"
     if suffix in _PROJECT_FORMATS:
         return _PROJECT_FORMATS[suffix]
-    for formats in (_CONFIG_FORMATS, _DOCUMENT_FORMATS, _ASSET_FORMATS):
+    if suffix == NOTEBOOK_SUFFIX:
+        return NOTEBOOK_FORMAT
+    for formats in (_CONFIG_FORMATS, _LOCALIZATION_FORMATS, _DOCUMENT_FORMATS, _ASSET_FORMATS):
         if suffix in formats:
             return formats[suffix]
     if binary:
@@ -710,6 +740,15 @@ def classify_file(item: FileInventory) -> FileClassification:
         # Go and many other toolchains treat these folders as fixture input, never as
         # the program: compiler torture tests and baselines must not judge the team's code.
         return result("test_fixture", TEST_FIXTURE_REASON)
+    if item.is_tokenizer_table:
+        # A content flag set by inventory; path-only probes (Git churn, folder trees)
+        # never set it, so there the filename's documentation/configuration rule applies.
+        return FileClassification(
+            TOKENIZER_TABLE_FORMAT,
+            "assets_binary",
+            CATEGORY_LABELS["assets_binary"],
+            TOKENIZER_TABLE_BASIS,
+        )
     if item.is_binary or suffix in _ASSET_FORMATS:
         return result(
             "assets_binary",
@@ -732,6 +771,21 @@ def classify_file(item: FileInventory) -> FileClassification:
             "documentation",
             "Recognized documentation/text format or conventional documentation filename.",
         )
+    if suffix in _LOCALIZATION_FORMATS or (
+        suffix in _LOCALIZATION_DATA_SUFFIXES
+        and filename not in _CONFIG_NAMES
+        and directories & _LOCALIZATION_DIRS
+    ):
+        if suffix in _LOCALIZATION_DATA_SUFFIXES:
+            # Its own format row, so translation bundles do not read as the JSON/YAML
+            # the team writes by hand.
+            file_format = f"{file_format} localization catalog"
+        return result(
+            "localization_data",
+            "Translation catalog format, or structured data in a conventional i18n/l10n/locales/translations folder.",
+        )
+    if suffix == NOTEBOOK_SUFFIX:
+        return result("source_code", NOTEBOOK_BASIS)
     if (
         suffix in _CONFIG_FORMATS
         or filename.endswith(_USER_SETTINGS_SUFFIXES)
@@ -795,6 +849,10 @@ CODE_ORIGIN_LABELS: dict[str, str] = {
     "unknown": "Unknown origin",
 }
 TEAM_CODE_REASON = "No generated, build-output or vendored path rule matched."
+NOTEBOOK_BASIS = (
+    "Jupyter notebook extension; inventory LOC counts code cells only "
+    "(outputs, markdown and metadata excluded); code cells are not parsed by language packs."
+)
 _UNCLASSIFIABLE_BASIS = "Path is outside the bounded relative-path classification rules."
 _MISSING_PATH_REASON = "No file path is available to classify."
 
@@ -880,12 +938,14 @@ def category_classifier_metadata() -> dict[str, Any]:
     return {
         "id": CLASSIFIER_ID,
         "version": CLASSIFIER_VERSION,
-        "method": "Exclusive filename/path/inventory-flag purpose categories and file-format labels; no target file contents are read.",
+        "method": "Exclusive filename/path/inventory-flag purpose categories and file-format labels; the classifier reads no target file contents, only the inventory's binary and tokenizer-table flags.",
         "limitations": [
             "Categories and formats are descriptive heuristics, not verified authorship, runtime use or parser support.",
             "Generated and third-party filename/path conventions take precedence over other purposes. Binary/asset flags precede manifest/documentation/source categories.",
             "Paths declared with --vendored are third-party unless a generated/build convention matches first; the declaration is the user's, not a verified provenance.",
-            "Source-code LOC excludes configuration/data, dependency/project metadata, documentation, generated/vendor artifacts, assets/binaries and unrecognized files; it is not an analyzer coverage denominator.",
+            "Tokenizer vocabulary/merges tables (a known tokenizer filename plus a measured token-table line shape) are assets with zero LOC; the same filename without that shape keeps its documentation or configuration category.",
+            "Jupyter notebooks are source code whose LOC counts code-cell lines only; their code is not parsed by language packs.",
+            "Source-code LOC excludes configuration/data, localization catalogs, dependency/project metadata, documentation, generated/vendor artifacts, assets/binaries and unrecognized files; it is not an analyzer coverage denominator.",
             "Dependency lockfiles (exact package-manager lockfile names) stay dependency/project metadata but report LOC 0 in every total, since they are machine-generated.",
         ],
     }
