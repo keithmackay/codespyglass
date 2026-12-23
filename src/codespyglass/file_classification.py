@@ -1,7 +1,8 @@
 """Descriptive file formats and exclusive purpose categories from inventory only.
 
 Filename/path clues do not establish authorship, contents, parser support or
-runtime use. This module never opens a target file or executes project code.
+runtime use. This module never opens a target file or executes project code; the
+only content clues it uses are inventory flags (binary, tokenizer table).
 """
 
 from __future__ import annotations
@@ -471,6 +472,14 @@ class FileClassification:
         return self.category == "third_party" and self.basis == DECLARED_VENDORED_REASON
 
 
+TOKENIZER_TABLE_FORMAT = "Tokenizer vocabulary/merges table"
+TOKENIZER_TABLE_BASIS = (
+    "Known tokenizer filename (merges, vocab, tokenizer.json or bpe_simple_vocab) whose measured "
+    "content is a token table: at least 1,000 nonblank lines, with at least 90% of up to 10,000 "
+    "evenly spaced lines being token, token-pair or token-to-id entries. Machine data, so like a "
+    "binary it adds no LOC; its physical and blank line counts stay in the inventory."
+)
+
 TEST_PARTS = frozenset({"test", "tests", "spec", "specs", "__tests__"})
 TEST_FILENAME_MARKER = re.compile(r"(?:^|[._-])(?:test|spec)(?:[._-]|$)", re.IGNORECASE)
 
@@ -613,6 +622,15 @@ def classify_file(item: FileInventory) -> FileClassification:
         # After the generated/build rules, so build output inside a vendored copy stays
         # generated (and out of dependency scope) like it would anywhere else.
         return result("third_party", DECLARED_VENDORED_REASON)
+    if item.is_tokenizer_table:
+        # A content flag set by inventory; path-only probes (Git churn, folder trees)
+        # never set it, so there the filename's documentation/configuration rule applies.
+        return FileClassification(
+            TOKENIZER_TABLE_FORMAT,
+            "assets_binary",
+            CATEGORY_LABELS["assets_binary"],
+            TOKENIZER_TABLE_BASIS,
+        )
     if item.is_binary or suffix in _ASSET_FORMATS:
         return result(
             "assets_binary",
@@ -779,11 +797,12 @@ def category_classifier_metadata() -> dict[str, Any]:
     return {
         "id": CLASSIFIER_ID,
         "version": CLASSIFIER_VERSION,
-        "method": "Exclusive filename/path/inventory-flag purpose categories and file-format labels; no target file contents are read.",
+        "method": "Exclusive filename/path/inventory-flag purpose categories and file-format labels; the classifier reads no target file contents, only the inventory's binary and tokenizer-table flags.",
         "limitations": [
             "Categories and formats are descriptive heuristics, not verified authorship, runtime use or parser support.",
             "Generated and third-party filename/path conventions take precedence over other purposes. Binary/asset flags precede manifest/documentation/source categories.",
             "Paths declared with --vendored are third-party unless a generated/build convention matches first; the declaration is the user's, not a verified provenance.",
+            "Tokenizer vocabulary/merges tables (a known tokenizer filename plus a measured token-table line shape) are assets with zero LOC; the same filename without that shape keeps its documentation or configuration category.",
             "Source-code LOC excludes configuration/data, dependency/project metadata, documentation, generated/vendor artifacts, assets/binaries and unrecognized files; it is not an analyzer coverage denominator.",
         ],
     }
