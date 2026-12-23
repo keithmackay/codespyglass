@@ -9,17 +9,21 @@ from codespyglass.renderers.markdown_text import table_code
 
 
 def _cell_count(row: str) -> int:
-    """Count GFM table cells: an unescaped ``|`` splits cells, even inside code spans."""
-    body = row.strip().removeprefix("|").removesuffix("|")
-    count, index = 1, 0
-    while index < len(body):
-        if body[index] == "\\":
-            index += 2
-            continue
-        if body[index] == "|":
-            count += 1
-        index += 1
-    return count
+    """Count GFM table cells in a row with leading and trailing pipes.
+
+    GFM's table step splits at every ``|`` except one right after a backslash, however many
+    backslashes come before it, and it does so even inside code spans.
+    """
+    body = row.strip()
+    pipes = sum(1 for i, char in enumerate(body) if char == "|" and (i == 0 or body[i - 1] != "\\"))
+    return pipes - 1
+
+
+def test_cell_counter_follows_the_gfm_pipe_rule():
+    assert _cell_count("| a | b |") == 2
+    assert _cell_count("| `we\\|b` | b |") == 2
+    assert _cell_count("| `a\\\\|b` | b |") == 2
+    assert _cell_count("| `we|b` | b |") == 3
 
 
 def _tables(text: str) -> list[tuple[str, list[str]]]:
