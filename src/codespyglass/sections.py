@@ -38,6 +38,11 @@ SECTIONS = (
         "documentation", "Documentation", "Documentation artifacts and maintenance evidence."
     ),
     ReportSection(
+        "ai-readiness",
+        "AI readiness",
+        "How easy the code is for AI coding agents: agent guides, file sizes, docs, tests and guard rails.",
+    ),
+    ReportSection(
         "architecture",
         "Architecture and operations",
         "Application layers, data, observability and static frontend evidence.",

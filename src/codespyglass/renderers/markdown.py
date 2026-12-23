@@ -29,6 +29,7 @@ from codespyglass.priorities import (
 from codespyglass.renderers.advisory_exceptions import accepted_count, exceptions_markdown
 from codespyglass.renderers.advisory_fixes import fix_text, ready_markdown, relation_text
 from codespyglass.renderers.ai_attribution import render_ai_attribution_markdown
+from codespyglass.renderers.ai_readiness import render_ai_readiness_markdown
 from codespyglass.renderers.composition_formats import (
     FORMAT_GROUPING_DESCRIPTION,
     group_composition_formats,
@@ -39,9 +40,11 @@ from codespyglass.renderers.line_units import LINE_UNITS_NOTE, format_kloc, form
 from codespyglass.renderers.markdown_brief import render_markdown_brief
 from codespyglass.renderers.markdown_text import escape_markdown, inline_code
 from codespyglass.renderers.origin_labels import origin_text
+from codespyglass.renderers.origin_trees import render_vendored_trees_markdown
 from codespyglass.renderers.priority_dashboard import priority_anchor
 from codespyglass.renderers.secrets_crypto import render_secrets_crypto_markdown
 from codespyglass.renderers.sonarqube import render_sonarqube_markdown, sonarqube_block
+from codespyglass.renderers.vendored_candidates import render_vendored_candidates_markdown
 from codespyglass.renderers.work_estimate import work_estimate_markdown
 from codespyglass.run_contact import RunContact, mailto_href
 from codespyglass.sql_dialect_inference import scope_dialect_text
@@ -589,6 +592,8 @@ def render_report(
     work_mix_estimate: Mapping[str, Any] | None = None,
     insights: Mapping[str, Any] | None = None,
     secrets_crypto: Mapping[str, Any] | None = None,
+    vendored_candidates: Sequence[Mapping[str, Any]] = (),
+    ai_readiness: Mapping[str, Any] | None = None,
     folder_selection: Mapping[str, Any] | None = None,
     ai_attribution: Mapping[str, Any] | None = None,
 ) -> str:
@@ -895,8 +900,14 @@ def render_report(
                 f"| {_table_cell(layer)} | {values['files']} | {_table_cell(format_kloc(values['loc']))} |"
             )
     lines.extend(
+        render_vendored_candidates_markdown(
+            vendored_candidates, scan_scope.folder_decisions, cell=_table_cell
+        )
+    )
+    lines.extend(
         render_secrets_crypto_markdown(secrets_crypto, cell=_table_cell, code=_inline_code)
     )
+    lines.extend(render_ai_readiness_markdown(ai_readiness, cell=_table_cell))
     lines.extend(["", "## Findings", ""])
     if findings:
         lines.extend(
@@ -913,6 +924,11 @@ def render_report(
         lines.extend(_finding_lines(findings, MAX_MARKDOWN_EXAMPLES))
     else:
         lines.append("No findings were produced by the enabled analyzers.")
+    lines.extend(
+        render_vendored_trees_markdown(
+            (project_structure or {}).get("vendored_trees"), cell=_table_cell
+        )
+    )
     lines.extend(["", "## Dependency inventory", ""])
     if dependencies:
         lines.extend(["| Ecosystem | Packages |", "|---|---:|"])

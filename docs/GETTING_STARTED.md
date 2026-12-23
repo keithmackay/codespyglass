@@ -26,7 +26,7 @@ CodeSpyglass does not change global operating-system security settings.
 
 The guided launcher first asks which report sections to run: Composition, Code
 quality, Source security, Dependencies and advisories, Licenses, Testing,
-Documentation, Architecture and operations, Repository activity, Contributors,
+Documentation, AI readiness, Architecture and operations, Repository activity, Contributors,
 Website experience, Additional static checks, and two opt-in online features,
 Hosted pull-request flow (`hosted-flow`) and AI review (`ai-review`). Press Enter for the recommended
 code assessment, enter section IDs separated by commas, or enter **all**.
@@ -70,6 +70,14 @@ lockfiles, CI workflows and infrastructure files inside unchecked folders are st
 read by their own checks, the secret review still reads every folder, and Git
 history is not limited by this choice. Your choice is remembered for this folder,
 outside the project, and the report shows what was left out and why.
+Folders that look like copies of upstream projects (a nested licence from another
+copyright holder, a manifest naming another project, vendoring metadata, `git subtree`
+trailers, a single large import and similar local evidence) are marked **possible
+upstream copy** in the same tree, with their evidence. They keep their checkbox until
+you change it; type **suggested** to uncheck them all. A suggested folder you leave
+unchecked is also declared vendored (as with `--vendored`), so it stops counting as
+the team's code in contributor figures too, and the choice is remembered for the next
+run.
 
 You can also drop a folder onto a launcher, or use `codespyglass start PATH` after a
 manual installation. The wizard remembers your last folder and choices on this

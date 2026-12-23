@@ -32,6 +32,7 @@ from codespyglass.renderers.advisory_details import advisory_anchor, render_advi
 from codespyglass.renderers.advisory_exceptions import exceptions_note, render_exceptions
 from codespyglass.renderers.advisory_fixes import render_ready
 from codespyglass.renderers.ai_attribution import render_ai_attribution_html
+from codespyglass.renderers.ai_readiness import render_ai_readiness_html
 from codespyglass.renderers.brief import (
     BRIEF_SCRIPT,
     BRIEF_STYLE,
@@ -52,6 +53,7 @@ from codespyglass.renderers.folder_selection import html_section as folder_selec
 from codespyglass.renderers.json import render_results
 from codespyglass.renderers.line_units import format_kloc, format_line_prose
 from codespyglass.renderers.nearby_details import NEARBY_STYLE, render_nearby_details_script
+from codespyglass.renderers.origin_trees import render_vendored_trees_html
 from codespyglass.renderers.priority_dashboard import (
     PRIORITY_STYLE,
     priority_legend,
@@ -79,6 +81,7 @@ from codespyglass.renderers.system_sections import (
     render_repository_activity,
     render_system_overview,
 )
+from codespyglass.renderers.vendored_candidates import render_vendored_candidates_html
 from codespyglass.report_context import build_report_context
 from codespyglass.report_links import SiblingReportLink
 from codespyglass.run_contact import RunContact, RunContactError, parse_run_contact
@@ -461,6 +464,7 @@ def render_html_report(
     insights: Mapping[str, Any] | None = None,
     sibling_links: Sequence[SiblingReportLink] = (),
     dependency_usage: Mapping[str, Any] | None = None,
+    vendored_candidates: Sequence[Mapping[str, Any]] = (),
 ) -> str:
     """Render summary, descriptive inventory, grouped evidence, and limitations."""
     brief_markup = render_brief(insights) if insights else ""
@@ -764,6 +768,9 @@ def render_html_report(
         render_system_overview(
             project_structure, repository_activity, composition_graph=composition_graph, escape=_e
         ),
+        render_vendored_candidates_html(
+            vendored_candidates, scan_scope.folder_decisions, escape=_e
+        ),
         render_repository_activity(repository_activity, escape=_e),
         render_developer_activity(developer_activity, escape=_e),
         render_ai_attribution_html(saved_header.get("ai_attribution"), escape=_e),
@@ -781,6 +788,8 @@ def render_html_report(
                 resolve_priority_ref(f"finding:{rule_id}") or "#evidence-explorer"
             ),
         ),
+        render_vendored_trees_html(project_structure.get("vendored_trees"), escape=_e),
+        render_ai_readiness_html(saved_header.get("ai_readiness"), escape=_e),
         render_language_scorecards(project_structure, escape=_e),
         render_external_tool_results(external_tool_runs or (), escape=_e),
         render_sonarqube_html(saved_header.get("sonarqube"), escape=_e),

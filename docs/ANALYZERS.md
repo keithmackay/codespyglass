@@ -24,6 +24,24 @@
 | Vulnerability lookup (standard profile) | Preserve OSV-Scanner advisory IDs/aliases, package coordinates, resolved version, supplied affected events, fixed versions, modified date, and severity | Advisory IDs, package coordinates, relative source file, scanner version/mode | Online by default and sends dependency metadata to OSV.dev; offline mode relies on OSV-Scanner's local database. `--minimal` omits it. Range events are not interpreted. |
 | Package license lookup (standard profile) | Preserve OSV-Scanner license identifiers and allowlist violations per package coordinate | Package coordinates, identifiers, relative manifest path | Uses deps.dev in online mode; `--minimal` or `--no-license-scan` omits it. Identifiers require human/legal review. |
 
+## Suggested vendored folders
+
+`vendored_candidates` (`src/codespyglass/vendored_candidates.py`) lists folders that look like copies of upstream projects. It is a heuristic suggestion and never changes a classification; a person declares a folder with `--vendored` or `--exclude`.
+
+| Signal | Strong when | Weak when |
+|---|---|---|
+| `nested_licence` | a licence file names a copyright holder the root licence does not, or the root has no licence | no holder is named, or the root licence names none |
+| `upstream_identity` | a `go.mod` module, `package.json`/`Cargo.toml` repository, `pyproject.toml` project URL or nested Git remote names another owner on a shared host such as GitHub | it names another host, which may be the team's own domain |
+| `vendoring_metadata` | `.vendored-from`; `*-vendor.json`, `UPSTREAM` or `VERSION` naming an upstream URL or commit; or a `git-subtree-dir` commit trailer | a `*-vendor.json` or `UPSTREAM` file names neither |
+| `package_scope` | | an npm scope differs from the repository's own |
+| `import_history` | | at least 90% of 200 or more added lines came in three commits, with little later change; the repository's first commit never counts |
+| `nested_git` | | a `.git` marker sits inside the repository |
+| `project_layout` | | the folder has its own CI configuration and a manifest or licence |
+
+Confidence is high with two strong signals, medium with one strong and one weak, and low with one strong or two weak. One weak signal is not listed. A folder inside a listed one is listed only when its own confidence is higher. Conventional dependency folders and generated files are skipped because they are already classified.
+
+Limits: identity is compared only when the repository has an `origin` remote or a root manifest identity. History is measured only for folders with another signal, over at most 5,000 commits and 45 seconds in total; a gap makes the check `partial` with a reason. At most 50 folders are listed. Repositories side by side in a plain folder are treated as projects, not copies. In a separate report per nested project, a project that is itself a copy is not flagged in its own report; `codespyglass suggest-vendored` or the overall report shows it.
+
 ## Planned analyzer coverage (not implemented yet)
 
 The following capabilities are now in scope for Phase 3 and the shared definitions are in [METRIC_STANDARDS.md](METRIC_STANDARDS.md). Source-level scanner selection and safety constraints are recorded in [SECURITY_ANALYSIS.md](SECURITY_ANALYSIS.md). These rows describe planned work; they must not be read as current CodeSpyglass functionality.

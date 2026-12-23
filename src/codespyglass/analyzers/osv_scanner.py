@@ -6,8 +6,9 @@ import json
 import re
 import shutil
 import subprocess
+from collections import defaultdict
 from collections.abc import Sequence
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any, Literal
 
@@ -55,6 +56,8 @@ class Vulnerability:
     cvss_score: float | None = None
     cvss_vector: str | None = None
     severity_source: str | None = None
+    # Other lockfiles with this same match; the match itself is counted once.
+    other_source_paths: list[str] = field(default_factory=list)
     # The shared classifier's label for the source lockfile: team, vendored, generated
     # or unknown, with its reason. Metadata only; it never removes a match.
     code_origin: str = "unknown"
@@ -593,6 +596,7 @@ def normalize_osv_results(payload: dict[str, Any], root: Path) -> list[Vulnerabi
     from codespyglass.advisory_fixes import affected_intervals, bump_kind, fixed_release
 
     normalized: dict[tuple[str, str, str, str], Vulnerability] = {}
+    sources: dict[tuple[str, str, str, str], set[str]] = defaultdict(set)
     for result in payload.get("results", []):
         if not isinstance(result, dict):
             continue
@@ -653,6 +657,8 @@ def normalize_osv_results(payload: dict[str, Any], root: Path) -> list[Vulnerabi
                     code_origin_reason=lock_reason,
                 )
                 key = (ecosystem, name, version, advisory_id)
+                if source_path:
+                    sources[key].add(source_path)
                 previous = normalized.get(key)
                 if previous is not None and _record_rank(previous) <= _record_rank(record):
                     # A match in a team lockfile is the one the team must act on; a
@@ -660,7 +666,10 @@ def normalize_osv_results(payload: dict[str, Any], root: Path) -> list[Vulnerabi
                     continue
                 normalized[key] = record
     return sorted(
-        normalized.values(),
+        (
+            replace(record, other_source_paths=sorted(sources[key] - {record.source_path or ""}))
+            for key, record in normalized.items()
+        ),
         key=lambda item: (
             item.ecosystem.casefold(),
             item.package.casefold(),

@@ -120,7 +120,9 @@ says so ("these figures cover the newest 4,980 runs over 21 days"); the `window`
 `run_cap`, `run_cap_reached`, `runs_read`, `runs_total`, `covered_days`, `complete: false` and
 `incomplete_reason`. `--hosted-max-seconds N` (default 900, at most 86,400) is a wall-clock budget
 for the hosted stage, counted from when it starts and applied to every provider (GitHub and Azure
-DevOps): when it runs out, groups already read are kept, the group in progress keeps what it read and
+DevOps). Each GitHub group gets an even share of the time left and is `partial` if it reaches it, so
+later groups still run. When the whole budget runs out, groups already read are kept, the group in
+progress keeps what it read and
 is `partial` with the reason, and groups not started are `skipped` with the reason
 (`github.request_budget.stopped_by` is `time`). During a long hosted read CodeSpyglass prints the
 repository label, the group and the requests used to standard error, at most every 30 seconds.
@@ -590,6 +592,8 @@ codespyglass scan PATH --output OUTPUT_DIR
 codespyglass scan PATH --minimal --output OUTPUT_DIR
 # Unattended nested scan: choose system layout and activity presentation
 codespyglass scan PATH --report-layout overall --activity-view aggregate --save-project-preferences --output OUTPUT_DIR
+# List folders that look like upstream copies, with the evidence (local only; changes nothing)
+codespyglass suggest-vendored PATH
 # Folders that are vendored copies of upstream projects: not the team's code, still checked for advisories
 codespyglass scan PATH --vendored upstream-sdk --vendored 'libs/**/flags-service' --output OUTPUT_DIR
 # See which folders feed the code metrics, then decide test, build and vendored folders

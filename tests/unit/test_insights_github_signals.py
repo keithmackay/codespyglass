@@ -9,6 +9,7 @@ with synthetic values. No test makes a network call.
 import copy
 import io
 import json
+import re
 import subprocess
 import urllib.error
 import urllib.parse
@@ -17,6 +18,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from codespyglass.cli import build_parser
+from codespyglass.insights.ado_pipelines import summarize_liveness
 from codespyglass.insights.brief import build_brief
 from codespyglass.insights.brief_pipelines import (
     annotate_ci_evidence,
@@ -27,6 +29,7 @@ from codespyglass.insights.brief_pipelines import (
 from codespyglass.insights.github_signals import (
     ALL_GROUPS,
     GROUPS,
+    _Session,
     classify_pull_checks,
     collect_github_signals,
     summarize_protection,
@@ -1252,10 +1255,32 @@ def test_quiet_workflow_lookups_draw_from_the_budget(tmp_path):
     pipelines = report["github"]["repositories"][0]["groups"]["pipelines"]
     assert pipelines["status"] == "partial" and pipelines["runs"] == 1200
     assert pipelines["reason"] == (
-        "The last run was looked up for 4 of 27 quiet workflows; stopped by the request "
-        "budget (24 requests, --hosted-max-requests)."
+        "Lookup incomplete: the last run was looked up for 4 of 27 workflows with no run among "
+        "those read; stopped by the request budget (24 requests, --hosted-max-requests)."
     )
     assert pipelines["log_retention_days"] is None  # optional, not requested once stopped
+    # The 23 workflows never looked up are unknown: not silent, not "never ran".
+    live = pipelines["liveness"]
+    assert live["unchecked"] == 23 and live["never_ran"] == 3
+    assert _facts(report)["pipelines"]["never_ran"] == 3
+    signal = next(s for s in pipeline_signals(report) if "no longer run" in s.title)
+    assert (
+        "The last run of 23 more workflow(s) could not be looked up before collection stopped, "
+        "so they are not counted either way." in signal.detail
+    )
+
+
+def test_unchecked_workflows_never_read_as_every_pipeline_ran_recently():
+    today = NOW.date()
+    files = {1: True, 2: True, 3: True, 4: False}
+    live = summarize_liveness(files, {1: today}, today, 90, unchecked=2)
+    assert (live["silent"], live["never_ran"], live["unchecked"]) == (0, 0, 2)
+    whole = summarize_liveness(files, {1: today}, today, 90)
+    assert whole["never_ran"] == 2 and "unchecked" not in whole
+    hosted = _github()
+    repository = hosted["github"]["repositories"][0]
+    repository.setdefault("groups", {})["pipelines"] = {"status": "partial", "liveness": live}
+    assert not any("pipeline" in s.title for s in pipeline_signals(hosted))
 
 
 def test_flow_requests_share_the_budget(tmp_path):
@@ -2503,12 +2528,69 @@ def test_run_cap_below_the_total_is_not_reached_when_the_window_fits(tmp_path):
     assert window["runs_read"] == 2500
 
 
+def test_a_slow_group_stops_at_its_share_and_later_groups_still_run(tmp_path):
+    # Every GitHub request takes 10 seconds and the workflow runs alone need over 160 seconds.
+    report = _limited(
+        tmp_path, BusyGitHub(quiet=0), groups=("pipelines", "deploys", "governance"),
+        clock=_Clock(step=10.0), max_seconds=300,
+    )  # fmt: skip
+    groups = report["github"]["repositories"][0]["groups"]
+    assert groups["pipelines"]["status"] == "partial"
+    # The reason gives the time really used against the share, not only the whole budget.
+    assert re.search(
+        r"stopped by this group's share of the time budget \(used \d+ of its \d+ seconds; "
+        r"\d+ of 300 seconds used overall, --hosted-max-seconds\)",
+        groups["pipelines"]["reason"],
+    )
+    assert groups["deploys"]["status"] == groups["governance"]["status"] == "completed"
+    # Collection as a whole was not stopped: the budget had time left.
+    assert report["github"]["request_budget"]["stopped_by"] is None
+
+
+def test_unused_time_passes_to_the_groups_after_it():
+    clock = _Clock()
+    session = _Session(TOKEN, lambda *_: {}, max_seconds=300, clock=clock)
+    session.begin_group(3)
+    assert session.limit_seconds == 100
+    clock.now += 20
+    session.end_group()
+    session.begin_group(2)
+    assert session.limit_seconds == 160  # 20 used, then half of the 280 left
+    clock.now += 140
+    assert session.time_up() and session.share_spent()
+    session.end_group()
+    assert not session.stopped
+    session.begin_group(1)
+    assert session.limit_seconds == 300
+    clock.now += 140
+    assert session.time_up() and not session.share_spent()
+    session.end_group()
+    assert session.stop == "time"  # a spent budget stays stopped
+
+
+def test_shared_pull_request_list_names_the_group_whose_share_ran_out(tmp_path):
+    report = _limited(
+        tmp_path, BusyGitHub(quiet=0, pull_pages=6), groups=("pr-checks", "reviews"),
+        clock=_Clock(step=10.0), max_seconds=60,
+    )  # fmt: skip
+    groups = report["github"]["repositories"][0]["groups"]
+    for name in ("pr-checks", "reviews"):
+        assert "the pr-checks group's share of the time budget" in groups[name]["reason"]
+
+
 def test_time_budget_keeps_read_groups_and_skips_the_rest_with_reasons(tmp_path):
-    # Every GitHub request takes 10 seconds; the budget of 200 seconds runs out while the
-    # workflow runs are read.
-    clock = _Clock(step=10.0)
+    # Every GitHub request takes 10 seconds, until one slow answer while the workflow runs are
+    # read uses up the whole budget.
+    clock = _Clock(step=2.0)
     lines = []
-    fake = BusyGitHub(quiet=0)
+
+    class SlowRuns(BusyGitHub):
+        def _meta(self):
+            if len(self.calls) == 20:
+                clock.now += 300
+            return super()._meta()
+
+    fake = SlowRuns(quiet=0)
     report = _limited(
         tmp_path, fake, groups=("branch-policies", "pipelines", "pr-checks", "governance"),
         clock=clock, lines=lines, max_seconds=200,
