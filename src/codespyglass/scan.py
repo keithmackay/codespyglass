@@ -44,6 +44,7 @@ from codespyglass.analyzers.frontend_accessibility import analyze_frontend_acces
 from codespyglass.analyzers.git_history import analyze_git_history_detail
 from codespyglass.analyzers.inventory import FileInventory, inventory_file
 from codespyglass.analyzers.license_files import analyze_license_files
+from codespyglass.analyzers.notebook import notebook_inventory_note
 from codespyglass.analyzers.observability import analyze_observability_standards
 from codespyglass.analyzers.osv_scanner import (
     DEFAULT_LOOKUP_TIMEOUT_SECONDS,
@@ -90,6 +91,7 @@ from codespyglass.discovery import (
     folder_filter,
     relative_exclusions,
 )
+from codespyglass.file_classification import without_lockfile_loc
 from codespyglass.folder_selection import (
     CONTRACT_VERSION as FOLDER_SELECTION_CONTRACT_VERSION,
 )
@@ -108,7 +110,12 @@ from codespyglass.languages.runner import (
     analyze_language_bundle,
     analyzer_statuses,
 )
-from codespyglass.languages.source_origin import declared_vendored_paths
+from codespyglass.languages.source_origin import (
+    declared_vendored_paths,
+    generated_bundle_paths,
+    generated_bundles_scope,
+    record_generated_bundles,
+)
 from codespyglass.models import (
     AnalyzerState,
     AnalyzerStatus,
@@ -122,6 +129,7 @@ from codespyglass.optional_tools import (
     DEFAULT_TOOL_MAX_FILES,
     validate_tool_limits,
 )
+from codespyglass.orm_snapshots import without_schema_snapshot_loc
 from codespyglass.priorities import build_priority_assessments, refresh_exposed_secrets
 from codespyglass.reachability_tools import relevant_reachability_tools
 from codespyglass.remediation import build_remediation_plan
@@ -180,7 +188,7 @@ def _with_declared_vendored(scan: Callable[P, None]) -> Callable[P, None]:
     @wraps(scan)
     def run(*args: P.args, **kwargs: P.kwargs) -> None:
         patterns = signature.bind(*args, **kwargs).arguments.get("vendored", ())
-        with declared_vendored_paths(tuple(patterns)):
+        with declared_vendored_paths(tuple(patterns)), generated_bundles_scope():
             scan(*args, **kwargs)
 
     return run
@@ -189,6 +197,27 @@ def _with_declared_vendored(scan: Callable[P, None]) -> Callable[P, None]:
 _EXTERNAL_ATTRIBUTION = (
     "Optional upstream evidence is attributed separately from CodeSpyglass metric ratings."
 )
+
+
+def _warn_incomplete_lookups(result: OsvScanResult, include_licenses: bool) -> None:
+    """Print a stderr warning when a dependency lookup ended partial (#195).
+
+    The report records the same partial state; the warning makes a timed-out or
+    failed lookup visible in the console and in any captured scan log as well.
+    The messages are composed by the OSV adapter and contain no scanner output.
+    """
+    if result.status == "partial":
+        print(
+            "codespyglass: warning: vulnerability lookup is incomplete: "
+            + (result.message or "OSV-Scanner did not complete."),
+            file=sys.stderr,
+        )
+    if include_licenses and result.license_status == "partial":
+        print(
+            "codespyglass: warning: package-license lookup is incomplete: "
+            + (result.license_message or "license metadata is partial."),
+            file=sys.stderr,
+        )
 
 
 def _external_status_message(run: Mapping[str, Any]) -> str:
@@ -473,10 +502,12 @@ def collect_inventory(
     resolved_root = root.resolve()
     for discovered in files:
         try:
-            inventory.append(inventory_file(discovered.path, resolved_root))
+            # Lockfiles keep their row but add no LOC (#194).
+            inventory.append(without_lockfile_loc(inventory_file(discovered.path, resolved_root)))
         except OSError:
             unreadable.append(discovered.relative_path)
-    return inventory, unreadable
+    # Generated ORM schema snapshots keep their row but add no LOC (#205).
+    return [without_schema_snapshot_loc(item) for item in inventory], unreadable
 
 
 @_with_declared_vendored
@@ -831,6 +862,11 @@ def write_scan(
     # holds checked folders only and feeds the code metrics. CI and infrastructure
     # files from unchecked folders still reach their purpose-built language checks.
     all_items, all_unreadable_files = inventory_result
+    # Compiled and minified bundles (a sibling source map, or minified line lengths)
+    # count as generated from here on, like path-named build output.
+    record_generated_bundles(
+        generated_bundle_paths((item.path, item.bytes, item.total_lines) for item in all_items)
+    )
     retained_items: list[FileInventory] = []
     if folder_selection is None:
         items, unreadable_files = all_items, all_unreadable_files
@@ -1327,6 +1363,7 @@ def write_scan(
         )
     )
     vulnerability_result, vulnerability_error, vulnerability_failure = vulnerability_run
+    _warn_incomplete_lookups(vulnerability_result, include_package_licenses)
     exceptions = ExceptionOutcome(vulnerability_result.vulnerabilities)
     exceptions_error: AnalyzerStatus | None = None
     exceptions_failure: Finding | None = None
@@ -1444,7 +1481,8 @@ def write_scan(
                 "file(s) could not be read and are omitted from the inventory."
                 if unreadable_files
                 else f"{len(items)} file(s) inventoried."
-            ),
+            )
+            + notebook_inventory_note((item.path, item.loc_basis) for item in items),
         ),
         suggestions_error
         or AnalyzerStatus(
@@ -1578,7 +1616,13 @@ def write_scan(
             else "skipped",
             message=(
                 vulnerability_result.license_message
-                or vulnerability_result.message
+                # The license lookup has its own status since #195; inherit the advisory
+                # message only from results that carry no license state of their own.
+                or (
+                    vulnerability_result.message
+                    if vulnerability_result.license_status is None
+                    else None
+                )
                 or f"{len(vulnerability_result.licenses)} record(s) from deps.dev via OSV-Scanner."
                 if include_package_licenses
                 else "Package-license lookup was omitted by the selected scan profile or flag."

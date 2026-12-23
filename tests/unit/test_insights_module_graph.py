@@ -2,6 +2,8 @@ import json
 
 import pytest
 
+from codespyglass.analyzers.inventory import FileInventory
+from codespyglass.file_classification import classify_file
 from codespyglass.insights.brief import structure_signals
 from codespyglass.insights.module_graph import (
     _cycles,
@@ -263,3 +265,37 @@ def test_production_imports_of_a_tooling_folder_are_a_layering_note_not_a_cycle(
     flow = next(s for s in signals if s.area == "architecture")
     assert "layering note, not graded" in flow.detail
     assert any("layering note" in example["detail"] for example in flow.examples)
+
+
+def test_import_type_from_a_declaration_file_resolves_inside_the_project(tmp_path):
+    files = _project(
+        tmp_path,
+        {
+            "web/src/pages/home.ts": "import type { T } from '../types/shapes';\n",
+            "web/src/types/shapes.d.ts": "export type T = number;\n",
+        },
+    )
+    for row in files:
+        row["file_category"] = classify_file(FileInventory(row["path"], "", 1, 0, 0, 1)).category
+    assert {row["file_category"] for row in files} == {"source_code", "type_declarations"}
+    graph = build_module_graph(tmp_path, files, STRUCTURE)
+    assert ("web/src/pages", "web/src/types") in _edges(graph)
+    assert graph["status"] == "completed"
+
+
+def test_flow_library_definitions_do_not_make_the_graph_partial(tmp_path):
+    files = _project(
+        tmp_path,
+        {
+            "web/src/lib/a.js": "export const a = 1;\n",
+            "web/src/lib/a.js.flow": "declare export var a: number;\n",
+        },
+    )
+    for row in files:
+        row["file_category"] = classify_file(FileInventory(row["path"], "", 1, 0, 0, 1)).category
+    assert {row["path"]: row["file_category"] for row in files}["web/src/lib/a.js.flow"] == (
+        "type_declarations"
+    )
+    graph = build_module_graph(tmp_path, files, STRUCTURE)
+    assert graph["status"] == "completed"
+    assert graph["coverage"]["files_unsupported_language"] == 0

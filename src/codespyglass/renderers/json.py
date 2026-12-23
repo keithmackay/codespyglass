@@ -117,8 +117,14 @@ def render_results(
         "dependencies": [item.to_dict() for item in dependencies],
         "vulnerabilities": [item.to_dict() for item in vulnerabilities],
         "vulnerability_origin_counts": {
-            "first_party": sum(not item.vendored for item in vulnerabilities),
+            "first_party": sum(item.origin == "first_party" for item in vulnerabilities),
             "vendored": sum(item.vendored for item in vulnerabilities),
+        },
+        # Fixture and archived lockfiles (a folder-name heuristic) are listed, not graded.
+        "vulnerability_grading_counts": {
+            "graded": sum(not item.non_production for item in vulnerabilities),
+            "fixture": sum(item.origin == "fixture" for item in vulnerabilities),
+            "archived": sum(item.origin == "archived" for item in vulnerabilities),
         },
         # Every match counts; this splits the same total by the lockfile's origin label.
         "vulnerability_code_origin_counts": {
@@ -168,6 +174,7 @@ def render_results(
                 "total_lines": item.total_lines,
                 "bytes": item.bytes,
                 "is_binary": item.is_binary,
+                **({"loc_basis": item.loc_basis} if item.loc_basis else {}),
                 **classification_fields(item),
             }
             for item in items

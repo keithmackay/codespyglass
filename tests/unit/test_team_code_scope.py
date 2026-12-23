@@ -169,11 +169,11 @@ def test_totals_grades_and_examples_leave_out_generated_and_vendored_code(scanne
 def test_analyzer_messages_count_what_was_not_graded(scanned):
     analyzers = {row["name"]: row for row in scanned["analyzers"]}
     assert (
-        "more Python file(s) in generated, vendored or test-fixture code"
+        "more Python file(s) in generated, vendored, test-fixture or type-declaration code"
         in analyzers["complexity"]["message"]
     )
     assert (
-        "more file(s) in generated, vendored or test-fixture code"
+        "more file(s) in generated, vendored, test-fixture or type-declaration code"
         in analyzers["data_layer"]["message"]
     )
 

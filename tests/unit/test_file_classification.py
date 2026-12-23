@@ -139,7 +139,8 @@ def test_unbounded_or_outside_paths_are_kept_unrecognized_without_io(path):
 def test_categories_partition_all_files_and_reconcile_loc_bytes_and_denominators():
     items = [
         file("src/main.py", "Python", 20),
-        file("settings.json", loc=10),
+        file("settings.json", loc=6),
+        file("locales/en.json", loc=4),
         file("package-lock.json", loc=30),
         file("README.md", loc=5),
         file("obj/project.assets.json", loc=15),
@@ -147,6 +148,7 @@ def test_categories_partition_all_files_and_reconcile_loc_bytes_and_denominators
         file("assets/logo.png", loc=0, binary=True),
         file("custom.opaque", loc=12),
         file("pkg/testdata/case.go", "Go", 0),
+        file("types/global.d.ts", "TypeScript", 0),
     ]
     rows = aggregate_file_categories(items, system_loc=200)
     assert {row["category"] for row in rows} == set(CATEGORY_LABELS)
@@ -165,7 +167,7 @@ def test_categories_partition_all_files_and_reconcile_loc_bytes_and_denominators
 def test_metadata_states_descriptive_method_and_coverage_limitations():
     metadata = category_classifier_metadata()
     assert metadata["id"] == "codespyglass.file-classification"
-    assert metadata["version"] == "1.1"
+    assert metadata["version"] == "1.2"
     assert "no target file contents" in metadata["method"]
     assert any("not an analyzer coverage denominator" in value for value in metadata["limitations"])
 
@@ -231,6 +233,64 @@ def test_nearby_pnpm_names_do_not_expand_the_reviewed_lockfile_pattern(path):
     assert classify_file(file(path)).category != "dependency_metadata"
 
 
+# Issue #214: docs/images under ``doc/specs`` were test files; ``ut_*``/``*Tests.cpp`` were not.
+@pytest.mark.parametrize(
+    "path",
+    [
+        "src/host/ut_host/ScreenBufferTests.cpp",
+        "src/terminal/adapter/ut_adapter/adapterTest.cpp",
+        "src/buffer/out/ut_textbuffer/ReflowTests.cpp",
+        "src/cascadia/ut_app/FzfTests.cpp",
+        "src/UT_Host/helpers.h",
+        "src/parser/ut_parser.cpp",
+        "lib/ParserTests.h",
+        "lib/ParserTest.cs",
+        "lib/parser_test.cc",
+        "lib/parser-unittest.cpp",
+        "lib/Tests.cs",
+        "lib\\ut_win\\Win32Tests.cpp",
+        "tests/test_core.py",
+        "spec/models/user_spec.rb",
+        "app/specs/widget.ts",
+    ],
+)
+def test_c_family_unit_tests_and_existing_conventions_are_test_source_files(path):
+    from codespyglass.file_classification import TEST_PATH, is_test_path, is_test_source_path
+
+    assert is_test_path(path) and is_test_source_path(path), path
+    assert TEST_PATH.search(path.replace("\\", "/")), path
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        # Design specs, diagrams and drawings under a documentation folder.
+        "doc/specs/#1043 - Set the initial position/spec.md",
+        "doc/specs/#11000 - Marks/ftcs-diagram.png",
+        "doc/specs/#1235 - connector/images/azProf.png",
+        "Docs/Specs/drawing.vsdx",
+        "docs/api/spec/example_test.py",
+        "documentation/spec/ParserTests.cpp",
+        # Names that only resemble the conventions.
+        "src/utils.cpp",
+        "src/output.c",
+        "src/output_dir/main.cpp",
+        "src/shortcut_keys.cpp",
+        "src/layout_ut_helper.cpp",
+        "src/Latest.cpp",
+        "src/Contest.cs",
+        "src/LATEST.H",
+        "src/protest.java",
+    ],
+)
+def test_docs_spec_folders_and_lookalike_names_are_not_test_paths(path):
+    from codespyglass.file_classification import TEST_PATH, is_test_path, is_test_source_path
+
+    assert not is_test_path(path), path
+    assert not is_test_source_path(path), path
+    assert not TEST_PATH.search(path), path
+
+
 @pytest.mark.parametrize(
     "path",
     [
@@ -252,6 +312,23 @@ def test_test_data_folders_are_fixtures_not_team_code(path):
     assert "test-data folder" in selected.basis
     assert counts_as_team_code(path) is False
     assert code_origin(path) == ("team", selected.basis)
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "tests/fixtures/data.json",
+        "spec/diagram.png",
+        "src/host/ut_host/README.md",
+        "src/host/ut_host/testdata.gif",
+        "__tests__/snapshot.snap",
+    ],
+)
+def test_non_code_files_in_test_folders_are_path_clues_but_not_test_source_files(path):
+    from codespyglass.file_classification import is_test_path, is_test_source_path
+
+    assert is_test_path(path)
+    assert not is_test_source_path(path)
 
 
 @pytest.mark.parametrize(
@@ -286,3 +363,28 @@ def test_test_class_suffix_needs_a_capital_test_word(path, expected):
     from codespyglass.file_classification import is_test_path
 
     assert is_test_path(path) is expected
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "packages/excalidraw/tests/__snapshots__/history.test.tsx.snap",
+        "src/__snapshots__/Button.test.js.snap",
+        "crates/parser/tests/snapshots/parser__expr.snap",
+        "crates/parser/tests/snapshots/parser__expr.snap.new",
+        "turbopack/tests/analyzer/graph/react-dom/resolved-effects.snapshot",
+        "web/__snapshots__/page.html",
+    ],
+)
+def test_test_snapshots_are_generated_not_unrecognized_source(path):
+    """#199: 51,685 snapshot lines read as `Unrecognized`, the #2 format on excalidraw."""
+    result = classify_file(file(path, loc=23_420))
+    assert result.category == "generated_build"
+    assert result.file_format == "Test snapshot"
+    assert "Test snapshot" in result.basis
+
+
+def test_a_binary_snap_package_is_not_a_test_snapshot():
+    assert classify_file(file("dist/app_1.0_amd64.snap", binary=True)).file_format != (
+        "Test snapshot"
+    )
