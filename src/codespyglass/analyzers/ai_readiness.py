@@ -621,8 +621,9 @@ def _change_coupling(
         f"At most {HOTSPOT_MET_SHARE:.0%} of commits touch the top 1% of changed source files "
         f"(partial credit up to {HOTSPOT_PARTIAL_SHARE:.0%}), and no cross-module co-change "
         f"pairs with a support of {COUPLING_SUPPORT} or more commits and a confidence of "
-        f"{COUPLING_CONFIDENCE:.0%} or more (partial credit for up to 3 pairs). Commits that "
-        f"change more than {MASS_COMMIT_FILES} source files are ignored."
+        f"{COUPLING_CONFIDENCE:.0%} or more (partial credit for up to 3 pairs). Test files "
+        f"are left out, and commits that change more than {MASS_COMMIT_FILES} non-test "
+        "source files are ignored."
     )
     if not git_history:
         return _signal(
