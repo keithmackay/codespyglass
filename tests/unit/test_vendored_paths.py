@@ -428,3 +428,13 @@ def test_subproject_reports_receive_vendored_globs_rerooted(tmp_path):
     categories = {row["path"]: row["file_category"] for row in reports["api"]["files"]}
     assert categories == {"main.py": "source_code", "upstream/lib.py": "third_party"}
     assert reports["web"]["scope"]["vendored_patterns"] == []
+
+
+def test_top_level_deps_subfolders_are_third_party_without_a_declaration():
+    # nodejs/node layout (issue #208): vendored upstream projects under deps/NAME/.
+    vendored = _classify("deps/openssl/openssl/crypto/aes/aes_core.c")
+    assert vendored.category == "third_party"
+    assert not vendored.declared_vendored
+    assert "heuristic" in vendored.basis
+    for path in ("deps.py", "deps/build.py", "src/deps/resolver.py", "app/deps/x/y.go"):
+        assert _classify(path).category == "source_code", path

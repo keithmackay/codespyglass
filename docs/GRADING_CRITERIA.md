@@ -30,9 +30,11 @@ These grade repository-level evidence (dependencies, tests, CI, documentation, s
 |---|---|
 | A | The advisory lookup completed and returned no matches for the inventoried scope. |
 | B | Only low-severity advisory matches remain. |
-| C | No critical/high match; a medium/moderate or unknown-severity advisory matches. |
-| D | No critical match; at least one published high-severity advisory matches. |
+| C | No critical/high or unrated match; a medium/moderate-severity advisory matches. |
+| D | No critical match; at least one published high-severity or unrated advisory matches. |
 | F | At least one published critical-severity advisory matches an inventoried package version. |
+
+A match whose advisory names no fixed release counts one level less severe than its severity (a critical one as high, down to low), so fixable matches left unfixed weigh more. Malicious packages, matches with no severity and matches whose fix could not be identified keep their full weight.
 
 ### Package license visibility (`dependencies.license_visibility`)
 
@@ -88,10 +90,10 @@ These grade repository-level evidence (dependencies, tests, CI, documentation, s
 
 | Grade | Criterion |
 |---|---|
-| A | The working tree and all reachable Git history were scanned with no candidate; the named rules do not detect every credential format. |
-| B | Only test, example or placeholder candidates remain, or the working tree is clean but Git history was not fully scanned. |
-| C | Only heuristic candidates (secret-named literals or high-entropy values) or medium-severity confirmed formats remain outside test, example and placeholder use. |
-| D | A live-looking credential matches another confirmed token, URL-credential or connection-string format. |
+| A | The working tree and all reachable Git history were scanned with no candidate beyond values merely named like a secret; the named rules do not detect every credential format. |
+| B | No confirmed credential was found: only random-looking values to check, development defaults or test, example or placeholder candidates remain, or the working tree is clean but Git history was not fully scanned. |
+| C | Only passwords in connection addresses or medium-severity confirmed formats, such as a JSON Web Token or an encrypted private key, remain outside test, example, placeholder and development-default use. |
+| D | A live-looking credential matches another confirmed token or key format. |
 | F | A live-looking private key or cloud credential matches a confirmed key format in the working tree or scanned Git history; a match is not proof the credential is valid. |
 
 ### Cryptography at risk (`security.cryptography`)
@@ -155,7 +157,7 @@ Four metrics depend on the language: complicated functions, long functions and d
 
 #### Graded metrics
 
-Function metrics are graded from the highest value found in project source (generated, vendored and unknown-origin files are excluded). A or B needs complete parsing of every applicable file.
+Function metrics are graded from the highest value found in project source (generated, vendored and unknown-origin files are excluded, and so are test files, whose functions stay in the function evidence but do not grade production code health). A or B needs complete parsing of every applicable file.
 
 | Grade | Complicated functions (`maintainability.branching`) | Long functions (`maintainability.function_length`) | Deeply nested logic (`maintainability.nesting`) |
 |---|---|---|---|
@@ -192,7 +194,7 @@ A match on a medium-severity rule gives C (candidates need contextual review). A
 
 #### Graded metrics
 
-Function metrics are graded from the highest value found in project source (generated, vendored and unknown-origin files are excluded). A or B needs complete parsing of every applicable file.
+Function metrics are graded from the highest value found in project source (generated, vendored and unknown-origin files are excluded, and so are test files, whose functions stay in the function evidence but do not grade production code health). A or B needs complete parsing of every applicable file.
 
 | Grade | Complicated functions (`maintainability.branching`) | Long functions (`maintainability.function_length`) | Deeply nested logic (`maintainability.nesting`) |
 |---|---|---|---|
@@ -231,7 +233,7 @@ A match on a medium-severity rule gives C (candidates need contextual review). A
 
 #### Graded metrics
 
-Function metrics are graded from the highest value found in project source (generated, vendored and unknown-origin files are excluded). A or B needs complete parsing of every applicable file.
+Function metrics are graded from the highest value found in project source (generated, vendored and unknown-origin files are excluded, and so are test files, whose functions stay in the function evidence but do not grade production code health). A or B needs complete parsing of every applicable file.
 
 | Grade | Complicated functions (`maintainability.branching`) | Long functions (`maintainability.function_length`) | Deeply nested logic (`maintainability.nesting`) |
 |---|---|---|---|
@@ -270,7 +272,7 @@ A match on a medium-severity rule gives C (candidates need contextual review). A
 
 #### Graded metrics
 
-Function metrics are graded from the highest value found in project source (generated, vendored and unknown-origin files are excluded). A or B needs complete parsing of every applicable file.
+Function metrics are graded from the highest value found in project source (generated, vendored and unknown-origin files are excluded, and so are test files, whose functions stay in the function evidence but do not grade production code health). A or B needs complete parsing of every applicable file.
 
 | Grade | Complicated functions (`maintainability.branching`) | Long functions (`maintainability.function_length`) | Deeply nested logic (`maintainability.nesting`) |
 |---|---|---|---|
@@ -309,7 +311,7 @@ A match on a medium-severity rule gives C (candidates need contextual review). A
 
 #### Graded metrics
 
-Function metrics are graded from the highest value found in project source (generated, vendored and unknown-origin files are excluded). A or B needs complete parsing of every applicable file.
+Function metrics are graded from the highest value found in project source (generated, vendored and unknown-origin files are excluded, and so are test files, whose functions stay in the function evidence but do not grade production code health). A or B needs complete parsing of every applicable file.
 
 | Grade | Complicated functions (`maintainability.branching`) | Long functions (`maintainability.function_length`) | Deeply nested logic (`maintainability.nesting`) |
 |---|---|---|---|
@@ -347,7 +349,7 @@ A match on a medium-severity rule gives C (candidates need contextual review). A
 
 #### Graded metrics
 
-Function metrics are graded from the highest value found in project source (generated, vendored and unknown-origin files are excluded). A or B needs complete parsing of every applicable file.
+Function metrics are graded from the highest value found in project source (generated, vendored and unknown-origin files are excluded, and so are test files, whose functions stay in the function evidence but do not grade production code health). A or B needs complete parsing of every applicable file.
 
 | Grade | Complicated functions (`maintainability.branching`) | Long functions (`maintainability.function_length`) | Deeply nested logic (`maintainability.nesting`) |
 |---|---|---|---|
@@ -386,7 +388,7 @@ A match on a medium-severity rule gives C (candidates need contextual review). A
 
 #### Graded metrics
 
-Function metrics are graded from the highest value found in project source (generated, vendored and unknown-origin files are excluded). A or B needs complete parsing of every applicable file.
+Function metrics are graded from the highest value found in project source (generated, vendored and unknown-origin files are excluded, and so are test files, whose functions stay in the function evidence but do not grade production code health). A or B needs complete parsing of every applicable file.
 
 | Grade | Complicated functions (`maintainability.branching`) | Long functions (`maintainability.function_length`) | Deeply nested logic (`maintainability.nesting`) |
 |---|---|---|---|
@@ -425,7 +427,7 @@ A match on a medium-severity rule gives C (candidates need contextual review). A
 
 #### Graded metrics
 
-Function metrics are graded from the highest value found in project source (generated, vendored and unknown-origin files are excluded). A or B needs complete parsing of every applicable file.
+Function metrics are graded from the highest value found in project source (generated, vendored and unknown-origin files are excluded, and so are test files, whose functions stay in the function evidence but do not grade production code health). A or B needs complete parsing of every applicable file.
 
 | Grade | Complicated functions (`maintainability.branching`) | Long functions (`maintainability.function_length`) | Deeply nested logic (`maintainability.nesting`) |
 |---|---|---|---|
@@ -462,7 +464,7 @@ A match on a medium-severity rule gives C (candidates need contextual review). A
 
 #### Graded metrics
 
-Function metrics are graded from the highest value found in project source (generated, vendored and unknown-origin files are excluded). A or B needs complete parsing of every applicable file.
+Function metrics are graded from the highest value found in project source (generated, vendored and unknown-origin files are excluded, and so are test files, whose functions stay in the function evidence but do not grade production code health). A or B needs complete parsing of every applicable file.
 
 | Grade | Complicated functions (`maintainability.branching`) | Long functions (`maintainability.function_length`) | Deeply nested logic (`maintainability.nesting`) |
 |---|---|---|---|
@@ -501,7 +503,7 @@ A match on a medium-severity rule gives C (candidates need contextual review). A
 
 #### Graded metrics
 
-Function metrics are graded from the highest value found in project source (generated, vendored and unknown-origin files are excluded). A or B needs complete parsing of every applicable file.
+Function metrics are graded from the highest value found in project source (generated, vendored and unknown-origin files are excluded, and so are test files, whose functions stay in the function evidence but do not grade production code health). A or B needs complete parsing of every applicable file.
 
 | Grade | Complicated functions (`maintainability.branching`) | Long functions (`maintainability.function_length`) | Deeply nested logic (`maintainability.nesting`) |
 |---|---|---|---|
@@ -538,7 +540,7 @@ A match on a medium-severity rule gives C (candidates need contextual review). A
 
 #### Graded metrics
 
-Function metrics are graded from the highest value found in project source (generated, vendored and unknown-origin files are excluded). A or B needs complete parsing of every applicable file.
+Function metrics are graded from the highest value found in project source (generated, vendored and unknown-origin files are excluded, and so are test files, whose functions stay in the function evidence but do not grade production code health). A or B needs complete parsing of every applicable file.
 
 | Grade | Complicated functions (`maintainability.branching`) | Long functions (`maintainability.function_length`) | Deeply nested logic (`maintainability.nesting`) |
 |---|---|---|---|
@@ -582,7 +584,7 @@ A match on a medium-severity rule gives C (candidates need contextual review). A
 
 #### Graded metrics
 
-Function metrics are graded from the highest value found in project source (generated, vendored and unknown-origin files are excluded). A or B needs complete parsing of every applicable file.
+Function metrics are graded from the highest value found in project source (generated, vendored and unknown-origin files are excluded, and so are test files, whose functions stay in the function evidence but do not grade production code health). A or B needs complete parsing of every applicable file.
 
 | Grade | Complicated functions (`maintainability.branching`) | Long functions (`maintainability.function_length`) | Deeply nested logic (`maintainability.nesting`) |
 |---|---|---|---|
@@ -619,7 +621,7 @@ A match on a medium-severity rule gives C (candidates need contextual review). A
 
 #### Graded metrics
 
-Function metrics are graded from the highest value found in project source (generated, vendored and unknown-origin files are excluded). A or B needs complete parsing of every applicable file.
+Function metrics are graded from the highest value found in project source (generated, vendored and unknown-origin files are excluded, and so are test files, whose functions stay in the function evidence but do not grade production code health). A or B needs complete parsing of every applicable file.
 
 | Grade | Complicated functions (`maintainability.branching`) | Long functions (`maintainability.function_length`) | Deeply nested logic (`maintainability.nesting`) |
 |---|---|---|---|
@@ -657,7 +659,7 @@ Every rule here is low severity, so a match alone gives B (low-severity review c
 
 #### Graded metrics
 
-Function metrics are graded from the highest value found in project source (generated, vendored and unknown-origin files are excluded). A or B needs complete parsing of every applicable file.
+Function metrics are graded from the highest value found in project source (generated, vendored and unknown-origin files are excluded, and so are test files, whose functions stay in the function evidence but do not grade production code health). A or B needs complete parsing of every applicable file.
 
 | Grade | Complicated functions (`maintainability.branching`) | Long functions (`maintainability.function_length`) | Deeply nested logic (`maintainability.nesting`) |
 |---|---|---|---|
@@ -725,7 +727,7 @@ A match on a medium-severity rule gives C (candidates need contextual review). A
 
 #### Graded metrics
 
-Function metrics are graded from the highest value found in project source (generated, vendored and unknown-origin files are excluded). A or B needs complete parsing of every applicable file.
+Function metrics are graded from the highest value found in project source (generated, vendored and unknown-origin files are excluded, and so are test files, whose functions stay in the function evidence but do not grade production code health). A or B needs complete parsing of every applicable file.
 
 | Grade | Complicated functions (`maintainability.branching`) | Long functions (`maintainability.function_length`) | Deeply nested logic (`maintainability.nesting`) |
 |---|---|---|---|
@@ -974,7 +976,7 @@ These signals come from Git history, hosted pull-request and issue data, Azure D
 
 | Signal | Grade | Condition | Notes |
 |---|---|---|---|
-| Open critical or high-severity security alerts | D | At least one open critical alert or open secret-scanning alert, or an open high-severity alert older than 30 days (GitHub only; Azure DevOps alert age is not read). | Azure DevOps Advanced Security (Read), or GitHub Dependabot, code scanning and secret scanning alerts (Read), only where the scanner is enabled; not enabled is never graded here. On GitHub only alerts in application code count (Dependabot: runtime or unknown scope); alerts in tests, scripts and tooling, generated and vendored or third-party code are reported separately and never graded. |
+| Open critical or high-severity security alerts | D | At least one open critical alert or open secret-scanning alert, or an open high-severity alert older than 30 days (GitHub only; Azure DevOps alert age is not read). | Azure DevOps Advanced Security (Read), or GitHub Dependabot, code scanning and secret scanning alerts (Read), only where the scanner is enabled; not enabled is never graded here. On GitHub only alerts in application code count (Dependabot: runtime or unknown scope); alerts in tests, scripts and tooling, generated and vendored or third-party code are reported separately and never graded. Secret-scanning alerts from custom patterns, which match text an organisation defined, are counted separately and never graded. |
 | Open critical or high-severity security alerts | C | Open high-severity alerts, none critical, secret or older than the limit. | Only where a scanner is enabled. |
 | No open high-severity security alerts | B | A scanner is enabled and no critical, high or secret alert is open. | Only where a scanner is enabled. |
 | GitHub security features are off | D | Every judged feature is off or not set up in every judged repository. | GitHub only. Public repositories are judged on Dependabot alerts, secret scanning and code scanning (all free); private ones on Dependabot alerts only. A feature that the token cannot read is never judged. |
@@ -985,8 +987,8 @@ These signals come from Git history, hosted pull-request and issue data, Azure D
 
 | Signal | Grade | Condition | Notes |
 |---|---|---|---|
-| Code changes rarely come with tests | D | Share of source-changing commits that also change a test is below 10%. | Heuristic. Needs `tests.min_source_commits` source-changing commits. |
-| Tests accompany only some changes | C | Share is at least 10% and below 25%. | Heuristic. Needs `tests.min_source_commits` source-changing commits. |
+| Code changes rarely come with tests | D | Share of source-changing commits that also change a test is below 10%. | Heuristic. Needs `tests.min_source_commits` source-changing commits. Not raised when at least `tests.inline_language_share` of them change Rust source, whose unit tests sit inline in the same file. |
+| Tests accompany only some changes | C | Share is at least 10% and below 25%. | Heuristic. Needs `tests.min_source_commits` source-changing commits. Not raised when at least `tests.inline_language_share` of them change Rust source, whose unit tests sit inline in the same file. |
 | Tests change alongside code | B | Share is at least 40% and below 60%. Shares between the 'some' and 'good' limits produce no signal. | Heuristic. Needs `tests.min_source_commits` source-changing commits. |
 | Tests change alongside code | A | Share is at least 60%. | Heuristic. Needs `tests.min_source_commits` source-changing commits. |
 | Failing tests do not fail the pipeline | C | A pipeline's successful runs carry more than 10% and at most 50% of tests that did not pass. | Azure DevOps Test Management (Read). Judged per pipeline with at least `published_tests.min_results` results in successful runs. |
@@ -997,7 +999,7 @@ These signals come from Git history, hosted pull-request and issue data, Azure D
 
 | Signal | Grade | Condition | Notes |
 |---|---|---|---|
-| Complex files are also the most frequently changed | C | At least one hotspot file: 4 or more commits in the last year and a function decision score of 15 or more. Fewer than 5 such files. |  |
+| Complex files are also the most frequently changed | C | At least one hotspot file (test files are not counted): 4 or more commits in the last year and a function decision score of 15 or more. Fewer than 5 such files. |  |
 | Complex files are also the most frequently changed | D | 5 or more hotspot files. |  |
 
 ### Architecture
@@ -1027,10 +1029,10 @@ These signals come from Git history, hosted pull-request and issue data, Azure D
 | Stale unmerged branches are accumulating | B | At least 5 unmerged branches have had no commit for more than 90 days, and fewer than 15. |  |
 | Stale unmerged branches are accumulating | C | At least 15 unmerged branches have had no commit for more than 90 days. |  |
 | Changes are reverted unusually often | C | More than 3% of commits are reverts. | Heuristic, from Git history. |
-| Default branches can be changed without a required build or review | D | Fewer than 50% require a passing build or a reviewer to merge. | Azure DevOps branch policies (Code Read) or GitHub rulesets and branch protection (Metadata Read; classic-protection details need Administration Read). Share of scanned hosted repositories in which the local scan found source files; only enabled, blocking policies or active rules covering the default branch count. |
-| Merge gates on default branches are incomplete | C | At least 50% require a build or a reviewer, but fewer than 50% require both. | Azure DevOps branch policies (Code Read) or GitHub rulesets and branch protection (Metadata Read; classic-protection details need Administration Read). Share of scanned hosted repositories in which the local scan found source files; only enabled, blocking policies or active rules covering the default branch count. |
-| Most default branches require a build and a reviewer | B | At least 50% and below 100% require both. | Azure DevOps branch policies (Code Read) or GitHub rulesets and branch protection (Metadata Read; classic-protection details need Administration Read). Share of scanned hosted repositories in which the local scan found source files; only enabled, blocking policies or active rules covering the default branch count. |
-| Every default branch requires a build and a reviewer | A | At least 100% require both a build and a reviewer. | Azure DevOps branch policies (Code Read) or GitHub rulesets and branch protection (Metadata Read; classic-protection details need Administration Read). Share of scanned hosted repositories in which the local scan found source files; only enabled, blocking policies or active rules covering the default branch count. |
+| Default branches can be changed without a required build or review | D | Fewer than 50% require a passing build or a reviewer to merge. | Azure DevOps branch policies (Code Read) or GitHub rulesets and branch protection (Metadata Read; classic-protection details need Administration Read). Share of scanned hosted repositories in which the local scan found source files; only enabled, blocking policies or active rules covering the default branch count. A protected GitHub default branch whose classic-protection details the token cannot read is left out of the share: its settings are unknown, not missing. |
+| Merge gates on default branches are incomplete | C | At least 50% require a build or a reviewer, but fewer than 50% require both. | Azure DevOps branch policies (Code Read) or GitHub rulesets and branch protection (Metadata Read; classic-protection details need Administration Read). Share of scanned hosted repositories in which the local scan found source files; only enabled, blocking policies or active rules covering the default branch count. A protected GitHub default branch whose classic-protection details the token cannot read is left out of the share: its settings are unknown, not missing. |
+| Most default branches require a build and a reviewer | B | At least 50% and below 100% require both. | Azure DevOps branch policies (Code Read) or GitHub rulesets and branch protection (Metadata Read; classic-protection details need Administration Read). Share of scanned hosted repositories in which the local scan found source files; only enabled, blocking policies or active rules covering the default branch count. A protected GitHub default branch whose classic-protection details the token cannot read is left out of the share: its settings are unknown, not missing. |
+| Every default branch requires a build and a reviewer | A | At least 100% require both a build and a reviewer. | Azure DevOps branch policies (Code Read) or GitHub rulesets and branch protection (Metadata Read; classic-protection details need Administration Read). Share of scanned hosted repositories in which the local scan found source files; only enabled, blocking policies or active rules covering the default branch count. A protected GitHub default branch whose classic-protection details the token cannot read is left out of the share: its settings are unknown, not missing. |
 | Pipelines do not run for every repository with code | D | The share is below 50%. | Azure DevOps pipelines (Build Read) or GitHub Actions workflows (Actions Read). Share of scanned hosted repositories with source files that have a pipeline or workflow whose last run is within `ci_runs.silent_days`. |
 | Pipelines do not run for every repository with code | C | The share is at least 50% and below 100%. | Azure DevOps pipelines (Build Read) or GitHub Actions workflows (Actions Read). Share of scanned hosted repositories with source files that have a pipeline or workflow whose last run is within `ci_runs.silent_days`. |
 | Pipelines run for every repository with code | A | The share is at least 100%. | Azure DevOps pipelines (Build Read) or GitHub Actions workflows (Actions Read). Share of scanned hosted repositories with source files that have a pipeline or workflow whose last run is within `ci_runs.silent_days`. |

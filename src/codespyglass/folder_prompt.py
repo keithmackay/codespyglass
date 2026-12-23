@@ -4,11 +4,14 @@ A numbered, expandable list that works in any terminal (macOS, Windows, Linux) w
 plain line input: type a number (or a folder path) to check or uncheck it, ``+N`` and
 ``-N`` to open or close a folder, ``all``, ``defaults`` or ``source`` for the quick
 actions, and press Enter to continue. No extra dependency or raw-key handling.
+
+Folders that look like copies of upstream projects (issue #7) are marked in the same
+tree with their evidence. Their checkbox is left alone; ``suggested`` unchecks them all.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
 from codespyglass.folder_selection import (
@@ -31,15 +34,18 @@ HELP = (
     "'all' to check everything, 'defaults' to restore the defaults, 'source' for only "
     "source folders, or press Enter to continue (q cancels)."
 )
+SUGGESTED_HELP = "Type 'suggested' to uncheck every folder marked as a possible upstream copy."
 
 
 class FolderSelectionCancelled(Exception):
     """The person cancelled the guided folder selection."""
 
 
-def _initial_expanded(selection: FolderSelection) -> set[str]:
-    """Open just enough of the tree that every unchecked folder is visible."""
+def _initial_expanded(selection: FolderSelection, suggested: Sequence[str] = ()) -> set[str]:
+    """Open just enough of the tree that every unchecked and suggested folder is visible."""
     expanded: set[str] = set()
+    for path in suggested:
+        expanded.update(parent for parent in _ancestors(path) if parent not in {".", path})
     for state in selection.unchecked_roots():
         node = selection.tree.folders[state.path]
         if node.collapsed and node.depth > 1:
@@ -68,19 +74,33 @@ def choose_folders(
     excludes: tuple[str, ...] = (),
     include_hidden: bool = False,
     exclude_paths: tuple[Path, ...] = (),
+    vendored: tuple[str, ...] = (),
+    suggestions: Mapping[str, str] | None = None,
 ) -> tuple[FolderChoices, FolderSelection]:
-    """Show the folder tree, let the person adjust it, and return their choices."""
+    """Show the folder tree, let the person adjust it, and return their choices.
+
+    ``suggestions`` maps a folder to a short note on why it may be an upstream copy; the
+    note is shown beside it and its checkbox is not changed until the person says so.
+    """
     selection = build_folder_selection(
         root,
         FolderChoices(saved=saved),
         excludes=excludes,
         include_hidden=include_hidden,
         exclude_paths=exclude_paths,
+        vendored=vendored,
     )
     tree = selection.tree
     use_saved = saved
     interactive: dict[str, bool] = {}
-    expanded = _initial_expanded(selection)
+    notes = {
+        path: f"possible upstream copy: {note}"
+        for path, note in (suggestions or {}).items()
+        # A folder that starts unchecked (a test or build folder, or one already declared
+        # vendored) needs no suggestion.
+        if path in selection.states and path != "." and selection.states[path].default_checked
+    }
+    expanded = _initial_expanded(selection, tuple(notes))
 
     def rebuild() -> FolderSelection:
         choices = FolderChoices(interactive=tuple(interactive.items()), saved=use_saved)
@@ -92,7 +112,7 @@ def choose_folders(
         "files are still read by those checks."
     )
     while True:
-        rows, not_shown = tree_rows(selection, expanded, max_rows=MAX_ROWS)
+        rows, not_shown = tree_rows(selection, expanded, max_rows=MAX_ROWS, notes=notes)
         tell("Folders ([x] analysed, [ ] left out):")
         for number, (_, text) in enumerate(rows, 1):
             tell(f"  {number:>3}. {text}")
@@ -101,6 +121,8 @@ def choose_folders(
         for line in summary_lines(selection):
             tell(line)
         tell(HELP)
+        if notes:
+            tell(SUGGESTED_HELP)
         answer = ask("Folders [continue]: ").strip()
         lowered = answer.casefold()
         if lowered in {"", "done", "continue", "y", "yes"}:
@@ -114,6 +136,8 @@ def choose_folders(
             use_saved = ()
         elif lowered in {"source", "only source", "only source folders"}:
             interactive = _source_only(selection)
+        elif notes and lowered in {"suggested", "uncheck suggested"}:
+            interactive.update(dict.fromkeys(notes, False))
         elif lowered[:1] in {"+", "-"} and lowered[1:].isdigit():
             index = int(lowered[1:])
             if not 1 <= index <= len(rows):
@@ -143,7 +167,13 @@ def choose_folders(
 
 
 def guided_folder_choices(
-    root: Path, ask: Input, tell: Output
+    root: Path,
+    ask: Input,
+    tell: Output,
+    *,
+    excludes: tuple[str, ...] = (),
+    vendored: tuple[str, ...] = (),
+    suggestions: Mapping[str, str] | None = None,
 ) -> tuple[FolderChoices, FolderSelection]:
     """The guided flow's folder step: remembered choices first, then the tree."""
     try:
@@ -153,7 +183,15 @@ def guided_folder_choices(
         saved = ()
     if saved:
         tell("Folder choices remembered for this project are applied; change them below.")
-    return choose_folders(root, ask, tell, saved=saved)
+    return choose_folders(
+        root,
+        ask,
+        tell,
+        saved=saved,
+        excludes=excludes,
+        vendored=vendored,
+        suggestions=suggestions,
+    )
 
 
 def remember_guided_folders(root: Path, selection: FolderSelection, tell: Output) -> None:

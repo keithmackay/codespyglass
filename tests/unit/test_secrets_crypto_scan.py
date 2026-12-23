@@ -12,7 +12,8 @@ from secret_fixtures import fragments, synthetic_secrets
 
 from codespyglass.agent_bundle import create_agent_bundle
 from codespyglass.cli import main
-from codespyglass.scan import write_scan
+from codespyglass.insights import enrich
+from codespyglass.scan import InsightOptions, write_scan
 
 SCHEMA = Path(__file__).resolve().parents[2] / "schemas" / "secrets-crypto-review-v1.schema.json"
 
@@ -94,7 +95,7 @@ def test_secret_values_never_reach_any_artifact_log_or_bundle(tmp_path, capsys, 
 
     results = json.loads(artifacts["results.json"])
     review = results["secrets_crypto_review"]
-    assert results["secrets_crypto_review_contract_version"] == "1.1"
+    assert results["secrets_crypto_review_contract_version"] == "1.5"
     rows = review["secrets"]["findings"]
     rules = {row["rule_id"] for row in rows}
     assert {
@@ -232,3 +233,42 @@ def test_cli_passes_the_history_depth_and_rejects_negative_values(tmp_path, monk
     assert captured["secret_history_commits"] == 25
     assert main(["scan", str(project), "--minimal", "--secret-history-commits", "-1"]) == 2
     assert "zero or more" in capsys.readouterr().err
+
+
+def test_other_scanners_reach_every_report_and_the_brief(tmp_path, monkeypatch):
+    root, _ = _project(tmp_path)
+    alerts = {"open_secrets": 1, "secret_locations": [{"path": "src/config.py", "line": 2}]}
+    security = {
+        "features": {"secret_scanning": "enabled", "push_protection": "enabled"},
+        "alerts": alerts,
+    }
+    hosted = {"repositories": [{"path": ".", "pipeline_evidence": {"advanced_security": security}}]}
+    monkeypatch.setattr(enrich, "collect_hosted_activity", lambda *a, **k: hosted)
+    run = {
+        "tool_id": "gitleaks", "status": "completed", "label": "Gitleaks", "version": "8",
+        "findings": [{"rule_id": "x", "path": "src/config.py", "line": 3}], "metrics": [],
+    }  # fmt: skip
+    monkeypatch.setattr("codespyglass.optional_tools.run_optional_tools", lambda *a, **k: [run])
+    output = tmp_path / "report"
+    write_scan(
+        root,
+        output,
+        vulnerability_mode=None,
+        include_package_licenses=False,
+        external_tools=("gitleaks",),
+        insight_options=InsightOptions(delivery=False, hosted=("github",)),
+    )
+    results = json.loads((output / "results.json").read_text(encoding="utf-8"))
+    rows = results["secrets_crypto_review"]["secrets"]["findings"]
+    marks = {row["line"]: row["corroborated_by"] for row in rows if row["path"] == "src/config.py"}
+    assert (marks[1], marks[2], marks[3]) == ([], ["github_secret_scanning"], ["gitleaks"])
+    summary = next(
+        row["summary"]
+        for row in results["priority_assessments"]
+        if row["metric_id"] == "security.exposed_secrets"
+    )
+    expected = "(2 corroborated by another scanner)"
+    assert expected in summary
+    assert any(expected in risk["detail"] for risk in results["insights"]["brief"]["risks"])
+    for name in ("report.html", "report.md"):
+        assert expected.strip("()") in (output / name).read_text(encoding="utf-8")

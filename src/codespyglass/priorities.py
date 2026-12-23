@@ -14,6 +14,7 @@ from pathlib import PurePosixPath
 from typing import Any
 
 from codespyglass.advisories import cve_ids
+from codespyglass.advisory_fixes import lacks_fix
 from codespyglass.advisory_severity import display_bucket
 from codespyglass.analyzers.dependencies import Dependency
 from codespyglass.analyzers.inventory import FileInventory
@@ -24,10 +25,13 @@ from codespyglass.analyzers.osv_scanner import (
     _pypi_version,
 )
 from codespyglass.analyzers.package_licenses import DeclaredPackageLicense
-from codespyglass.file_classification import counts_as_team_code
+from codespyglass.analyzers.secret_corroboration import comparison_text
+from codespyglass.analyzers.secrets_crypto import secret_assessment, secret_basis
+from codespyglass.file_classification import counts_as_team_code, is_test_path
 
 # Code copied from upstream or produced by a generator (see the cryptography grading rule).
 UPSTREAM_ORIGINS = frozenset({"vendored", "generated"})
+NOT_REQUESTED = "Not requested for this scan."
 from codespyglass.languages.registry import INFRASTRUCTURE_PACK_IDS
 from codespyglass.languages.runner import SourceAnalysis
 from codespyglass.models import AnalyzerStatus, Finding
@@ -41,7 +45,11 @@ PRIORITY_LABELS = {
     5: "Best practice",
 }
 PRIORITY_COLORS = {1: "red", 2: "orange", 3: "yellow", 4: "light-green", 5: "dark-green"}
-_SEVERITY = {"critical": 1, "high": 2, "medium": 3, "low": 4, "unknown": 3}
+# Priority level per advisory severity. An unrated advisory may be critical, so it holds
+# the level a high match would get until it is rated.
+_SEVERITY = {"critical": 1, "high": 2, "medium": 3, "low": 4, "unknown": 2}
+# Worst first among records of one vulnerability: any rating beats a missing one.
+_RATED_FIRST = ("critical", "high", "medium", "low", "unknown")
 _UNAVAILABLE_LICENSES = {"", "unknown", "noassertion", "none", "not specified"}
 _VALIDATED_KINDS = {"validated_security_issue", "confirmed_security_issue"}
 _REVIEWED_KINDS = _VALIDATED_KINDS | {"reviewed_security_issue"}
@@ -123,8 +131,8 @@ def _criteria(*descriptions: str) -> list[PriorityCriterion]:
 RUBRICS = {
     "dependencies.known_advisories": _criteria(
         "At least one published critical-severity advisory matches an inventoried package version.",
-        "No critical match; at least one published high-severity advisory matches.",
-        "No critical/high match; a medium/moderate or unknown-severity advisory matches.",
+        "No critical match; at least one published high-severity or unrated advisory matches.",
+        "No critical/high or unrated match; a medium/moderate-severity advisory matches.",
         "Only low-severity advisory matches remain.",
         "The advisory lookup completed and returned no matches for the inventoried scope.",
     ),
@@ -193,10 +201,10 @@ RUBRICS = {
     ),
     "security.exposed_secrets": _criteria(
         "A live-looking private key or cloud credential matches a confirmed key format in the working tree or scanned Git history; a match is not proof the credential is valid.",
-        "A live-looking credential matches another confirmed token, URL-credential or connection-string format.",
-        "Only heuristic candidates (secret-named literals or high-entropy values) or medium-severity confirmed formats remain outside test, example and placeholder use.",
-        "Only test, example or placeholder candidates remain, or the working tree is clean but Git history was not fully scanned.",
-        "The working tree and all reachable Git history were scanned with no candidate; the named rules do not detect every credential format.",
+        "A live-looking credential matches another confirmed token or key format.",
+        "Only passwords in connection addresses or medium-severity confirmed formats, such as a JSON Web Token or an encrypted private key, remain outside test, example, placeholder and development-default use.",
+        "No confirmed credential was found: only random-looking values to check, development defaults or test, example or placeholder candidates remain, or the working tree is clean but Git history was not fully scanned.",
+        "The working tree and all reachable Git history were scanned with no candidate beyond values merely named like a secret; the named rules do not detect every credential format.",
     ),
     "security.cryptography": _criteria(
         "A weak cryptographic use is confirmed to protect production data or connections; a pattern match alone cannot trigger this level.",
@@ -232,6 +240,16 @@ RUBRICS = {
         "At least 75%, but fewer than 95%, completed their supported checks.",
         "At least 95%, but fewer than 100%, completed their supported checks.",
         "Every selected project-source file completed its supported checks; this measures analysis coverage, not product quality.",
+    ),
+}
+
+# Rules that adjust a criterion's level, printed with it in docs/GRADING_CRITERIA.md.
+RUBRIC_NOTES = {
+    "dependencies.known_advisories": (
+        "A match whose advisory names no fixed release counts one level less severe than its "
+        "severity (a critical one as high, down to low), so fixable matches left unfixed weigh "
+        "more. Malicious packages, matches with no severity and matches whose fix could not be "
+        "identified keep their full weight."
     ),
 }
 
@@ -323,6 +341,11 @@ def _severity(value: str | None) -> str:
     return display_bucket(value)
 
 
+def _group_severity(group: Sequence[Vulnerability]) -> str:
+    """The worst rating any record of one vulnerability carries, or ``unknown``."""
+    return min((_severity(item.severity) for item in group), key=_RATED_FIRST.index)
+
+
 def _package_key(ecosystem: str, name: str, version: str) -> tuple[str, str, str]:
     system = ecosystem.casefold()
     version = _pypi_key_version(version) if system == "pypi" else version
@@ -402,7 +425,7 @@ def _advisory_groups(vulnerabilities: Sequence[Vulnerability]) -> list[list[Vuln
         sorted(
             group,
             key=lambda item: (
-                _SEVERITY[_severity(item.severity)],
+                _RATED_FIRST.index(_severity(item.severity)),
                 item.advisory_id,
                 item.source_path or "",
                 item.package,
@@ -414,7 +437,8 @@ def _advisory_groups(vulnerabilities: Sequence[Vulnerability]) -> list[list[Vuln
     return sorted(
         ordered_groups,
         key=lambda group: (
-            min(_SEVERITY[_severity(item.severity)] for item in group),
+            _SEVERITY[_group_severity(group)],
+            _group_severity(group) == "unknown",
             group[0].package.casefold(),
             group[0].version,
             group[0].advisory_id,
@@ -437,10 +461,7 @@ def _dependencies(
     complete = status == "completed" and _status(analyzers, "dependency_inventory") == "completed"
 
     def severity_counts(selected: list[list[Vulnerability]]) -> Counter[str]:
-        return Counter(
-            min((_severity(item.severity) for item in group), key=lambda value: _SEVERITY[value])
-            for group in selected
-        )
+        return Counter(_group_severity(group) for group in selected)
 
     severities = severity_counts(groups)
     refs = sorted({f"advisory:{item.advisory_id}" for group in groups for item in group})
@@ -450,7 +471,7 @@ def _dependencies(
     for group in groups[:10]:
         item = min(
             group,
-            key=lambda value: (value.vendored, _SEVERITY[_severity(value.severity)]),
+            key=lambda value: (value.vendored, _RATED_FIRST.index(_severity(value.severity))),
         )
         fixes = sorted({version for match in group for version in match.fixed_versions})
         fix_text = (
@@ -467,18 +488,28 @@ def _dependencies(
             if identifiers
             else "No CVE ID was supplied; review the advisory. "
         )
+        # One vulnerability has one rating, even when this record of it carries none.
+        rating = _group_severity(group)
+        rating = "unrated" if rating == "unknown" else rating
         where = " In vendored code." if item.vendored else ""
         examples.append(
             PriorityExample(
                 _path(item.source_path),
                 None,
-                f"{item.package} {item.version}: {_severity(item.severity)} advisory match.{where} "
+                f"{item.package} {item.version}: {rating} advisory match.{where} "
                 f"{identifier_text}{fix_text}",
                 f"advisory:{item.advisory_id}",
             )
         )
     if groups:
-        level = min(_SEVERITY[value] for value in severities)
+        unfixable = [
+            lacks_fix(group) and "unknown" not in severity_counts([group]) for group in groups
+        ]
+        level = min(
+            min(4, _SEVERITY[value] + no_fix)
+            for group, no_fix in zip(groups, unfixable, strict=True)
+            for value in severity_counts([group])
+        )
         versions = {
             _package_key(item.ecosystem, item.package, item.version)
             for group in groups
@@ -487,20 +518,35 @@ def _dependencies(
         summary = (
             f"{len(groups)} distinct package-version/advisory matches affect {len(versions)} package versions: "
             f"{severities['critical']} critical, {severities['high']} high, "
-            f"{severities['medium'] + severities['unknown']} medium or unclassified, {severities['low']} low."
+            f"{severities['medium']} medium, {severities['low']} low, {severities['unknown']} unrated."
         )
         action = "Update the affected packages to suitable supported fixed releases. Start with critical/high matches; check reachability, and remove or isolate a dependency when a fix is unavailable."
+        if severities["unknown"]:
+            summary += (
+                " An unrated advisory has no published severity, could be critical, and is "
+                "graded like a high match until it is rated."
+            )
+            action += " Look up the severity of each unrated match."
         if vendored:
 
             def split(selected: list[list[Vulnerability]]) -> str:
                 counts = severity_counts(selected)
-                return f"{len(selected)} ({counts['critical']} critical, {counts['high']} high)"
+                unrated = f", {counts['unknown']} unrated" if counts["unknown"] else ""
+                return (
+                    f"{len(selected)} ({counts['critical']} critical, "
+                    f"{counts['high']} high{unrated})"
+                )
 
             summary += (
                 f" By origin: {split(first_party)} in first-party dependencies and "
                 f"{split(vendored)} only in vendored code (--vendored or conventional third-party folders)."
             )
             action += " For matches in vendored code, update the vendored copy from a fixed upstream release."
+        if any(unfixable):
+            summary += (
+                f" {sum(unfixable)} match(es) have no fixed release and are graded one level less "
+                "severe than their severity."
+            )
     elif complete:
         level, summary = (
             5,
@@ -565,11 +611,15 @@ _CALLABLES = (
 def _callables(
     sources: Sequence[SourceAnalysis], findings: Sequence[Finding]
 ) -> list[PriorityAssessment]:
-    eligible = [
+    project = [
         source
         for source in _project_sources(sources)
         if source.metric_profile == "syntax-decisions-v1"
     ]
+    # Test suites are long, branchy and nested by design (table-driven cases, describe blocks):
+    # their functions stay in the function evidence but do not grade production code health.
+    eligible = [source for source in project if not is_test_path(source.path)]
+    tests_excluded = len(project) - len(eligible)
     excluded = len(sources) - len(_project_sources(sources))
     output = []
     for metric_id, title, raw_id, attribute, thresholds, review_limit, unit in _CALLABLES:
@@ -646,7 +696,12 @@ def _callables(
             )
         else:
             level = None
-            summary = "No applicable project-function measurement is available for this check."
+            summary = (
+                f"Only test files ({tests_excluded:,}) have function measurements; test suites "
+                "do not grade production code health."
+                if tests_excluded and not eligible
+                else "No applicable project-function measurement is available for this check."
+            )
             action = "Check language support, parser results and source scope. Files with no executable functions do not need a function-risk grade."
         output.append(
             _assessment(
@@ -657,7 +712,13 @@ def _callables(
                 action,
                 sorted(set(refs)),
                 f"{measured}/{applicable} applicable project-source files; {len(values)} function measurements. "
-                f"{excluded} generated/vendor/unknown-origin file(s) excluded from project-function priorities.",
+                f"{excluded} generated/vendor/unknown-origin file(s) excluded from project-function priorities."
+                + (
+                    f" {tests_excluded} test file(s) are not graded here (test-suite size and "
+                    "branching are not production-code health)."
+                    if tests_excluded
+                    else ""
+                ),
                 confidence="medium" if values else "unknown",
                 examples=examples,
             )
@@ -846,7 +907,9 @@ def _licenses(
         PriorityExample(
             _path(versions[key].source_path),
             None,
-            f"{versions[key].name} {versions[key].version}: no usable license identifier was supplied.",
+            f"{versions[key].name} (unpinned): no exact version to look up a license for."
+            if versions[key].version_kind == "unpinned"
+            else f"{versions[key].name} {versions[key].version}: no usable license identifier was supplied.",
         )
         for key in missing[:10]
     ]
@@ -1205,7 +1268,195 @@ def _origin_breakdown(counts: object, key: str) -> str:
     )
 
 
-def _exposed_secrets(review: Mapping[str, Any] | None) -> PriorityAssessment:
+_SECRET_COUNT_KEYS = (
+    "total", "live_looking", "live_looking_confirmed", "named_like_secret", "development_default",
+    "placeholder_or_test",
+)  # fmt: skip
+
+
+def _secret_counts(part: Mapping[str, Any], rows: Sequence[Mapping[str, Any]]) -> dict[str, int]:
+    """The scanner's complete counts, one per credential.
+
+    The row list is capped, so it is counted only when the complete counts are absent or do
+    not fit the rows.
+    """
+    counts = part.get("counts")
+    if isinstance(counts, Mapping):
+        found = {key: counts.get(key) for key in _SECRET_COUNT_KEYS}
+        if all(type(value) is int for value in found.values()) and counts["total"] >= len(rows):
+            return {key: int(counts[key]) for key in _SECRET_COUNT_KEYS}
+    live = [row for row in rows if row.get("live_looking") is True]
+    kinds = Counter(str(row.get("assessment")) for row in rows)
+    named, default = kinds["named_like_secret"], kinds["development_default"]
+    return {
+        "total": len(rows),
+        "live_looking": len(live),
+        "live_looking_confirmed": sum(_is_confirmed(row) for row in live),
+        "named_like_secret": named,
+        "development_default": default,
+        "placeholder_or_test": len(rows) - len(live) - named - default,
+    }
+
+
+def _other_places(row: Mapping[str, Any]) -> str:
+    """``; also in b.yml:4, c.yml:9``: every other listed file that holds the same value."""
+    total, places = row.get("location_count"), row.get("locations")
+    if type(total) is not int or total < 2 or not isinstance(places, list):
+        return ""
+    files = {str(row.get("path")): ""}
+    for item in places:
+        files.setdefault(str(item.get("path")), f"{item.get('path')}:{item.get('line')}")
+    named = [name for name in files.values() if name]
+    more = total - 1 - len(named)
+    if not named:
+        return f"; also at {more} more place(s) in this file"
+    return "; also in " + ", ".join(named) + (f" and {more} more" if more > 0 else "")
+
+
+def _is_confirmed(row: Mapping[str, Any]) -> bool:
+    return row.get("confidence") == "confirmed_pattern"
+
+
+def _is_connection(row: Mapping[str, Any]) -> bool:
+    return row.get("basis") == "connection_password"
+
+
+def _is_provider(row: Mapping[str, Any]) -> bool:
+    """A documented key format or a private key, not a password in a connection address."""
+    return row.get("live_looking") is True and _is_confirmed(row) and not _is_connection(row)
+
+
+def _connection_counts(
+    part: Mapping[str, Any], rows: Sequence[Mapping[str, Any]]
+) -> tuple[int, int]:
+    """Live-looking connection passwords for (public or unknown, internal) hosts."""
+    counts = part.get("counts")
+    if isinstance(counts, Mapping):
+        found = counts.get("connection_public"), counts.get("connection_internal")
+        if type(found[0]) is int and type(found[1]) is int:
+            return found[0], found[1]
+    live = [row for row in rows if row.get("live_looking") is True and _is_connection(row)]
+    internal = sum(row.get("exposure") == "internal" for row in live)
+    return len(live) - internal, internal
+
+
+def _provider_origins(part: Mapping[str, Any]) -> str:
+    """``: 1 in team code, 2 only in vendored code, ...`` when any lies outside team code."""
+    counts = part.get("counts")
+    by_origin = counts.get("credential_by_origin") if isinstance(counts, Mapping) else None
+    if not isinstance(by_origin, Mapping):
+        return ""
+    words = {
+        "team": "in team code",
+        "generated": "in generated code",
+        "unknown": "in code of unknown origin",
+        "vendored": "only in vendored code, probably upstream example material",
+    }
+    if not any(by_origin.get(origin) for origin in words if origin != "team"):
+        return ""
+    return ": " + ", ".join(
+        f"{by_origin[origin]} {text}" for origin, text in words.items() if by_origin.get(origin)
+    )
+
+
+def _secret_summary(part: Mapping[str, Any], rows: Sequence[Mapping[str, Any]]) -> str:
+    """Confirmed credentials first; guesses are separate figures, never one mixed total."""
+    counts = _secret_counts(part, rows)
+    public, internal = _connection_counts(part, rows)
+    provider = max(counts["live_looking_confirmed"] - public - internal, 0)
+    marked = sum(bool(row.get("corroborated_by")) for row in rows if _is_provider(row))
+    random = counts["live_looking"] - counts["live_looking_confirmed"]
+    if provider:
+        first = (
+            f"{provider} confirmed credential pattern(s)"
+            + (f" ({marked} corroborated by another scanner)" if marked else "")
+            + _provider_origins(part)
+        )
+    elif public or internal:
+        first = "No confirmed provider credential was found"
+    else:
+        first = "No confirmed credential was found"
+    found = [
+        first,
+        *(
+            f"{count} {words}"
+            for count, words in (
+                (public, "password(s) in a connection address to a public host"),
+                (internal, "password(s) in a connection address to an internal host"),
+                (random, "random-looking value(s) under a secret-like name, to check"),
+            )
+            if count
+        ),
+    ]
+    rest = [
+        f"{counts[key]} {words}"
+        for key, words in (
+            ("named_like_secret", "value(s) named like a secret, to check"),
+            ("development_default", "development default(s)"),
+            ("placeholder_or_test", "in tests or examples, or a placeholder"),
+        )
+        if counts[key]
+    ]
+    return "; ".join([*found, *rest]) + (
+        f" (the {len(rows)} highest-priority are listed)" if len(rows) < counts["total"] else ""
+    )
+
+
+# The brief lists an action that starts with this even at level 4, where only guesses remain.
+SECRETS_TO_CHECK = "Confirm privately whether each listed value grants access."
+_STAYS_IN_HISTORY = "it stays readable there after it is removed from the working tree"
+
+
+def _rotate_action(others: bool) -> str:
+    return (
+        "Rotate or revoke each confirmed credential first and load the new one from a secret "
+        "store. Then purge the old value from Git history, because "
+        f"{_STAYS_IN_HISTORY}."
+        + (
+            " The other values need a check first: rotate one only if it grants access."
+            if others
+            else ""
+        )
+    )
+
+
+def _check_action(live: Sequence[Mapping[str, Any]]) -> str:
+    """Steps in proportion to the evidence; no history rewrite for an unconfirmed value."""
+    connections = [row for row in live if _is_connection(row)]
+    internal = [row for row in connections if row.get("exposure") == "internal"]
+    steps = [SECRETS_TO_CHECK]
+    if len(connections) > len(internal):
+        steps.append("Start with the password(s) for a public host.")
+    steps.append("If a value grants access, rotate it and load it from a secret store.")
+    if internal:
+        steps.append("For a password to an internal host, move it to a secret and change it.")
+    if any(row.get("basis") == "random_value" for row in live):
+        steps.append("Some random-looking values are ordinary identifiers and need nothing.")
+    if any(map(_is_provider, live)):
+        steps.append(
+            "If a confirmed credential pattern proves valid, also purge it from Git history, "
+            f"because {_STAYS_IN_HISTORY}."
+        )
+    steps.append("Leave a local default as it is, or mark it as one.")
+    return " ".join(steps)
+
+
+def _start_order(row: Mapping[str, Any]) -> tuple[Any, ...]:
+    """Where to start: confirmed patterns, then guesses; team code before copied code."""
+    live = row.get("live_looking") is True
+    origins = ("team", "unknown", "generated", "vendored")
+    origin = str(row.get("origin", "unknown"))
+    return (
+        not (live and _is_confirmed(row)),
+        not live,
+        row.get("assessment") != "development_default",
+        origins.index(origin) if origin in origins else 1,
+        not _is_provider(row),
+        row.get("exposure") == "internal",
+    )
+
+
+def exposed_secrets(review: Mapping[str, Any] | None) -> PriorityAssessment:
     """Graded only from rows the native scanner produced; values are never present."""
     part = _review_part(review, "secrets")
     metric, title = "security.exposed_secrets", "Secrets in code and history"
@@ -1223,44 +1474,57 @@ def _exposed_secrets(review: Mapping[str, Any] | None) -> PriorityAssessment:
         )
     rows = _rows(part)
     live = [row for row in rows if row.get("live_looking") is True]
+    # A name alone is not evidence, so those rows are listed to check and never graded.
+    graded = [row for row in rows if row.get("assessment") != "named_like_secret"]
     working = _review_part(part, "working_tree") or {}
     history = _review_part(part, "history") or {}
     history_complete = history.get("state") in {"completed", "no_commits"}
     level: int | None
-    if any(
-        row.get("confidence") == "confirmed_pattern" and row.get("severity") == "critical"
-        for row in live
-    ):
+    provider = {row.get("severity") for row in rows if _is_provider(row)}
+    if "critical" in provider:
         level = 1
-    elif any(
-        row.get("confidence") == "confirmed_pattern" and row.get("severity") == "high"
-        for row in live
-    ):
+    elif "high" in provider:
         level = 2
-    elif live:
+    elif any(map(_is_confirmed, live)):
         level = 3
-    elif rows:
+    elif graded:  # random-looking values are guesses to check, never a top risk on their own
         level = 4
     elif working.get("status") != "completed":
         level = None
     else:
         level = 5 if history_complete else 4
-    if level is None:
+    if level is None and not rows:
         summary = "The working-tree secret scan was incomplete and found no candidate; no green rating is assigned."
     elif rows:
-        summary = (
-            f"{len(rows)} secret candidate(s): {len(live)} live-looking and "
-            f"{len(rows) - len(live)} marked test, example or placeholder"
-            + _origin_breakdown(part.get("counts"), "by_origin")
-            + ". A secret is rated the same in team, vendored, generated or unknown-origin "
-            "code. Values are never recorded; a match is not proof a credential is valid."
+        summary = " ".join(
+            [
+                _secret_summary(part, rows)
+                + _origin_breakdown(part.get("counts"), "by_origin")
+                + ".",
+                *comparison_text(part),
+                (
+                    "A value in several places is counted once, and rated the same in team, vendored, "
+                    "generated or unknown-origin code. Values are never recorded; a match is not "
+                    "proof a credential is valid."
+                ),
+                *(
+                    ["The working-tree scan was partial, so these counts are a lower bound."]
+                    if working.get("status") == "partial"
+                    else []
+                ),
+            ]
         )
     else:
         summary = "No secret candidate in the working tree. " + str(history.get("message", ""))
-    if live:
-        action = "Rotate or revoke each live-looking credential first, then remove it from the code and purge it from Git history; load secrets from a secrets manager."
+    to_check = [
+        row for row in graded if row.get("assessment") in {"credential", "development_default"}
+    ]
+    if level is not None and level <= 2:
+        action = _rotate_action(any(not _is_provider(row) for row in live))
+    elif to_check:
+        action = _check_action(live)
     elif rows:
-        action = "Confirm the marked rows privately, keep real values out of examples and scan the full history before release."
+        action = "Check the listed rows privately, move any real credential to a secret store, keep real values out of examples and scan the full history before release."
     else:
         action = "Keep secret scanning in CI or push protection, and scan the full history before release."
     examples = [
@@ -1271,15 +1535,13 @@ def _exposed_secrets(review: Mapping[str, Any] | None) -> PriorityAssessment:
             + ("Git history" if row.get("source") == "history" else "working tree")
             + _origin_note(row)
             + "); "
-            + (
-                "live-looking"
-                if row.get("live_looking") is True
-                else "test, example or placeholder"
-            )
+            + secret_assessment(row)
+            + (f", {secret_basis(row)}" if row.get("live_looking") is True else "")
+            + _other_places(row)
             + "; the value is not recorded.",
             f"finding:{row.get('rule_id')}",
         )
-        for row in rows[:10]
+        for row in sorted(rows, key=_start_order)[:10]
     ]
     return _assessment(
         metric,
@@ -1464,6 +1726,17 @@ def _analysis_coverage(sources: Sequence[SourceAnalysis]) -> PriorityAssessment:
     )
 
 
+def refresh_exposed_secrets(
+    assessments: Sequence[PriorityAssessment], review: Mapping[str, Any] | None
+) -> list[PriorityAssessment]:
+    """Rebuild the secrets row after another scanner's results were compared with it."""
+    fresh = exposed_secrets(review)
+    return [
+        fresh if item.metric_id == fresh.metric_id and item.coverage != NOT_REQUESTED else item
+        for item in assessments
+    ]
+
+
 def build_priority_assessments(
     *,
     items: Sequence[FileInventory] = (),
@@ -1486,7 +1759,7 @@ def build_priority_assessments(
         _ci(language_analysis, findings, analyzers),
         _documentation(findings, analyzers),
         _secrets(findings, analyzers),
-        _exposed_secrets(secrets_crypto),
+        exposed_secrets(secrets_crypto),
         _cryptography(secrets_crypto),
         _source_patterns(language_analysis, findings, analyzers, infrastructure=True),
         _limited_candidates(

@@ -128,6 +128,36 @@ def _usage(row: Mapping[str, Any]) -> str:
     return "".join(out)
 
 
+def _credential_card(summary: Mapping[str, Any]) -> str:
+    """Credential candidates as the assessment rates them; never a bare 0 for an unrun scan."""
+    total = summary.get("credential_candidates", 0)
+    if "credential_live_looking" not in summary:  # plans written before the built-in split
+        return f'<div class="card"><strong>{_e(total)}</strong>credential-pattern matches</div>'
+    state = summary.get("credential_scan")
+    if state == "not_run":
+        unrated = summary.get("credential_unrated", 0)
+        if not unrated:
+            return (
+                '<div class="card"><strong>Not scanned</strong>credential candidates: the '
+                "built-in secret scan did not run</div>"
+            )
+        return (
+            f'<div class="card"><strong>{_e(unrated)}</strong>credential candidates from '
+            "gitleaks, not rated; the built-in secret scan did not run</div>"
+        )
+    parts = [
+        f"{summary.get('credential_live_looking', 0)} live-looking",
+        f"{summary.get('credential_test_example_or_placeholder', 0)} test, example or placeholder",
+    ]
+    if summary.get("credential_unrated"):
+        parts.append(f"{summary['credential_unrated']} from gitleaks, not rated")
+    incomplete = "; the secret scan did not cover everything" if state == "partial" else ""
+    return (
+        f'<div class="card"><strong>{_e(total)}</strong>credential candidates: '
+        f"{_e(', '.join(parts) + incomplete)}</div>"
+    )
+
+
 def render_remediation_report(
     plan: Mapping[str, Any], reachability_tools: Sequence[RelevantTool] = ()
 ) -> str:
@@ -148,10 +178,13 @@ def render_remediation_report(
         f"<p>{_e(str(plan.get('reviewed_at') or plan.get('created_at'))[:10])}</p>",
         '<nav aria-label="Report pages"><a href="report.html">Assessment</a><a href="results.json" download>Download complete data</a></nav></header>',
         '<main id="main"><h2>What to do first</h2>',
-        "<p>This page reviews critical advisory matches and possible exposed credentials. Other findings remain in the assessment.</p>",
+        (
+            "<p>This page reviews critical advisory matches and possible exposed credentials. Other findings remain in the assessment; secret candidates are listed in the "
+            '<a href="report.html#secrets-crypto">secrets section of the assessment</a>.</p>'
+        ),
         '<div class="cards">',
         f'<div class="card"><strong>{_e(summary["critical_advisory_matches"])}</strong>critical advisory matches</div>',
-        f'<div class="card"><strong>{_e(summary["credential_candidates"])}</strong>credential-pattern matches</div>',
+        _credential_card(summary),
         f'<div class="card"><strong>{"Evidence reviewed" if reviewed else "Review needed"}</strong>repository and advisory context</div></div>',
     ]
     if plan.get("review_summary"):
@@ -239,6 +272,12 @@ def render_remediation_report(
             )
             out.append(
                 "<p><strong>Dependency file:</strong> " + _e(original.get("source_path")) + "</p>"
+            )
+        elif not original.get("path"):
+            out.append(
+                "<p><strong>Original match:</strong> "
+                + _e(original.get("rule_id"))
+                + f" · {_e(row['match_count'])} candidate(s); locations below</p>"
             )
         else:
             out.append(
