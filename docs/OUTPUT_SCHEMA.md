@@ -375,6 +375,7 @@ Each vulnerability record retains `advisory_id`, `aliases`, ecosystem/package/ve
 | Field | Shape | Meaning |
 |---|---|---|
 | `cve_ids` | Array of strings | Unique, sorted uppercase CVE identifiers derived from the primary advisory ID and aliases. |
+| `severity_advisory_id` | String or null | The alias record the severity, score and vector came from when the advisory carries none of its own. Null when the advisory is self-rated or unrated (`severity` is null). |
 | `cve_overviews` | Array of `{id, url, source}` | A canonical NVD overview for each CVE; `source` is `"NVD"` and the URL is `https://nvd.nist.gov/vuln/detail/CVE-…`. |
 | `cve_status` | `"available"` or `"not_supplied"` | Whether the source advisory supplies at least one valid CVE identifier. |
 | `advisory_url` | String or null | A canonical page for the primary CVE, GHSA or supported OSV identifier. |

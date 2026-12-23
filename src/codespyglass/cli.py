@@ -1564,8 +1564,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 return 2
         if vulnerability_mode == "online":
             print(
-                "Online vulnerability scanning sends package names, versions, and ecosystems "
-                "to OSV.dev. "
+                "Online vulnerability scanning sends package names, versions, and ecosystems, "
+                "and the public IDs of advisories that carry no severity, to OSV.dev. "
                 + (
                     "License lookup sends package metadata to deps.dev. "
                     if include_package_licenses

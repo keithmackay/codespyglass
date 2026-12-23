@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from codespyglass.advisories import AdvisoryOverview, advisory_url, cve_ids, cve_overviews
+from codespyglass.advisory_aliases import rate_from_aliases
 from codespyglass.advisory_severity import advisory_severity
 from codespyglass.analyzers.dependencies import Dependency
 from codespyglass.file_classification import code_origin
@@ -52,6 +53,8 @@ class Vulnerability:
     # or unknown, with its reason. Metadata only; it never removes a match.
     code_origin: str = "unknown"
     code_origin_reason: str | None = None
+    # The alias record the severity came from when this advisory carries none itself.
+    severity_advisory_id: str | None = None
 
     @property
     def vendored(self) -> bool:
@@ -842,8 +845,8 @@ def run_osv_scanner(
         dependencies,
         config=config,
     )
-    status, vulnerabilities, message, dropped_vulnerabilities, locations = _advisory_outcome(
-        advisory_run, root, scope_paths, dependencies
+    status, vulnerabilities, message, dropped_vulnerabilities, locations, alias_note = (
+        _advisory_outcome(advisory_run, root, scope_paths, dependencies, mode)
     )
     licenses: list[PackageLicense] = []
     license_message: str | None = None
@@ -885,6 +888,8 @@ def run_osv_scanner(
                 "folders (--vendored or conventional third-party folders); they stay in the "
                 "totals and are labelled as in vendored code."
             )
+        if alias_note:
+            notes.append(alias_note)
         message = " ".join(notes) or None
     return OsvScanResult(
         status,
@@ -924,6 +929,7 @@ def _run_scanner(
     timeout_seconds: int,
     dependencies: Sequence[Dependency],
     no_ignore: bool = False,
+    config: Path | None = None,
 ) -> _ScannerRun:
     retried_without_ignore = no_ignore
     while True:
@@ -975,19 +981,25 @@ def _advisory_outcome(
     root: Path,
     scope_paths: frozenset[str] | None,
     dependencies: Sequence[Dependency],
+    mode: Mode,
 ) -> tuple[
-    ScanStatus, list[Vulnerability], str | None, int, dict[VulnerabilityKey, tuple[str, ...]]
+    ScanStatus,
+    list[Vulnerability],
+    str | None,
+    int,
+    dict[VulnerabilityKey, tuple[str, ...]],
+    str | None,
 ]:
     """Return status, advisories, a status message and the out-of-scope count."""
     if run.result is None:
         if run.failure_status == "skipped":
-            return "skipped", [], "OSV-Scanner executable disappeared.", 0, {}
+            return "skipped", [], "OSV-Scanner executable disappeared.", 0, {}, None
         suffix = (
             " (set --lookup-timeout to allow longer)"
             if "did not finish" in str(run.failure)
             else ""
         )
-        return "partial", [], f"OSV-Scanner {run.failure}{suffix}.", 0, {}
+        return "partial", [], f"OSV-Scanner {run.failure}{suffix}.", 0, {}, None
     if run.no_sources:
         if dependencies:
             return (
@@ -999,6 +1011,7 @@ def _advisory_outcome(
                 ),
                 0,
                 {},
+                None,
             )
         return (
             "skipped",
@@ -1009,6 +1022,7 @@ def _advisory_outcome(
             ),
             0,
             {},
+            None,
         )
     payload = _parse_payload(run.result)
     try:
@@ -1032,16 +1046,20 @@ def _advisory_outcome(
             f"OSV-Scanner returned unusable output (exit {run.result.returncode}).",
             0,
             {},
+            None,
         )
+    vulnerabilities, alias_note = rate_from_aliases(vulnerabilities, online=mode == "online")
     if run.result.returncode not in {0, 1}:
         return (
             "partial",
             vulnerabilities,
-            f"OSV-Scanner returned exit {run.result.returncode}; results may be incomplete.",
+            f"OSV-Scanner returned exit {run.result.returncode}; results may be incomplete."
+            + (f" {alias_note}" if alias_note else ""),
             dropped,
             locations,
+            None,
         )
-    return "completed", vulnerabilities, None, dropped, locations
+    return "completed", vulnerabilities, None, dropped, locations, alias_note
 
 
 def _license_outcome(

@@ -152,11 +152,11 @@ Ask: *"The contributors section counts commits by author. Choose one: (a) generi
 
 ### Step 6. Dependency advisory and licence lookup (only if `dependencies` or `licenses` is included)
 
-Ask: *"To find known vulnerabilities, the tool can send your dependencies' names, versions and ecosystems (not your source) to OSV.dev, and package metadata to deps.dev for licences. Do you want that?"*
+Ask: *"To find known vulnerabilities, the tool can send your dependencies' names, versions and ecosystems, and the public IDs of advisories that lack a severity (not your source), to OSV.dev, and package metadata to deps.dev for licences. Do you want that?"*
 
 | Choice | Flags | Sends |
 |---|---|---|
-| Online (the tool's default) | none (or `--vulnerability-scan online`) | package names, versions, ecosystems to OSV.dev; package metadata to deps.dev |
+| Online (the tool's default) | none (or `--vulnerability-scan online`) | package names, versions, ecosystems and public IDs of advisories without a severity to OSV.dev; package metadata to deps.dev |
 | Advisories only | `--no-license-scan` | OSV.dev only |
 | Offline | `--vulnerability-scan offline --no-license-scan` | nothing; reads a local advisory database, and the result is marked partial because its age is unknown |
 | Off | `--vulnerability-scan disabled --no-license-scan` | nothing; no advisory result. `--no-license-scan` is required, otherwise the tool exits with "--license-scan requires --vulnerability-scan online". |

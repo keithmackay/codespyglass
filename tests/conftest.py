@@ -57,6 +57,16 @@ def no_prepared_osv_binary(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def no_advisory_alias_requests(monkeypatch):
+    """No test asks OSV.dev for an alias record; a test that needs one supplies its own."""
+
+    def unavailable(identifier):
+        raise OSError("network access is disabled in tests")
+
+    monkeypatch.setattr("codespyglass.advisory_aliases.fetch_osv_record", unavailable)
+
+
+@pytest.fixture(autouse=True)
 def isolated_saved_credentials(monkeypatch):
     """No test reads a developer's .env from the working directory or keeps loaded values."""
     from codespyglass import env_file
