@@ -530,17 +530,19 @@ def _summarize(repos: Sequence[_Repo], now: int, thresholds: Thresholds) -> dict
     conventional = sum(bool(_CONVENTIONAL.match(commit.subject)) for commit in changes)
     referenced = sum(bool(_ISSUE_REFERENCE.search(commit.subject)) for commit in changes)
 
-    source_commits = with_tests = 0
+    source_commits = with_tests = rust_source_commits = 0
     for commit in changes:
         paths = [path for path, _ in commit.files]
         # A commit "changes a test" only through a test-path source file, not a doc or image.
         tests = any(is_test_source_path(path) for path in paths)
-        source = any(
-            Path(path).suffix.lower() in _CODE_SUFFIXES and not is_test_path(path) for path in paths
-        )
-        if source:
+        suffixes = {
+            Path(path).suffix.lower() for path in paths if not is_test_path(path)
+        } & _CODE_SUFFIXES
+        if suffixes:
             source_commits += 1
             with_tests += tests
+            # Rust keeps unit tests inline in the source file (#225): a file list cannot see them.
+            rust_source_commits += suffixes == {".rs"}
 
     def concentration(pool: Iterable[_Commit]) -> dict[str, Any]:
         counts = Counter(
@@ -647,6 +649,7 @@ def _summarize(repos: Sequence[_Repo], now: int, thresholds: Thresholds) -> dict
             "source_commits": source_commits,
             "source_commits_touching_tests": with_tests,
             "share": _share(with_tests, source_commits),
+            "rust_source_commits": rust_source_commits,
         },
         "ai_assistance": {
             "ai_coauthored_commits": sum(commit.ai_coauthored for commit in changes),

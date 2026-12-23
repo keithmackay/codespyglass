@@ -16,6 +16,7 @@ from typing import Any
 
 from codespyglass.insights.activity_period import bracketed
 from codespyglass.insights.thresholds import Thresholds, default_thresholds
+from codespyglass.priorities import SECRETS_TO_CHECK
 
 CONTRACT_VERSION = "1.0"
 GRADES = {1: "F", 2: "D", 3: "C", 4: "B", 5: "A"}
@@ -87,6 +88,8 @@ _ACTION_TITLES = {
     "dependencies.license_visibility": "Resolve unidentified dependency licenses",
     "infrastructure.configuration": "Fix flagged infrastructure settings",
 }
+# Levels 1 and 2 need a confirmed credential pattern; below that nothing is known to be exposed.
+_UNCONFIRMED_SECRETS_TITLE = "Check the possible secrets and move any real one to a secret store"
 # What has to be measured before an area with no evidence can be graded.
 _MEASURE_TO_GRADE = {
     "security": "Run the secret-file, source-pattern and infrastructure checks over the project "
@@ -197,6 +200,13 @@ def primary_hosted(hosted: Mapping[str, Any] | None) -> Mapping[str, Any] | None
         if isinstance(row.get("pull_requests"), dict)
     ]
     return max(rows, key=lambda row: row["pull_requests"].get("total", 0), default=None)
+
+
+def _inline_tests_hidden(tests: Mapping[str, Any], t: Thresholds) -> bool:
+    """True when most source commits change Rust, whose inline tests a file list cannot see."""
+    source = tests.get("source_commits") or 0
+    rust = tests.get("rust_source_commits") or 0
+    return bool(source) and rust / source >= t.number("tests.inline_language_share")
 
 
 def delivery_signals(
@@ -457,7 +467,10 @@ def delivery_signals(
             f"{_pct(share)} of {tests['source_commits']} commits that change source code also "
             "change a test file."
         )
-        if share < t.number("tests.share_rare"):
+        # Rust unit tests live inline in the source file (#225), so a low share there
+        # says nothing about testing: only the strength below is still raised.
+        hidden = _inline_tests_hidden(tests, t)
+        if share < t.number("tests.share_rare") and not hidden:
             signals.append(
                 Signal(
                     "testing",
@@ -473,7 +486,7 @@ def delivery_signals(
                     target=tests_target,
                 )
             )
-        elif share < t.number("tests.share_some"):
+        elif share < t.number("tests.share_some") and not hidden:
             signals.append(
                 Signal(
                     "testing",
@@ -820,7 +833,9 @@ def _priority_signals(
                 level,
                 str(item.get("title")),
                 str(item.get("summary")),
-                action=_ACTION_TITLES.get(metric_id, str(item.get("title"))),
+                action=_UNCONFIRMED_SECRETS_TITLE
+                if metric_id == "security.exposed_secrets" and level >= 3
+                else _ACTION_TITLES.get(metric_id, str(item.get("title"))),
                 how=str(item.get("action") or ""),
                 effort=effort,
                 anchor=priority_anchor(metric_id),
@@ -1132,13 +1147,23 @@ def shop_profile(
     tests = aggregate.get("test_discipline") or {}
     if tests.get("source_commits"):
         share = tests.get("share") or 0.0
+        hidden = _inline_tests_hidden(tests, t)
         tile(
             "tests",
             "Tests change with code",
             _pct(share),
             f"Of {tests['source_commits']} commits that change source code, this share also "
-            "changes a test file.",
-            "bad"
+            "changes a test file."
+            + (
+                f" {tests.get('rust_source_commits')} of them change Rust source, whose unit "
+                "tests usually sit inline in the same file under #[cfg(test)], so this share "
+                "undercounts them and is not graded."
+                if hidden
+                else ""
+            ),
+            "neutral"
+            if hidden
+            else "bad"
             if share < t.number("tests.share_rare")
             else "warn"
             if share < t.number("tests.share_some")
@@ -1420,7 +1445,15 @@ def build_brief(
         strengths += [s for s in signals if s.level == 4 and s.basis != "heuristic"][
             : 3 - len(strengths)
         ]
-    actions = sorted((s for s in merged if s.level <= 3 and s.action), key=order)
+    # Unconfirmed secrets are level 4, so never a top risk, but someone still has to check them.
+    actions = sorted(
+        (
+            s
+            for s in merged
+            if s.action and (s.level <= 3 or (s.how or "").startswith(SECRETS_TO_CHECK))
+        ),
+        key=order,
+    )
     return {
         "version": CONTRACT_VERSION,
         "overall": {
