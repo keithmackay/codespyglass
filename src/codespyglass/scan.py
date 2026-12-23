@@ -851,6 +851,8 @@ def write_scan(
                 sql_dialect_overrides=sql_dialect_overrides,
                 c_header_language=c_header_language,
                 **language_options,
+                sql_dialect_inferred=sql_selection.basis == "inferred",
+                sql_unselected_reason=None,
             )[0],
             cast(list[SourceAnalysis], []),
         )[0]

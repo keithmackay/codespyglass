@@ -730,9 +730,12 @@ class FolderSelection:
         parts = parent.split("/")
         for depth in range(len(root.path.split("/")) + 1, len(parts) + 1):
             rule = folder_rule("/".join(parts[:depth]))
-            if rule is not None and rule.category != "vendored":
-                if not (rule.category == "hidden" and self.include_hidden):
-                    return False
+            if (
+                rule is not None
+                and rule.category != "vendored"
+                and not (rule.category == "hidden" and self.include_hidden)
+            ):
+                return False
         return True
 
     def checked_folders(self) -> list[str]:
