@@ -132,6 +132,8 @@ def classify_source_origin(path: str) -> tuple[SourceOrigin, str | None]:
         return "generated", "Recognized .NET/NuGet/MSBuild output path or artifact name."
     if filename.endswith((".min.js", ".min.mjs", ".min.cjs")):
         return "generated", "Explicit minified JavaScript filename."
+    if re.search(r"[.-]bundle\.(?:js|mjs|cjs)$", filename):
+        return "generated", "Conventional bundled JavaScript filename (*.bundle.js, *-bundle.js)."
     if filename.endswith(
         (
             ".g.cs",

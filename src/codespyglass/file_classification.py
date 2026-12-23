@@ -107,10 +107,11 @@ def is_dockerfile_name(filename: str) -> bool:
 
 
 CLASSIFIER_ID = "codespyglass.file-classification"
-CLASSIFIER_VERSION = "1.0"
+CLASSIFIER_VERSION = "1.1"
 CATEGORY_LABELS = {
     "source_code": "Source code",
     "configuration_data": "Configuration and data",
+    "localization_data": "Localization catalogs",
     "dependency_metadata": "Dependency and project metadata",
     "documentation": "Documentation",
     "generated_build": "Generated and build artifacts",
@@ -242,6 +243,23 @@ _CONFIG_FORMATS = {
     ".ipynb": "Jupyter notebook",
     ".pubxml": "MSBuild publish profile",
 }
+# Translation catalog formats, recognized wherever they sit.
+_LOCALIZATION_FORMATS = {
+    ".po": "Gettext catalog",
+    ".pot": "Gettext template",
+    ".xlf": "XLIFF",
+    ".xliff": "XLIFF",
+    ".arb": "Flutter ARB",
+    ".strings": "Apple strings",
+}
+# Structured-data files in one of these folders are translation catalogs
+# (``src/lib/i18n/locales/de-DE/translation.json``, ``config/locales/fr.yml``).
+_LOCALIZATION_DIRS = frozenset(
+    {"i18n", "l10n", "locale", "locales", "translation", "translations", "lang", "langs"}
+)
+_LOCALIZATION_DATA_SUFFIXES = frozenset(
+    {".json", ".jsonc", ".json5", ".yaml", ".yml", ".toml", ".properties"}
+)
 _DOCUMENT_FORMATS = {
     ".md": "Markdown",
     ".markdown": "Markdown",
@@ -505,7 +523,7 @@ def _format_name(filename: str, language: str, binary: bool) -> str:
         return "Gradle build script"
     if suffix in _PROJECT_FORMATS:
         return _PROJECT_FORMATS[suffix]
-    for formats in (_CONFIG_FORMATS, _DOCUMENT_FORMATS, _ASSET_FORMATS):
+    for formats in (_CONFIG_FORMATS, _LOCALIZATION_FORMATS, _DOCUMENT_FORMATS, _ASSET_FORMATS):
         if suffix in formats:
             return formats[suffix]
     if binary:
@@ -633,6 +651,19 @@ def classify_file(item: FileInventory) -> FileClassification:
         return result(
             "documentation",
             "Recognized documentation/text format or conventional documentation filename.",
+        )
+    if suffix in _LOCALIZATION_FORMATS or (
+        suffix in _LOCALIZATION_DATA_SUFFIXES
+        and filename not in _CONFIG_NAMES
+        and directories & _LOCALIZATION_DIRS
+    ):
+        if suffix in _LOCALIZATION_DATA_SUFFIXES:
+            # Its own format row, so translation bundles do not read as the JSON/YAML
+            # the team writes by hand.
+            file_format = f"{file_format} localization catalog"
+        return result(
+            "localization_data",
+            "Translation catalog format, or structured data in a conventional i18n/l10n/locales/translations folder.",
         )
     if (
         suffix in _CONFIG_FORMATS
@@ -784,7 +815,7 @@ def category_classifier_metadata() -> dict[str, Any]:
             "Categories and formats are descriptive heuristics, not verified authorship, runtime use or parser support.",
             "Generated and third-party filename/path conventions take precedence over other purposes. Binary/asset flags precede manifest/documentation/source categories.",
             "Paths declared with --vendored are third-party unless a generated/build convention matches first; the declaration is the user's, not a verified provenance.",
-            "Source-code LOC excludes configuration/data, dependency/project metadata, documentation, generated/vendor artifacts, assets/binaries and unrecognized files; it is not an analyzer coverage denominator.",
+            "Source-code LOC excludes configuration/data, localization catalogs, dependency/project metadata, documentation, generated/vendor artifacts, assets/binaries and unrecognized files; it is not an analyzer coverage denominator.",
         ],
     }
 

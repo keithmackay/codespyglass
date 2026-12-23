@@ -137,7 +137,8 @@ def test_unbounded_or_outside_paths_are_kept_unrecognized_without_io(path):
 def test_categories_partition_all_files_and_reconcile_loc_bytes_and_denominators():
     items = [
         file("src/main.py", "Python", 20),
-        file("settings.json", loc=10),
+        file("settings.json", loc=6),
+        file("locales/en.json", loc=4),
         file("package-lock.json", loc=30),
         file("README.md", loc=5),
         file("obj/project.assets.json", loc=15),
@@ -162,7 +163,7 @@ def test_categories_partition_all_files_and_reconcile_loc_bytes_and_denominators
 def test_metadata_states_descriptive_method_and_coverage_limitations():
     metadata = category_classifier_metadata()
     assert metadata["id"] == "codespyglass.file-classification"
-    assert metadata["version"] == "1.0"
+    assert metadata["version"] == "1.1"
     assert "no target file contents" in metadata["method"]
     assert any("not an analyzer coverage denominator" in value for value in metadata["limitations"])
 
