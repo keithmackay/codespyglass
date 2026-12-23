@@ -64,9 +64,11 @@ _PHP_USE = re.compile(r"^[ \t]*use[ \t]+(?:function[ \t]+|const[ \t]+)?([\w\\]+)
 _GO_MODULE = re.compile(r"^module[ \t]+(\S+)", re.MULTILINE)
 _GO_STRING = re.compile(r'"([^"\s]{1,300})"')
 _JS_TYPE_ONLY = re.compile(r"^[;\s]*(?:import|export)\s+type\b")
-# Top-level folders whose include roots hold someone else's headers.
-_VENDORED = frozenset(
+# Top-level folders whose include roots never serve the rest of the tree: vendored
+# code holds someone else's headers, and tooling keeps its own copies of them.
+_NOT_SHARED = frozenset(
     {"vendor", "vendors", "third_party", "thirdparty", "3rdparty", "external", "extern", "deps"}
+    | {"tools", "tooling", "scripts"}
 )
 _C_INCLUDE = re.compile(r'^[ \t]*#[ \t]*include[ \t]*([<"])([^>"\n]{1,300})[>"]', re.MULTILINE)
 _RUST_QUALIFIED = re.compile(r"(?<![\w:])([a-z_][a-z0-9_]{0,63})::[A-Za-z_{]")
@@ -468,19 +470,23 @@ class _Resolver:
         `include` serve every file. The most specific root wins, then the shallowest
         (`include` before `include/uapi`). Only when no such root holds the header may
         one top-level folder's include root serve the rest of the tree (`src/include`
-        for `contrib/...`), and never a vendored one. A choice between different
+        for `contrib/...`): never a vendored or tooling one, and never for a header that
+        a deeper subtree root also holds (`asm/barrier.h` under `arch/x86/include`). A choice between different
         headers, or a match on the including file itself, is left unresolved.
         """
         own = PurePosixPath(path).parts
         ranked: list[tuple[int, int, int, str]] = []
+        restricted = False
         for root, candidate in self.headers.get(self._normal(spec) or "", ()):
             parts = () if root == "." else PurePosixPath(root).parts
             owner = parts[: -2 if parts[-1:] == ("uapi",) else -1]
             if own[: len(owner)] == owner:
                 ranked.append((0, -len(owner), len(parts), candidate))
-            elif len(owner) == 1 and owner[0].casefold() not in _VENDORED:
+            elif len(owner) == 1 and owner[0].casefold() not in _NOT_SHARED:
                 ranked.append((1, 0, len(parts), candidate))
-        if not ranked:
+            else:
+                restricted = True  # e.g. `arch/x86/include`: the header is subtree-specific
+        if not ranked or (restricted and ranked[0][0] == 1):
             return None
         ranked.sort()
         best = {item[3] for item in ranked if item[:3] == ranked[0][:3]}

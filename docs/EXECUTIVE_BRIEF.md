@@ -926,10 +926,12 @@ the repository root, under every folder named `include` and under its `uapi` fol
 root and a top-level `include/` serve every file. The most specific folder wins, then the
 shallowest (`include/` before `include/uapi/`). Only when none of those holds the header may one
 top-level folder's include root serve the rest of the tree (`src/include/` for `contrib/...`);
-vendored folders (`vendor/`, `third_party/`, `external/`, `deps/` and similar) never do. An include
-that would have to choose between different headers, or that names the including file itself, is
-left unresolved rather than guessed, and headers not in the project, such as `<stdio.h>`, count
-as external. Resolved call sites from the existing code map are added where available.
+vendored and tooling folders (`vendor/`, `third_party/`, `deps/`, `tools/`, `scripts/` and
+similar) never do, and neither does any folder for a header that a deeper root such as
+`arch/x86/include/` also holds. An include that would have to choose between different headers,
+or that names the including file itself, is left unresolved rather than guessed, and headers not
+in the project, such as `<stdio.h>`, count as external. Resolved call sites from the existing code
+map are added where available.
 
 The map is layered: modules nothing depends on are at the top and shared foundations at the
 bottom. Modules in a dependency cycle have a red outline. Red arrows are the lightest set of
