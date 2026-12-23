@@ -632,9 +632,14 @@ def collect_imports(
     source = [
         row
         for row in files
-        # Type declarations stay graph nodes so `import type` from a *.d.ts resolves.
-        if row.get("file_category") in {"source_code", "type_declarations"}
-        and not row.get("is_binary")
+        if not row.get("is_binary")
+        and (
+            row.get("file_category") == "source_code"
+            # A *.d.ts stays a graph node so `import type` from it resolves; *.js.flow
+            # has no supported grammar and would only count as unsupported.
+            or row.get("file_category") == "type_declarations"
+            and PurePosixPath(str(row.get("path", ""))).suffix.lower() in SUPPORTED_SUFFIXES
+        )
     ][:MAX_FILES]
     scan = ImportScan(source=source, assigned={})
     if not source:
