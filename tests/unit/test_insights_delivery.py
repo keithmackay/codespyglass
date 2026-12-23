@@ -279,3 +279,22 @@ def test_unreadable_repository_marks_the_period_partial_but_an_empty_one_does_no
     assert result("good", "empty") == ("completed", True)
     for unreadable in ("broken", "bad-ref", "refused"):
         assert result("good", unreadable) == ("partial", False), unreadable
+
+
+@pytest.mark.parametrize(
+    ("dates", "share"),
+    [
+        # One day apart, but on either side of a week boundary: two active weeks of two.
+        (["2026-05-27T10:00:00+00:00", "2026-05-28T10:00:00+00:00"], 1.0),
+        # A commit every day for 20 days touches every week its span covers.
+        ([f"2026-05-{day:02d}T10:00:00+00:00" for day in range(1, 21)], 1.0),
+        # The first and last weeks are active, the two between them are not.
+        (["2026-04-30T10:00:00+00:00", "2026-05-27T10:00:00+00:00"], 0.5),
+    ],
+)
+def test_active_week_share_never_exceeds_one(tmp_path, dates, share):
+    # deepseek-ai/deepseek-harness reported 1.0526 (#172): active weeks were counted on
+    # a fixed week grid, but the span was measured from the first commit.
+    _history(tmp_path, "weeks", dates)
+    report = collect_delivery_insights(tmp_path, ["weeks"], now=NOW).report
+    assert report["aggregate"]["cadence"]["active_week_share"] == share
