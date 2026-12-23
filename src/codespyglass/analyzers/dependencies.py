@@ -7,7 +7,7 @@ import posixpath
 import re
 import tomllib
 import xml.etree.ElementTree as ET
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -341,6 +341,11 @@ def _go_mod(path: Path, relative: str) -> list[Dependency]:
     return found
 
 
+def _without_marker(requirement: str) -> str:
+    """A PEP 508 requirement without its environment marker (``; python_version < '3.12'``)."""
+    return requirement.split(";", 1)[0].strip()
+
+
 def _toml(path: Path, relative: str) -> list[Dependency]:
     data = tomllib.loads(path.read_text(encoding="utf-8"))
     found: list[Dependency] = []
@@ -351,7 +356,7 @@ def _toml(path: Path, relative: str) -> list[Dependency]:
             for requirement in requirements:
                 if not isinstance(requirement, str):
                     continue
-                match = PYTHON_REQUIREMENT.match(requirement)
+                match = PYTHON_REQUIREMENT.match(_without_marker(requirement))
                 if match:
                     found.append(
                         Dependency("pypi", match.group(1), match.group(2), relative, "declared")
@@ -363,7 +368,7 @@ def _toml(path: Path, relative: str) -> list[Dependency]:
                 continue
             for requirement in requirements:
                 if isinstance(requirement, str):
-                    match = PYTHON_REQUIREMENT.match(requirement)
+                    match = PYTHON_REQUIREMENT.match(_without_marker(requirement))
                     if match:
                         found.append(
                             Dependency("pypi", match.group(1), match.group(2), relative, "declared")
@@ -729,6 +734,53 @@ def team_dependencies(dependencies: list[Dependency]) -> tuple[list[Dependency],
         else:
             kept.append(dependency)
     return kept, left_out
+
+
+# Python lockfiles this module parses; each resolves the pyproject.toml files at or below it.
+_PYTHON_LOCKFILES = frozenset({"uv.lock", "poetry.lock"})
+
+
+def without_lock_resolved_declarations(dependencies: Sequence[Dependency]) -> list[Dependency]:
+    """Drop ``pyproject.toml`` declarations that a Python lockfile resolves.
+
+    A declared specifier (``>=2026.10.19``, ``==1.2.1``) names a range, not a release,
+    and the nearest lockfile in the same directory or a parent one (a uv workspace
+    root) already records the version installed when it lists the package. For
+    a per-version measure such as license visibility, counting both would count one
+    package twice. A declaration also made in another manifest, or with no lockfile
+    listing the package, is kept.
+    """
+    locked = {
+        (PurePosixPath(path).parent, _canonical_package_name("pypi", item.name))
+        for item in dependencies
+        if item.ecosystem == "pypi" and item.version_kind != "declared"
+        for path in (item.source_path, *item.source_paths)
+        if PurePosixPath(path).name.lower() in _PYTHON_LOCKFILES
+    }
+
+    lock_folders = {folder for folder, _ in locked}
+
+    def nearest_lock_folder(path: str) -> PurePosixPath | None:
+        # The lockfile sits beside the pyproject.toml or, in a uv workspace, above it;
+        # the nearest one is the project's own and a lockfile further up is not.
+        return next(
+            (folder for folder in PurePosixPath(path).parents if folder in lock_folders), None
+        )
+
+    def resolved(item: Dependency) -> bool:
+        paths = {path for path in (item.source_path, *item.source_paths) if path}
+        name = _canonical_package_name("pypi", item.name)
+        return bool(paths) and all(
+            PurePosixPath(path).name.lower() == "pyproject.toml"
+            and (nearest_lock_folder(path), name) in locked
+            for path in paths
+        )
+
+    return [
+        item
+        for item in dependencies
+        if not (item.ecosystem == "pypi" and item.version_kind == "declared" and resolved(item))
+    ]
 
 
 def is_supported_manifest(path: Path) -> bool:

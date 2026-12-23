@@ -16,7 +16,7 @@ from typing import Any
 from codespyglass.advisories import cve_ids
 from codespyglass.advisory_fixes import lacks_fix
 from codespyglass.advisory_severity import display_bucket
-from codespyglass.analyzers.dependencies import Dependency
+from codespyglass.analyzers.dependencies import Dependency, without_lock_resolved_declarations
 from codespyglass.analyzers.inventory import FileInventory
 from codespyglass.analyzers.osv_scanner import (
     _PEP440_VERSION,
@@ -1805,7 +1805,7 @@ def build_priority_assessments(
         _dependencies(dependencies, vulnerabilities, analyzers),
         *_callables(language_analysis, findings),
         _source_patterns(language_analysis, findings, analyzers, infrastructure=False),
-        _licenses(dependencies, package_licenses, analyzers),
+        _licenses(without_lock_resolved_declarations(dependencies), package_licenses, analyzers),
         _testing(findings, analyzers),
         _ci(language_analysis, findings, analyzers),
         _documentation(findings, analyzers),
