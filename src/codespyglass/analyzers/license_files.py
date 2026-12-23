@@ -7,10 +7,14 @@ from pathlib import Path
 from codespyglass.discovery import discover_files
 from codespyglass.models import Evidence, Finding
 
+# Both the American "license" and British "licence" spellings are common root names.
 LICENSE_NAMES = {
     "license",
     "license.txt",
     "license.md",
+    "licence",
+    "licence.txt",
+    "licence.md",
     "copying",
     "copying.txt",
     "notice",
@@ -54,7 +58,7 @@ def analyze_license_files(
             id="LICENSE-FILE-NOTDETECTED-001",
             category="licensing",
             title="License file not detected",
-            summary="No common root-level LICENSE, COPYING, or NOTICE file was detected.",
+            summary="No common root-level LICENSE, LICENCE, COPYING, or NOTICE file was detected.",
             limitations=[
                 "License terms may be declared in another file or external policy; this is not a legal conclusion."
             ],
