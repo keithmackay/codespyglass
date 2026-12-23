@@ -8,10 +8,11 @@ No source contents, filesystem access or package execution is used here.
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import PurePosixPath
+from types import MappingProxyType
 from typing import Literal
 
 from codespyglass.path_globs import matches_glob_subtree
@@ -53,6 +54,82 @@ def declared_vendored_paths(patterns: Iterable[str]) -> Iterator[tuple[str, ...]
         yield selected
     finally:
         _DECLARED_VENDORED.reset(token)
+
+
+# Scan-relative paths of compiled or minified bundles found from the scan's own
+# inventory measurements (see ``generated_bundle_paths``), for the scan in progress.
+# The path set is the classifier cache key; the reasons say which rule matched.
+_GENERATED_BUNDLES: ContextVar[frozenset[str]] = ContextVar(
+    "codespyglass_generated_bundles", default=frozenset()
+)
+_GENERATED_BUNDLE_REASONS: ContextVar[Mapping[str, str]] = ContextVar(
+    "codespyglass_generated_bundle_reasons", default=MappingProxyType({})
+)
+_BUNDLE_SUFFIXES = (".js", ".mjs", ".cjs", ".css")
+# A sibling ``<file>.map`` also marks compiled TypeScript declaration output.
+_MAPPED_SUFFIXES = (*_BUNDLE_SUFFIXES, ".ts")
+MINIFIED_MIN_BYTES = 4096
+MINIFIED_MIN_BYTES_PER_LINE = 250
+SOURCE_MAP_SIBLING_REASON = (
+    "Compiled bundle: a sibling source map (<file>.map) is in the repository."
+)
+MINIFIED_BUNDLE_REASON = (
+    f"Minified bundle: at least {MINIFIED_MIN_BYTES:,} bytes averaging "
+    f"{MINIFIED_MIN_BYTES_PER_LINE}+ bytes per line (measured size heuristic)."
+)
+
+
+def generated_bundle_paths(
+    files: Iterable[tuple[str, int, int]],
+) -> dict[str, str]:
+    """Paths of compiled or minified script/style bundles, with the rule that matched.
+
+    ``files`` holds ``(scan-relative path, bytes, total lines)`` from the inventory, so
+    no file is re-read. A ``.js``/``.mjs``/``.cjs``/``.css`` (or ``.ts``) file counts
+    when its sibling ``<file>.map`` is listed, or when a script/style file is at least
+    ``MINIFIED_MIN_BYTES`` and averages ``MINIFIED_MIN_BYTES_PER_LINE`` bytes per line:
+    hand-written code does not average lines that long.
+    """
+    rows = [(path.replace("\\", "/"), size, lines) for path, size, lines in files]
+    listed = {path for path, _, _ in rows}
+    found: dict[str, str] = {}
+    for path, size, lines in rows:
+        lowered = path.casefold()
+        # The map must be named exactly ``<file>.map``: on a case-sensitive filesystem
+        # ``App.js`` is not compiled because ``app.js.map`` exists.
+        if lowered.endswith(_MAPPED_SUFFIXES) and f"{path}.map" in listed:
+            found[path] = SOURCE_MAP_SIBLING_REASON
+        elif (
+            lowered.endswith(_BUNDLE_SUFFIXES)
+            and size >= MINIFIED_MIN_BYTES
+            and size / max(lines, 1) >= MINIFIED_MIN_BYTES_PER_LINE
+        ):
+            found[path] = MINIFIED_BUNDLE_REASON
+    return found
+
+
+@contextmanager
+def generated_bundles_scope() -> Iterator[None]:
+    """Start one scan with no detected bundles; restore the previous set on exit."""
+    token = _GENERATED_BUNDLES.set(frozenset())
+    reasons_token = _GENERATED_BUNDLE_REASONS.set(MappingProxyType({}))
+    try:
+        yield
+    finally:
+        _GENERATED_BUNDLE_REASONS.reset(reasons_token)
+        _GENERATED_BUNDLES.reset(token)
+
+
+def record_generated_bundles(bundles: Mapping[str, str]) -> None:
+    """Treat ``bundles`` (path to rule reason) as generated for the rest of the scan."""
+    reasons = {path.replace("\\", "/"): reason for path, reason in bundles.items()}
+    _GENERATED_BUNDLE_REASONS.set(MappingProxyType(reasons))
+    _GENERATED_BUNDLES.set(frozenset(reasons))
+
+
+def generated_bundles() -> frozenset[str]:
+    """The bundle paths recorded for the scan in progress (empty outside a scan)."""
+    return _GENERATED_BUNDLES.get()
 
 
 def declared_vendored_patterns() -> tuple[str, ...]:
@@ -109,12 +186,14 @@ def _dotnet_build_path(parts: tuple[str, ...]) -> bool:
 
 
 def classify_source_origin(path: str) -> tuple[SourceOrigin, str | None]:
-    """Return a label and fixed rule explanation, without guessing from code size.
+    """Return a label and fixed rule explanation from the path alone.
 
     ``assets``, ``lib`` and ``build`` alone are deliberately insufficient: these
     frequently contain maintained application source. Conventional generated and
-    third-party rules win; a path the user declared with ``--vendored`` is
-    ``vendor`` only when none of them matched.
+    third-party rules win, then a bundle the scan recorded from its inventory
+    (``record_generated_bundles``: a sibling source map, or minified line lengths);
+    a path the user declared with ``--vendored`` is ``vendor`` only when none of
+    them matched.
     """
     normalized = path.replace("\\", "/")
     if not normalized:
@@ -181,6 +260,9 @@ def classify_source_origin(path: str) -> tuple[SourceOrigin, str | None]:
             for index in range(len(directories) - 2)
         ):
             return "generated", "Script in a conventional web build output directory."
+    bundles = _GENERATED_BUNDLES.get()
+    if bundles and normalized in bundles:
+        return "generated", _GENERATED_BUNDLE_REASONS.get().get(normalized, MINIFIED_BUNDLE_REASON)
     if is_declared_vendored(normalized):
         return "vendor", DECLARED_VENDORED_REASON
     return "project", None

@@ -110,7 +110,12 @@ from codespyglass.languages.runner import (
     analyze_language_bundle,
     analyzer_statuses,
 )
-from codespyglass.languages.source_origin import declared_vendored_paths
+from codespyglass.languages.source_origin import (
+    declared_vendored_paths,
+    generated_bundle_paths,
+    generated_bundles_scope,
+    record_generated_bundles,
+)
 from codespyglass.models import (
     AnalyzerState,
     AnalyzerStatus,
@@ -183,7 +188,7 @@ def _with_declared_vendored(scan: Callable[P, None]) -> Callable[P, None]:
     @wraps(scan)
     def run(*args: P.args, **kwargs: P.kwargs) -> None:
         patterns = signature.bind(*args, **kwargs).arguments.get("vendored", ())
-        with declared_vendored_paths(tuple(patterns)):
+        with declared_vendored_paths(tuple(patterns)), generated_bundles_scope():
             scan(*args, **kwargs)
 
     return run
@@ -857,6 +862,11 @@ def write_scan(
     # holds checked folders only and feeds the code metrics. CI and infrastructure
     # files from unchecked folders still reach their purpose-built language checks.
     all_items, all_unreadable_files = inventory_result
+    # Compiled and minified bundles (a sibling source map, or minified line lengths)
+    # count as generated from here on, like path-named build output.
+    record_generated_bundles(
+        generated_bundle_paths((item.path, item.bytes, item.total_lines) for item in all_items)
+    )
     retained_items: list[FileInventory] = []
     if folder_selection is None:
         items, unreadable_files = all_items, all_unreadable_files
