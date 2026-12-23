@@ -97,7 +97,6 @@ MAX_SAVED_FOLDERS = 20_000
 _VENDORED_NAMES = frozenset(
     {
         "vendor",
-        "vendors",
         "third_party",
         "third-party",
         "thirdparty",
@@ -114,6 +113,14 @@ _VENDORED_NAMES = frozenset(
 )
 _VENDORED_PAIRS = frozenset({("wwwroot", "lib"), ("public", "lib"), ("public", "libs")})
 _VENDORING_MARKERS = frozenset({"upstream", ".vendored-from", "readme.vendor", "vendor.json"})
+# ``vendors`` also names hardware or platform vendor abstraction folders (for example
+# ``ggml-cuda/vendors/{cuda,hip,musa}.h``), so it counts as vendored only when it or a
+# folder directly inside it carries a third-party marker: a licence file or a package
+# manifest of its own.
+_PLURAL_VENDOR_NAME = "vendors"
+_THIRD_PARTY_LICENCE = re.compile(r"^(?:licen[cs]e|copying)(?:[-_.][\w.-]+)?$", re.IGNORECASE)
+_THIRD_PARTY_MANIFESTS = frozenset({"package.json", "bower.json", "composer.json"})
+MAX_MARKER_SUBFOLDERS = 200
 _TEST_FOLDER_EXTRA = re.compile(
     r"^(?:androidtest|testfixtures|integrationtests?|unittests?|testdata|cypress|playwright)$"
     r"|[._-](?:unit|integration|e2e|functional|acceptance)?tests?$",
@@ -154,8 +161,13 @@ def folder_rule(
     filenames: Iterable[str] = (),
     *,
     vendored_patterns: Sequence[str] = (),
+    third_party_marker: str | None = None,
 ) -> FolderRule | None:
-    """The default-uncheck rule a folder carries of its own, or ``None``."""
+    """The default-uncheck rule a folder carries of its own, or ``None``.
+
+    ``third_party_marker`` is the marker :func:`third_party_marker` found for a
+    ``vendors`` folder; without one such a folder has no rule of its own.
+    """
     parts = relative_path.split("/")
     name = parts[-1]
     candidate = candidate_folder(name)
@@ -171,6 +183,10 @@ def folder_rule(
     lowered = name.casefold()
     if lowered in _VENDORED_NAMES:
         return FolderRule("vendored", "Conventional vendored or third-party folder name.")
+    if lowered == _PLURAL_VENDOR_NAME and third_party_marker:
+        return FolderRule(
+            "vendored", f"Folder named vendors holding third-party code ({third_party_marker})."
+        )
     if len(parts) > 1 and (parts[-2].casefold(), lowered) in _VENDORED_PAIRS:
         return FolderRule("vendored", "Bundled front-end library folder.")
     if vendored_patterns and matches_glob_subtree(relative_path, vendored_patterns):
@@ -186,6 +202,41 @@ def folder_rule(
         return FolderRule("tests", "Test folder (test naming convention).")
     if name.startswith("."):
         return FolderRule("hidden", "Hidden folder; analysed only with --include-hidden.")
+    return None
+
+
+def _is_third_party_marker(name: str) -> bool:
+    return bool(_THIRD_PARTY_LICENCE.match(name)) or name.casefold() in _THIRD_PARTY_MANIFESTS
+
+
+def third_party_marker(path: Path, filenames: Iterable[str] = ()) -> str | None:
+    """A licence or package manifest in ``path`` or a folder directly inside it.
+
+    Returns the marker's path relative to ``path`` (names only, never contents), or
+    ``None``. At most ``MAX_MARKER_SUBFOLDERS`` subfolders are looked at; links and
+    unreadable folders are skipped.
+    """
+    for name in sorted(filenames):
+        if _is_third_party_marker(name):
+            return name
+    try:
+        with os.scandir(path) as entries:
+            folders = sorted(
+                entry.name for entry in entries if entry.is_dir(follow_symlinks=False)
+            )
+    except OSError:
+        return None
+    for folder in folders[:MAX_MARKER_SUBFOLDERS]:
+        try:
+            with os.scandir(path / folder) as entries:
+                names = sorted(
+                    entry.name for entry in entries if entry.is_file(follow_symlinks=False)
+                )
+        except OSError:
+            continue
+        for name in names:
+            if _is_third_party_marker(name):
+                return f"{folder}/{name}"
     return None
 
 
@@ -465,7 +516,14 @@ def walk_folders(
             continue
         seen.add(identity)
         if relative != ".":
-            node.rule = folder_rule(relative, filenames, vendored_patterns=vendored)
+            marker = (
+                third_party_marker(current_path, filenames)
+                if current_path.name.casefold() == _PLURAL_VENDOR_NAME
+                else None
+            )
+            node.rule = folder_rule(
+                relative, filenames, vendored_patterns=vendored, third_party_marker=marker
+            )
         kept_directories: list[str] = []
         for name in sorted(directories):
             child = name if relative == "." else f"{relative}/{name}"

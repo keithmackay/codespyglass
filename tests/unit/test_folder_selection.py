@@ -186,6 +186,34 @@ def test_declared_vendored_globs_are_unchecked_as_vendored(tmp_path):
     assert _states(selection)["libs/own"] == (True, None)
 
 
+def test_vendors_folder_is_vendored_only_with_third_party_markers(tmp_path):
+    # Issue #197: bundled libraries under ``vendors/`` (plural) are third-party code, but
+    # ``vendors/`` also names hardware vendor headers such as ggml-cuda/vendors/cuda.h.
+    root = tmp_path / "p"
+    _write(root, "ui/lib/vendors/big-integer/BigInteger.js")
+    _write(root, "ui/lib/vendors/big-integer/LICENSE")
+    _write(root, "web/Vendors/decimal.js/package.json")
+    _write(root, "web/Vendors/decimal.js/decimal.js")
+    _write(root, "libs/vendors/LICENCE.md")
+    _write(root, "libs/vendors/lib.js")
+    _write(root, "ggml/src/ggml-cuda/vendors/cuda.h")
+    _write(root, "ggml/src/ggml-cuda/vendors/hip.h")
+    _write(root, "deep/vendors/a/b/LICENSE")
+    _write(root, "deep/vendors/a/code.js")
+    selection = build_folder_selection(root)
+    states = _states(selection)
+    assert states["ui/lib/vendors"] == (False, "vendored")
+    assert "big-integer/LICENSE" in selection.states["ui/lib/vendors"].reason
+    assert states["web/Vendors"] == (False, "vendored")
+    assert states["libs/vendors"] == (False, "vendored")
+    # No licence or manifest of its own, or only one two folders down: stays checked.
+    assert states["ggml/src/ggml-cuda/vendors"] == (True, None)
+    assert states["deep/vendors"] == (True, None)
+    # The singular name needs no marker.
+    _write(root, "app/vendor/x.js")
+    assert _states(build_folder_selection(root))["app/vendor"] == (False, "vendored")
+
+
 def test_hidden_folders_follow_include_hidden(tmp_path):
     root = tmp_path / "p"
     _write(root, ".config/tool.py")
