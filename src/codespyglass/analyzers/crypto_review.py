@@ -209,6 +209,15 @@ def crypto_rules() -> CryptoRules:
     return build_crypto_rules(load_catalogue(CRYPTO_CATALOGUE))
 
 
+# Batch files share the shell file type, but '#' is not a comment there (it uses REM
+# and '::'), so their text is never masked.
+_UNMASKED_SUFFIXES = frozenset({".bat", ".cmd"})
+
+
+def _no_comment_mask(path: str) -> bool:
+    return PurePosixPath(path).suffix.casefold() in _UNMASKED_SUFFIXES
+
+
 def crypto_file_type(path: str, rules: CryptoRules) -> str | None:
     if PurePosixPath(path).name in rules.excluded_filenames:
         return None
@@ -232,7 +241,11 @@ def scan_crypto_lines(
         if required is not None and not required.search(text):
             continue
         search_text, search_lines = text, lines
-        if rule.ignore_comments and any(p.search(text) for p in rule.patterns_for(file_type)):
+        if (
+            rule.ignore_comments
+            and not _no_comment_mask(path)
+            and any(p.search(text) for p in rule.patterns_for(file_type))
+        ):
             # Lex only files the rule matches at all; blanking keeps offsets and lines.
             if code is None:
                 code_lines = mask_comments(lines, file_type)

@@ -171,8 +171,9 @@ _CRYPTO_LIMITATIONS = [
     ),
     (
         "The TLS-version rule skips protocol names in source comments, found by a per-language "
-        "lexer that keeps string literals; docstrings, heredocs and PowerShell or batch comments "
-        "are read as code. The other rules also match comment text."
+        "lexer that keeps string literals; docstrings and PowerShell or batch comments are read "
+        "as code, a '#' line inside a shell heredoc counts as a comment, and a block comment "
+        "left open at the end of a file is read as code. The other rules also match comment text."
     ),
 ]
 

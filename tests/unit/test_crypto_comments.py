@@ -121,3 +121,31 @@ def test_inventory_counts_skip_commented_protocol_names(tmp_path: Path):
     result = scan_crypto(tmp_path, [item], rules=crypto_rules())
     assert [(m.rule_id, m.line) for m in result.matches] == [(TLS, 2)]
     assert result.inventory[("TLS < 1.2", "weak")] == {"files": 1, "occurrences": 1}
+
+
+@pytest.mark.parametrize(
+    ("text", "path", "file_type"),
+    [
+        # Review of #219: a '/*' the lexer misreads must not hide the rest of the file.
+        ('if c == \'"\' { glob("src/*.rs"); }\nlet v = "TLSv1";', "a.rs", "rust"),
+        ("const parts = s.split(/[/*]/);\nconst v = 'TLSv1';", "a.js", "javascript"),
+        ('auto r = R"(\n/* not a comment\n)";\nint v = TLS1_VERSION;', "a.cpp", "c"),
+        ("note: a <!-- b\nssl_protocols: TLSv1", "a.yaml", "config"),
+    ],
+)
+def test_an_unclosed_block_comment_does_not_hide_later_code(text, path, file_type):
+    # The real setting is on the last line.
+    assert len(text.splitlines()) in _tls_lines(text, path, file_type)
+
+
+def test_unclosed_block_restores_text_and_closed_blocks_stay_masked():
+    lines = ["a = 1; /* TLSv1", "SSLv3", "x"]
+    assert mask_comments(lines, "c") == lines
+    closed = ["a = 1; /* TLSv1 */ b", "SSLv3"]
+    assert mask_comments(closed, "c") == ["a = 1;" + " " * len(" /* TLSv1 */") + " b", "SSLv3"]
+
+
+def test_batch_files_are_not_masked():
+    assert _tls_lines("set OPTS=-x #SSLv3", "run.bat", "shell") == [1]
+    assert _tls_lines("set OPTS=-x #SSLv3", "run.CMD", "shell") == [1]
+    assert _tls_lines("OPTS=-x # SSLv3", "run.sh", "shell") == []

@@ -5,8 +5,10 @@ A small, bounded lexer per catalogue file type. It keeps string literals intact,
 multi-line strings across lines, and replaces comment characters with spaces so that
 offsets and line numbers do not move. When it cannot tell code from a comment it keeps
 the text: an unrecognized string or regular expression can leave a comment in (a false
-positive survives) but should not hide code. Docstrings, heredocs, PowerShell ``<# #>``
-and batch ``REM`` comments are kept as text.
+positive survives) but should not hide code. A block comment still open at the end of
+the file was most likely a misread ``/*`` (say inside a regular expression or an
+unrecognized string), so its text is restored. Docstrings and PowerShell ``<# #>``
+comments are kept as text; heredoc bodies are lexed as shell code.
 """
 
 from __future__ import annotations
@@ -85,8 +87,10 @@ def mask_comments(lines: Sequence[str], file_type: str) -> list[str]:
         return list(lines)
     masked: list[str] = []
     block_end: str | None = None
+    # Where the open block comment began: (line, column) of its opener.
+    block_start: tuple[int, int] = (0, 0)
     long_quote: str | None = None
-    for line in lines:
+    for number, line in enumerate(lines):
         chars = list(line)
         index = 0
         while index < len(line):
@@ -121,6 +125,7 @@ def mask_comments(lines: Sequence[str], file_type: str) -> list[str]:
             pair = next((p for p in syntax.block if line.startswith(p[0], index)), None)
             if pair is not None:
                 chars[index : index + len(pair[0])] = " " * len(pair[0])
+                block_start = (number, index)
                 index += len(pair[0])
                 block_end = pair[1]
                 continue
@@ -129,4 +134,11 @@ def mask_comments(lines: Sequence[str], file_type: str) -> list[str]:
                 break
             index += 1
         masked.append("".join(chars))
+    if block_end is not None:
+        # Never closed: restore everything from the opener on rather than hide the rest
+        # of the file. Comments after it stay in, which can only keep a finding.
+        line_number, column = block_start
+        opened = lines[line_number]
+        masked[line_number] = masked[line_number][:column] + opened[column:]
+        masked[line_number + 1 :] = lines[line_number + 1 :]
     return masked
