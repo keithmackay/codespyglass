@@ -394,7 +394,7 @@ def build_insights(
             if summary:
                 module["model_summary"] = summary
     guide_review = (
-        _agent_guide_review(root, files, provider, llm_cache_dir)
+        _agent_guide_review(root, files, provider, llm_cache_dir, options.llm_excerpts)
         if provider is not None and isinstance(payload.get("ai_readiness"), Mapping)
         else None
     )
@@ -425,12 +425,14 @@ def _agent_guide_review(
     files: Sequence[Mapping[str, Any]],
     provider: llm.LlmProvider,
     cache_dir: Path | None,
+    send_text: bool,
 ) -> dict[str, Any]:
     """The model's commentary on the agent guides the AI readiness section already read."""
     paths = agent_guide_paths(root, (str(row.get("path") or "") for row in files))
     return llm.review_agent_guides(
         provider,
-        [(path, read_agent_guide(root, path)) for path in paths],
+        [(path, read_agent_guide(root, path) if send_text else None) for path in paths],
         root=root,
         cache_dir=cache_dir or llm.default_cache_dir(),
+        send_text=send_text,
     )

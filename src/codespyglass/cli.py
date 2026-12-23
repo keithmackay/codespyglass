@@ -475,15 +475,16 @@ def build_parser() -> argparse.ArgumentParser:
         "--llm",
         choices=list(LLM_PROVIDERS),
         help="opt in to AI interpretation of modules, hotspots and findings; sends file paths, "
-        "measured values, commit subjects and the credential-masked text of agent guide files "
-        "(AGENTS.md, CLAUDE.md and similar) to the selected provider (no source code unless "
+        "measured values and commit subjects to the selected provider (no source text unless "
         "--llm-excerpts is also given)",
     )
     scan.add_argument(
         "--llm-excerpts",
         action="store_true",
-        help="with --llm, also send bounded, credential-masked source excerpts to the provider; "
-        "without it no source text is sent and security triage is skipped",
+        help="with --llm, also send bounded, credential-masked source excerpts and, when the AI "
+        "readiness section runs, agent guide files (AGENTS.md, CLAUDE.md and similar) to the "
+        "provider; without it no file text is sent and security triage and the guide review "
+        "are skipped",
     )
     scan.add_argument(
         "--llm-model",

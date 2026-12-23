@@ -107,7 +107,7 @@ def _repo(tmp_path: Path) -> Path:
     return root
 
 
-def _scan(tmp_path, root, monkeypatch, provider=None, name="report"):
+def _scan(tmp_path, root, monkeypatch, provider=None, name="report", excerpts=True):
     """A scan with ai-review on (stub provider) or off (provider None)."""
 
     def create(*_args, **_kwargs):
@@ -128,7 +128,9 @@ def _scan(tmp_path, root, monkeypatch, provider=None, name="report"):
         report_sections=("ai-readiness",),
         vulnerability_mode=None,
         insight_options=InsightOptions(
-            delivery=False, llm_provider="claude-cli" if provider else None
+            delivery=False,
+            llm_provider="claude-cli" if provider else None,
+            llm_excerpts=excerpts,
         ),
     )
     return output, json.loads((output / "results.json").read_text())
@@ -238,7 +240,7 @@ def test_no_guide_file_sends_nothing_and_says_why(tmp_path, monkeypatch):
 def test_unreadable_guides_send_nothing(tmp_path):
     provider = StubProvider()
     review = review_agent_guides(
-        provider, [("AGENTS.md", None), ("CLAUDE.md", " \n")], root=tmp_path
+        provider, [("AGENTS.md", None), ("CLAUDE.md", " \n")], root=tmp_path, send_text=True
     )
     assert review["status"] == "no_input" and "could be read" in review["reason"]
     assert provider.prompts == []
@@ -259,7 +261,9 @@ def test_unreadable_guides_send_nothing(tmp_path):
 def test_malformed_refused_and_timed_out_replies_fail_with_a_sanitized_reason(
     tmp_path, reply, reason
 ):
-    review = review_agent_guides(StubProvider(reply), [("AGENTS.md", "# Guide\n")], root=tmp_path)
+    review = review_agent_guides(
+        StubProvider(reply), [("AGENTS.md", "# Guide\n")], root=tmp_path, send_text=True
+    )
     assert review["status"] == "failed" and reason in review["reason"]
     assert review["ratings"] is None and review["findings"] == review["suggestions"] == []
     assert PLANTED not in json.dumps(review)
@@ -286,7 +290,10 @@ def test_guide_text_is_capped_per_file_and_in_total(tmp_path):
     provider = StubProvider()
     big = "word " * 10_000
     review = review_agent_guides(
-        provider, [(f"g{index}/AGENTS.md", big) for index in range(5)], root=tmp_path
+        provider,
+        [(f"g{index}/AGENTS.md", big) for index in range(5)],
+        root=tmp_path,
+        send_text=True,
     )
     (prompt,) = provider.prompts
     assert (
@@ -300,14 +307,18 @@ def test_guide_text_is_capped_per_file_and_in_total(tmp_path):
 def test_notes_that_copy_guide_text_are_dropped(tmp_path):
     guide = "Always run the full regression suite with make check before you open a pull request."
     reply = {**GOOD_REVIEW, "findings": [f"The guide says: {guide}", "Commands are clear."]}
-    review = review_agent_guides(StubProvider(reply), [("AGENTS.md", guide)], root=tmp_path)
+    review = review_agent_guides(
+        StubProvider(reply), [("AGENTS.md", guide)], root=tmp_path, send_text=True
+    )
     assert review["findings"] == ["Commands are clear."]
 
 
 def test_hostile_reply_is_escaped_in_html_and_markdown(tmp_path):
     hostile = '<script>alert("x")</script> | broken | ![img](http://evil)'
     reply = {**GOOD_REVIEW, "findings": [hostile], "suggestions": [hostile + " again"]}
-    review = review_agent_guides(StubProvider(reply), [("AGENTS.md", "# Guide\n")], root=tmp_path)
+    review = review_agent_guides(
+        StubProvider(reply), [("AGENTS.md", "# Guide\n")], root=tmp_path, send_text=True
+    )
     root = tmp_path / "repo"
     _good_repo(root)
     section = with_guide_review(analyze_ai_readiness(root, _items(root)), review)
@@ -321,3 +332,17 @@ def test_hostile_reply_is_escaped_in_html_and_markdown(tmp_path):
     # The unscored suggestion is shown in the commentary, not in the graded list.
     graded = markdown.split("### What would raise the grade")[1]
     assert "again" not in graded
+
+
+def test_without_llm_excerpts_no_guide_text_is_sent(tmp_path, monkeypatch):
+    # --llm alone has never sent file text; the guide review must not change that.
+    root = _repo(tmp_path)
+    provider = StubProvider()
+    _, data = _scan(tmp_path, root, monkeypatch, provider=provider, excerpts=False)
+    review = data["ai_readiness"]["guide_review"]
+    assert review["status"] == "skipped_needs_excerpts"
+    assert "--llm-excerpts" in review["reason"]
+    assert review["guides_sent"] == [] and review["characters_sent"] == 0
+    assert provider.guide_prompts == []
+    assert all(PLANTED not in prompt for prompt in provider.prompts)
+    assert not any(row.get("source") == "llm" for row in data["ai_readiness"]["improvements"])

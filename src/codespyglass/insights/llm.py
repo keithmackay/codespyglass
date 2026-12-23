@@ -925,8 +925,12 @@ def review_agent_guides(
     *,
     root: Path,
     cache_dir: Path | None = None,
+    send_text: bool = False,
 ) -> dict[str, Any]:
     """Ask the model whether the agent guide is clear, current and complete enough to act on.
+
+    The guide text is file text, so it is sent only when `send_text` is true (the user's
+    `--llm-excerpts` consent); without it nothing is sent and the state says why.
 
     Only the guides' relative paths and their credential-masked text, capped per file and in
     total, are sent. The stored result holds the validated ratings and short notes, never the
@@ -956,6 +960,13 @@ def review_agent_guides(
         "characters_sent": 0,
         "limitations": list(GUIDE_LIMITATIONS),
     }
+    if guides and not send_text:
+        review["status"] = "skipped_needs_excerpts"
+        review["reason"] = (
+            "The agent guide was not sent: reviewing it sends file text, which needs "
+            "--llm-excerpts."
+        )
+        return review
     destination = getattr(provider, "destination", provider.name)
     blocks: list[str] = []
     sources: list[str] = []
