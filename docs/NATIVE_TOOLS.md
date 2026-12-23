@@ -42,10 +42,10 @@ profile are not passed through. Each omission remains explicit. The copy holds a
 most `--tool-max-files` files (default 50,000) and `--tool-max-bytes` bytes (default
 512 MiB), and no file over `--tool-max-file-bytes` (default 2 MiB; 64 KiB to 256 MiB,
 no larger than `--tool-max-bytes`). A raised per-file cap copies larger files, which
-uses more memory while each is read and more temporary disk. Files are copied first-party first (source,
-configuration and metadata; then tests, documentation and assets; then generated;
-then declared-vendored and third-party), by the same path classification as the
-inventory's file categories. Target working
+uses more memory while each is read and more temporary disk. Files are copied
+first-party first (source, configuration and metadata; then tests, documentation
+and assets; then generated; then declared-vendored and third-party), by the same
+path classification as the inventory's file categories. Target working
 files are never modified. Tool environments and output/temporary files are owned
 by CodeSpyglass outside the selected folder.
 
@@ -119,9 +119,8 @@ JDK unpacked from a zip works without administrator rights.
 **Ephemeral server.** Each run:
 
 1. copies the selected files (the same scope, excludes and snapshot caps as the
-   other tools, `--tool-max-files`, `--tool-max-bytes` and `--tool-max-file-bytes`;
-   SonarQube still skips files over its own 20 MB `sonar.filesize.limit`) into a read-only owned
-   copy, leaving out `sonar-project.properties`, `.sonarcloud.properties` and
+   other tools, `--tool-max-files`, `--tool-max-bytes` and `--tool-max-file-bytes`)
+   into a read-only owned copy, leaving out `sonar-project.properties`, `.sonarcloud.properties` and
    `sonar-scanner.properties` so the project cannot configure the analysis, and the
    C#/VB.NET files that would need a build;
 2. picks free loopback ports (checking nothing already answers on them) and starts
@@ -136,8 +135,9 @@ JDK unpacked from a zip works without administrator rights.
    scanner only through its `SONAR_TOKEN` environment variable, and every record is
    scrubbed for them before it is returned;
 4. runs SonarScanner CLI with `sonar.scm.disabled=true` (no Git blame or authors),
-   `sonar.scanner.skipJreProvisioning=true`, an owned user home and working folder,
-   and a clean environment;
+   `sonar.scanner.skipJreProvisioning=true`, `sonar.filesize.limit` raised to cover
+   `--tool-max-file-bytes` (never below SonarQube's default of 20 MB), an owned user
+   home and working folder, and a clean environment;
 5. polls the compute-engine task, then reads results with GET requests only:
    server version, measures, quality gate, quality profiles, issue totals and
    facets, the most severe issues (at most 100 rows) and rule names;

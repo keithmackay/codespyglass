@@ -1582,8 +1582,10 @@ def main(argv: Sequence[str] | None = None) -> int:
                 args.tool_max_files, args.tool_max_bytes, max_file_bytes=args.tool_max_file_bytes
             )
         except ValueError as exc:
-            detail = str(exc).removeprefix("tool max file bytes ")
-            print(f"codespyglass: --tool-max-file-bytes {detail}", file=sys.stderr)
+            message = str(exc)
+            if message.startswith("tool max file bytes "):
+                message = "--tool-max-file-bytes " + message.removeprefix("tool max file bytes ")
+            print(f"codespyglass: {message}", file=sys.stderr)
             return 2
         credentials_problem = llm_credentials_problem(args.llm)
         if credentials_problem:

@@ -23,8 +23,9 @@ folder itself. `--tool-max-files N` (default 50,000; 1 to 1,000,000) and
 no larger than `--tool-max-bytes`) caps each file in it: a larger file is never
 copied. Raising the per-file cap lets larger files (big generated sources, minified
 bundles, data files) reach the tools, at the cost of more memory (each file is read
-whole before it is copied) and more temporary disk; tools keep their own limits, for
-example SonarQube skips files over its 20 MB `sonar.filesize.limit`. Files are copied in priority order: first-party
+whole before it is copied) and more temporary disk. SonarQube's own
+`sonar.filesize.limit` (default 20 MB) is raised to match a larger cap, so it
+analyses every file that was copied. Files are copied in priority order: first-party
 source, configuration and project metadata, then first-party tests, documentation
 and assets, then generated files, then declared-vendored (`--vendored`) and
 third-party files, so on a large repository the team's code fits first. The copy is

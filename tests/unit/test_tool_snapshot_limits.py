@@ -240,6 +240,8 @@ def test_secret_scan_limitation_reaches_the_security_area_of_the_brief():
     assert any("Secret scanning covered 6,084 of 33,717" in note for note in brief["unmeasured"])
     steps = security["to_reach_a"]["steps"]
     assert any("Partial secret scan" in step["title"] for step in steps)
+    step = next(step for step in steps if "Partial secret scan" in step["title"])
+    assert "--tool-max-file-bytes" in step["target"]
     others = [area for area in brief["areas"] if area["id"] != "security"]
     assert all(area["limitations"] == [] for area in others)
     page = render_brief({"brief": brief})
@@ -522,3 +524,33 @@ def test_sonarqube_snapshot_uses_and_records_the_per_file_cap(tmp_path, cap, kep
         assert any("2 MiB per-file limit" in note for note in session.partial)
     else:
         assert session.partial == []
+
+
+def test_examined_row_suggests_the_per_file_cap_when_files_were_too_large():
+    from codespyglass.insights.examined import _tools
+
+    run = {**LIMITED_RUN, "omitted_by_limit": {"files": 0, "file_bytes": 3, "snapshot_bytes": 0}}
+    (row,) = _tools({"external_tool_runs": [run]})
+    assert row["widen"] == "Raise --tool-max-file-bytes."
+    run = {**LIMITED_RUN, "omitted_by_limit": {"files": 2, "file_bytes": 0, "snapshot_bytes": 0}}
+    (row,) = _tools({"external_tool_runs": [run]})
+    assert "--tool-max-file-bytes" not in (row["widen"] or "")
+
+
+@pytest.mark.parametrize(
+    ("cap", "limit"),
+    [(2 * MIB, 20), (20 * MIB, 21), (64 * MIB, 68), (256 * MIB, 269)],
+)
+def test_sonarqube_file_size_limit_admits_every_copied_file(cap, limit):
+    from codespyglass import sonarqube
+
+    assert sonarqube._sonar_filesize_limit_mb(cap) == limit
+    # Whether SonarQube reads the setting as decimal or binary megabytes, a file at the
+    # cap is within the limit.
+    assert limit * 1_000_000 >= cap and limit * MIB >= cap
+
+
+def test_sonarqube_default_cap_matches_the_snapshot_default():
+    from codespyglass import sonarqube
+
+    assert sonarqube.DEFAULT_SNAPSHOT_FILE_BYTES == tools.MAX_FILE_BYTES

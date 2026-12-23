@@ -66,6 +66,10 @@ CONTRACT_VERSION = "1.0"
 ADAPTER_VERSION = "1.0"
 PROJECT_KEY = "codespyglass-snapshot"
 MiB = 1024 * 1024
+# Default per-file cap of the tool snapshot; kept equal to optional_tools.MAX_FILE_BYTES.
+DEFAULT_SNAPSHOT_FILE_BYTES = 2 * MiB
+# SonarQube's own default for sonar.filesize.limit, in megabytes.
+SONAR_DEFAULT_FILESIZE_LIMIT_MB = 20
 GiB = 1024 * MiB
 ISSUE_ROW_LIMIT = 100
 TOP_RULE_LIMIT = 20
@@ -104,6 +108,16 @@ _SERVER_JVM_FLAGS = (
     "--add-opens=java.management/sun.management=ALL-UNNAMED",
     "--add-opens=jdk.management/com.sun.management.internal=ALL-UNNAMED",
 )
+
+
+def _sonar_filesize_limit_mb(max_file_bytes: int) -> int:
+    """Return a sonar.filesize.limit that admits every file the snapshot may hold.
+
+    The value is rounded up in decimal megabytes, which also covers a binary reading of
+    the setting, and never goes below SonarQube's default of 20.
+    """
+    return max(SONAR_DEFAULT_FILESIZE_LIMIT_MB, math.ceil(max_file_bytes / 1_000_000))
+
 
 # Language coverage by file extension, from the Community Build language table
 # (docs.sonarsource.com/sonarqube-community-build/analyzing-source-code/languages/overview).
@@ -1336,7 +1350,7 @@ class _Session:
     auth: dict[str, str] = field(default_factory=dict)
     snapshot_files: frozenset[str] = frozenset()
     partial: list[str] = field(default_factory=list)
-    max_file_bytes: int = 2 * MiB
+    max_file_bytes: int = DEFAULT_SNAPSHOT_FILE_BYTES
 
     # -- orchestration
     def execute(self) -> None:
@@ -1625,6 +1639,9 @@ class _Session:
             "sonar.working.directory": str(self.workspace / "scanner-work"),
             "sonar.scanner.metadataFilePath": str(report_task),
             "sonar.qualitygate.wait": "false",
+            # SonarQube skips files over sonar.filesize.limit (MiB, default 20). Raise it
+            # when --tool-max-file-bytes copies larger files, so the copied files are analysed.
+            "sonar.filesize.limit": str(_sonar_filesize_limit_mb(self.max_file_bytes)),
         }
         if any(path.lower().endswith(".java") for path in snapshot.files):
             empty = self.workspace / "no-compiled-classes"
@@ -2096,7 +2113,7 @@ def run(
     cache: Path | None,
     max_files: int,
     max_bytes: int,
-    max_file_bytes: int = 2 * MiB,
+    max_file_bytes: int = DEFAULT_SNAPSHOT_FILE_BYTES,
     hooks: Hooks | None = None,
 ) -> dict[str, Any]:
     """Run SonarQube on a bounded copy and return one external-tool run record.
