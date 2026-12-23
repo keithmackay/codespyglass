@@ -134,3 +134,25 @@ def test_tests_change_with_code_counts_unit_test_sources_not_spec_docs(tmp_path)
     discipline = collection.report["aggregate"]["test_discipline"]
     assert discipline["source_commits"] == 3
     assert discipline["source_commits_touching_tests"] == 1
+
+
+def test_a_marker_only_test_file_is_not_also_counted_as_a_source_change(tmp_path):
+    # Review of #214: ``foo_spec.js`` and ``foo_test.ts`` are test files by the marker
+    # fallback, so a commit touching only them is not a source commit that "touches tests".
+    root = tmp_path / "project"
+    root.mkdir()
+    _git(root, "init", "-b", "main")
+    for day, names in enumerate(
+        (("src/app.js",), ("src/foo_spec.js",), ("src/foo_test.ts", "lib/test_util.js")),
+        start=1,
+    ):
+        for name in names:
+            path = root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(f"{day}\n")
+        _git(root, "add", "-A")
+        _git(root, "commit", "-m", f"change {day}", date=f"2026-05-0{day}T10:00:00+00:00")
+    collection = collect_delivery_insights(root, ["."], [], now=NOW)
+    discipline = collection.report["aggregate"]["test_discipline"]
+    assert discipline["source_commits"] == 1
+    assert discipline["source_commits_touching_tests"] == 0
