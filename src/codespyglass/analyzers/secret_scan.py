@@ -48,16 +48,21 @@ _HUNK = re.compile(r"^@@ -\S+ \+(\d+)")
 _FILE_NAME_VALUE = re.compile(
     r"(?i)^[\w.-]+\.(?:json|ya?ml|toml|txt|md|py|js|ts|pem|key|crt|cfg|ini|xml|html?|csv|lock|env|sh)$"
 )
-# A run of key material inside a line: 16+ base64 characters mixing upper case, lower case
-# and a digit, "+" or "/". It is searched for, not matched whole, so a key in a comment
-# ("#MIIE..."), a continuation ("MIIE...\\") or a string literal still shows its payload,
-# while code such as encoder.encodeToString(key.getEncoded()) does not.
-_KEY_PAYLOAD = re.compile(
-    r"(?=[A-Za-z0-9+/]*[A-Z])(?=[A-Za-z0-9+/]*[a-z])(?=[A-Za-z0-9+/]*[0-9+/])[A-Za-z0-9+/]{16,}"
+# Runs of the base64 alphabet inside a line. They are searched for, not matched whole, so
+# a key in a comment ("#MIIE..."), a continuation ("MIIE...\\") or a string literal still
+# shows its payload. Each run is checked in Python rather than with lookaheads, which
+# would rescan long runs at every position.
+_BASE64_RUN = re.compile(r"[A-Za-z0-9+/]{16,}")
+# A run counts as key material when it mixes upper case, lower case and a digit, "+" or
+# "/", and is not an identifier: not after "." and not before "(" or ".".
+_KEY_PAYLOAD_MIN_CHARS = 64
+# Armor headers (RFC 1421 Proc-Type and DEK-Info, OpenPGP Version and Comment, PuTTY's
+# key-file fields) and blank lines can come before the payload; they do not count
+# against the lookahead.
+_ARMOR_HEADER = re.compile(
+    r"^[\s#*/|>;-]*(?:Proc-Type|DEK-Info|Version|Comment|Hash|Charset|MessageID|Encryption"
+    r"|Public-Lines|Private-Lines|Private-MAC|Key-Derivation|Argon2-\w+):\s"
 )
-# Armor headers (RFC 1421 Proc-Type and DEK-Info, OpenPGP Version and Comment) and blank
-# lines can come before the payload; they do not count against the lookahead.
-_ARMOR_HEADER = re.compile(r"^[\s#*/|>;-]*[A-Za-z][A-Za-z0-9-]*:\s")
 _KEY_FOOTER = re.compile(r"-----END [A-Z0-9 ]+-----")
 # Lines after a key header, not counting armor headers and blank lines, that may hold its
 # payload before the header is taken as a reference to the format.
@@ -273,15 +278,36 @@ def _accept_value(rule: SecretRule, match: re.Match[str], value: str, rules: Sec
     return True
 
 
+def _payload_chars(line: str) -> int:
+    total = 0
+    for run in _BASE64_RUN.finditer(line):
+        value = run.group(0)
+        before = line[run.start() - 1 : run.start()]
+        after = line[run.end() : run.end() + 1]
+        if before == "." or after in {"(", "."}:
+            continue
+        if (
+            any(char.isupper() for char in value)
+            and any(char.islower() for char in value)
+            and any(char.isdigit() or char in "+/" for char in value)
+        ):
+            total += len(value)
+    return total
+
+
 def has_key_payload(following: Sequence[str]) -> bool:
     """Whether a key header is followed by base64 key material, not only referenced by name.
 
     Code that parses or writes key files names the header in a string literal
-    (``line.startsWith("-----BEGIN RSA PRIVATE KEY-----")``) with no key after it.
+    (``line.startsWith("-----BEGIN RSA PRIVATE KEY-----")``) with no key after it, and
+    at most a few identifiers such as ``X509EncodedKeySpec`` nearby. The smallest real
+    key body is well over 64 base64 characters.
     """
     counted = 0
+    total = 0
     for line in following[:_KEY_BODY_MAX_LINES]:
-        if _KEY_PAYLOAD.search(_KEY_FOOTER.split(line, maxsplit=1)[0]):
+        total += _payload_chars(_KEY_FOOTER.split(line, maxsplit=1)[0])
+        if total >= _KEY_PAYLOAD_MIN_CHARS:
             return True
         if _KEY_FOOTER.search(line):
             return False

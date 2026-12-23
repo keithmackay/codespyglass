@@ -115,3 +115,38 @@ def test_pgp_armor_headers_do_not_count_against_the_lookahead():
 
 def test_history_hunk_with_only_header_and_footer_stays_a_placeholder():
     assert _match(f"{PKCS8_HEADER}\n{PKCS8_FOOTER}") == [("SECRET-PRIVATE-KEY-001", 1, True)]
+
+
+@pytest.mark.parametrize(
+    ("header_line", "next_line"),
+    [
+        (
+            f'private static final String HDR = "{PKCS8_HEADER}";',
+            "X509EncodedKeySpec s = new X509EncodedKeySpec(b);",
+        ),
+        (
+            f'if (bytes.HasPrefix(b, []byte("{RSA_HEADER}"))) {{',
+            "k, err := x509.ParsePKCS1PrivateKey(block.Bytes)",
+        ),
+        (f'HDR = b"{PKCS8_HEADER}"', "def loadRsaKeyFromPem2(data):"),
+        (
+            f'pem = s.replace("{PKCS8_HEADER}", "")',
+            'PKCS8EncodedKeySpec spec = decode(pem.replace("\\n", ""));',
+        ),
+        (f"// handles {PKCS8_HEADER}", "package com/example/security/Pkcs8Reader"),
+    ],
+)
+def test_key_handling_identifiers_are_not_key_material(header_line, next_line):
+    # Never live-looking; a body the placeholder markers recognise ("example") may still be
+    # listed as a placeholder, which is not rated.
+    assert not any(live for _, _, live in _rules(f"{header_line}\n{next_line}\n}}"))
+
+
+def test_long_runs_without_key_material_scan_in_linear_time():
+    import time
+
+    hex_line = "0123456789abcdef" * 625
+    text = "\n".join([f'x = "{PKCS8_HEADER}"', *([hex_line] * 64)] * 20)
+    started = time.monotonic()
+    _rules(text)
+    assert time.monotonic() - started < 5
