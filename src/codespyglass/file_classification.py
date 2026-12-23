@@ -107,7 +107,7 @@ def is_dockerfile_name(filename: str) -> bool:
 
 
 CLASSIFIER_ID = "codespyglass.file-classification"
-CLASSIFIER_VERSION = "1.0"
+CLASSIFIER_VERSION = "1.1"
 CATEGORY_LABELS = {
     "source_code": "Source code",
     "configuration_data": "Configuration and data",
@@ -115,6 +115,7 @@ CATEGORY_LABELS = {
     "documentation": "Documentation",
     "generated_build": "Generated and build artifacts",
     "third_party": "Third-party and vendored files",
+    "test_fixture": "Test fixture data",
     "assets_binary": "Assets and binaries",
     "unknown": "Unrecognized files",
 }
@@ -472,6 +473,11 @@ class FileClassification:
 
 
 TEST_PARTS = frozenset({"test", "tests", "spec", "specs", "__tests__"})
+TEST_FIXTURE_DIRS = frozenset({"testdata", "test_data", "test-data"})
+TEST_FIXTURE_REASON = (
+    "Under a test-data folder (testdata/, test_data/ or test-data/): fixture input for "
+    "tests, not production code."
+)
 TEST_FILENAME_MARKER = re.compile(r"(?:^|[._-])(?:test|spec)(?:[._-]|$)", re.IGNORECASE)
 
 
@@ -613,6 +619,10 @@ def classify_file(item: FileInventory) -> FileClassification:
         # After the generated/build rules, so build output inside a vendored copy stays
         # generated (and out of dependency scope) like it would anywhere else.
         return result("third_party", DECLARED_VENDORED_REASON)
+    if directories & TEST_FIXTURE_DIRS:
+        # Go and many other toolchains treat these folders as fixture input, never as
+        # the program: compiler torture tests and baselines must not judge the team's code.
+        return result("test_fixture", TEST_FIXTURE_REASON)
     if item.is_binary or suffix in _ASSET_FORMATS:
         return result(
             "assets_binary",
@@ -655,11 +665,11 @@ def classify_file(item: FileInventory) -> FileClassification:
 
 
 # Categories whose files are not the team's own code; see ``counts_as_team_code``.
-NOT_TEAM_CODE_CATEGORIES = frozenset({"generated_build", "third_party"})
+NOT_TEAM_CODE_CATEGORIES = frozenset({"generated_build", "third_party", "test_fixture"})
 # Source origins that may be the team's code. ``unknown`` only marks a path outside the
 # bounded classification rules; it is kept rather than silently hiding findings.
 TEAM_CODE_ORIGINS = frozenset({"project", "unknown"})
-NOT_GRADED_NOTE = "in generated or vendored code (not graded)"
+NOT_GRADED_NOTE = "in generated, vendored or test-fixture code (not graded)"
 
 
 @lru_cache(maxsize=65536)
@@ -676,8 +686,8 @@ def counts_as_team_code(path: str | None, source_origin: str | None = None) -> b
     parse coverage, source security rules, data-shape and standards evidence) use
     only files for which this is true. A file is excluded when its recorded
     ``source_origin`` is ``generated`` or ``vendor``, when its path falls in the
-    generated/build or third-party category (conventional ``vendor/`` and
-    ``node_modules/`` folders, build output, minified files), or when it lies under
+    generated/build, third-party or test-fixture category (conventional ``vendor/`` and
+    ``node_modules/`` folders, build output, minified files, ``testdata/``), or when it lies under
     a folder declared with ``--vendored``. Raw per-file measurements are unaffected.
     A missing path (repository-level evidence) counts.
     """
@@ -709,6 +719,9 @@ def _code_origin(path: str, declared: tuple[str, ...]) -> tuple[CodeOrigin, str]
         return "vendored", selected.basis
     if selected.category == "generated_build":
         return "generated", selected.basis
+    if selected.category == "test_fixture":
+        # Written by the team, but fixture input: labelled team, with the reason that matched.
+        return "team", selected.basis
     if selected.basis == _UNCLASSIFIABLE_BASIS:
         return "unknown", selected.basis
     return "team", TEAM_CODE_REASON

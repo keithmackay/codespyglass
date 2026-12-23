@@ -764,7 +764,7 @@ def _incomplete_finding(
 ) -> Finding | None:
     """Real failures are listed apart from grammar-gap recoveries and unmeasured templates.
 
-    ``skipped_elsewhere`` counts incomplete generated or vendored files, which are noted
+    ``skipped_elsewhere`` counts incomplete generated, vendored or test-fixture files, which are noted
     but never listed or graded.
     """
     not_measured = [item for item in files if item.parse_status == "not_measured"]

@@ -217,9 +217,10 @@ paths, names and source evidence. Catalog-asserted public libraries, exact
 versions, dated references and existing critical/high CVE matches require a
 separate explicit selection. See the [complete field contract and exclusions](BENCHMARK_PREVIEW.md).
 
-## File classification contract 1.0
+## File classification contract 1.1
 
-`category_classifier` identifies `codespyglass.file-classification` version `1.0`, its
+`category_classifier` identifies `codespyglass.file-classification` version `1.1`
+(1.1 adds the `test_fixture` category; 1.0 results have none), its
 filename/path method and limitations. Every file retains its original measured
 `language` and adds `file_format`, `file_category`, `file_category_label` and
 `classification_basis`. Format recognition is independent of analyzer support;
@@ -228,7 +229,13 @@ that their behavior was analyzed.
 
 Exclusive category IDs are `source_code`, `configuration_data`,
 `dependency_metadata`, `documentation`, `generated_build`, `third_party`,
-`assets_binary` and `unknown`. Categories use reviewed filename/path/binary-flag
+`test_fixture`, `assets_binary` and `unknown`. `test_fixture` holds every file under
+a `testdata/`, `test_data/` or `test-data/` folder (the Go convention for test input);
+like generated and third-party files, these are not judged as the team's code
+(`counts_as_team_code`), so they stay out of complexity, nesting, parse-coverage,
+source security-rule, test/documentation evidence, developer-activity and
+AI-attribution code totals. Their raw records stay in `files`, and their `code_origin`
+is still `team`. Categories use reviewed filename/path/binary-flag
 rules, not verified authorship or runtime use. The classifier never reads source
 contents. Raw file/LOC/byte totals are preserved, including zero-line binaries.
 
