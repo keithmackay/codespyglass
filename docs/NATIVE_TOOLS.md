@@ -40,7 +40,9 @@ Inputs are bounded regular text copies with relative paths; symlinks, oversized
 files, tool config/ignore policy and credential-file inputs outside the reviewed
 profile are not passed through. Each omission remains explicit. The copy holds at
 most `--tool-max-files` files (default 50,000) and `--tool-max-bytes` bytes (default
-512 MiB), and no file over 2 MiB. Files are copied first-party first (source,
+512 MiB), and no file over `--tool-max-file-bytes` (default 2 MiB; 64 KiB to 256 MiB,
+no larger than `--tool-max-bytes`). A raised per-file cap copies larger files, which
+uses more memory while each is read and more temporary disk. Files are copied first-party first (source,
 configuration and metadata; then tests, documentation and assets; then generated;
 then declared-vendored and third-party), by the same path classification as the
 inventory's file categories. Target working
@@ -60,7 +62,8 @@ Each normalized run retains tool/version/license, status/reason, original rule
 and severity, safe relative file/line, overview references, descriptive metrics,
 elapsed time, matched/supplied/omitted file counts, configuration and adapter
 provenance, execution/network boundary and limitations. Snapshot runs also record
-`snapshot_limits`, `snapshot_bytes`, `omitted_by_limit` (`files`, `file_bytes`,
+`snapshot_limits` (the `max_files`, `max_file_bytes` and `max_snapshot_bytes` caps
+used), `snapshot_bytes`, `omitted_by_limit` (`files`, `file_bytes`,
 `snapshot_bytes`), `omitted_by_policy`, `unreadable_files`,
 `first_party_eligible_files`, `first_party_scanned_files`,
 `first_party_omitted_files`, `first_party_omitted_by_limit`,
@@ -116,7 +119,8 @@ JDK unpacked from a zip works without administrator rights.
 **Ephemeral server.** Each run:
 
 1. copies the selected files (the same scope, excludes and snapshot caps as the
-   other tools, `--tool-max-files` and `--tool-max-bytes`) into a read-only owned
+   other tools, `--tool-max-files`, `--tool-max-bytes` and `--tool-max-file-bytes`;
+   SonarQube still skips files over its own 20 MB `sonar.filesize.limit`) into a read-only owned
    copy, leaving out `sonar-project.properties`, `.sonarcloud.properties` and
    `sonar-scanner.properties` so the project cannot configure the analysis, and the
    C#/VB.NET files that would need a build;

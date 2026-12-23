@@ -90,7 +90,9 @@ from codespyglass.languages.validation import validate_packs
 from codespyglass.optional_tools import (
     DEFAULT_TOOL_MAX_BYTES,
     DEFAULT_TOOL_MAX_FILES,
+    MAX_FILE_BYTES,
     TOOL_MAX_BYTES_RANGE,
+    TOOL_MAX_FILE_BYTES_RANGE,
     TOOL_MAX_FILES_RANGE,
     validate_tool_limits,
 )
@@ -209,19 +211,33 @@ def _tool_max_files(value: str) -> int:
 _SIZE_UNITS = {"": 1, "k": 1024, "m": 1024**2, "g": 1024**3}
 
 
-def _tool_max_bytes(value: str) -> int:
+def _parse_size(value: str, example: str) -> int:
     match = re.fullmatch(
         r"\s*(\d+)\s*(?:([kmg])(?:i?b)?|b)?\s*", value.replace(",", ""), re.IGNORECASE
     )
     if match is None:
         raise argparse.ArgumentTypeError(
-            "must be a byte count, optionally with a KiB, MiB or GiB suffix (for example 512MiB)"
+            f"must be a byte count, optionally with a KiB, MiB or GiB suffix (for example {example})"
         )
-    parsed = int(match.group(1)) * _SIZE_UNITS[(match.group(2) or "").lower()]
+    return int(match.group(1)) * _SIZE_UNITS[(match.group(2) or "").lower()]
+
+
+def _tool_max_bytes(value: str) -> int:
+    parsed = _parse_size(value, "512MiB")
     try:
         validate_tool_limits(DEFAULT_TOOL_MAX_FILES, parsed)
     except ValueError as exc:
         raise argparse.ArgumentTypeError(str(exc).removeprefix("tool max bytes ")) from exc
+    return parsed
+
+
+def _tool_max_file_bytes(value: str) -> int:
+    parsed = _parse_size(value, "20MiB")
+    try:
+        # Bounds only; the comparison with --tool-max-bytes runs once both are parsed.
+        validate_tool_limits(DEFAULT_TOOL_MAX_FILES, TOOL_MAX_BYTES_RANGE[1], max_file_bytes=parsed)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(str(exc).removeprefix("tool max file bytes ")) from exc
     return parsed
 
 
@@ -346,7 +362,19 @@ def build_parser() -> argparse.ArgumentParser:
         help="total size of each --extra-tool's input snapshot, in bytes or with a KiB, MiB or "
         f"GiB suffix (default {DEFAULT_TOOL_MAX_BYTES // 1024**2} MiB; 1 MiB to "
         f"{TOOL_MAX_BYTES_RANGE[1] // 1024**3} GiB). The copy is written to the system "
-        "temporary folder; files over 2 MiB each are never copied",
+        "temporary folder; files over the --tool-max-file-bytes cap are never copied",
+    )
+    scan.add_argument(
+        "--tool-max-file-bytes",
+        type=_tool_max_file_bytes,
+        default=None,
+        metavar="SIZE",
+        help="largest single file copied into each --extra-tool's input snapshot, in bytes or "
+        f"with a KiB, MiB or GiB suffix (default {MAX_FILE_BYTES // 1024**2} MiB; "
+        f"{TOOL_MAX_FILE_BYTES_RANGE[0] // 1024} KiB to "
+        f"{TOOL_MAX_FILE_BYTES_RANGE[1] // 1024**2} MiB, and no more than --tool-max-bytes). "
+        "Each file is read into memory whole before it is copied, so a larger cap uses more "
+        "memory and temporary disk",
     )
     scan.add_argument("--output", type=Path, help="directory for generated report artifacts")
     scan.add_argument(
@@ -1549,6 +1577,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.llm_excerpts and not args.llm:
             print("codespyglass: --llm-excerpts requires --llm", file=sys.stderr)
             return 2
+        try:
+            validate_tool_limits(
+                args.tool_max_files, args.tool_max_bytes, max_file_bytes=args.tool_max_file_bytes
+            )
+        except ValueError as exc:
+            detail = str(exc).removeprefix("tool max file bytes ")
+            print(f"codespyglass: --tool-max-file-bytes {detail}", file=sys.stderr)
+            return 2
         credentials_problem = llm_credentials_problem(args.llm)
         if credentials_problem:
             try:
@@ -1743,6 +1779,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 external_tools=tuple(dict.fromkeys(args.extra_tool)),
                 tool_max_files=args.tool_max_files,
                 tool_max_bytes=args.tool_max_bytes,
+                tool_max_file_bytes=args.tool_max_file_bytes,
                 run_contact=contact,
                 report_sections=tuple(args.section) if args.section else None,
                 secret_history_commits=args.secret_history_commits,

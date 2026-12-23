@@ -1336,6 +1336,7 @@ class _Session:
     auth: dict[str, str] = field(default_factory=dict)
     snapshot_files: frozenset[str] = frozenset()
     partial: list[str] = field(default_factory=list)
+    max_file_bytes: int = 2 * MiB
 
     # -- orchestration
     def execute(self) -> None:
@@ -1445,6 +1446,7 @@ class _Session:
             eligible,
             max_files=self.max_files,
             max_bytes=self.max_bytes,
+            max_file_bytes=self.max_file_bytes,
         )
         self.snapshot_files = frozenset(snapshot.files)
         self.block["snapshot"].update(
@@ -1460,7 +1462,7 @@ class _Session:
             excluded_binary_files=snapshot.binary_files,
             snapshot_limits={
                 "max_files": self.max_files,
-                "max_file_bytes": 2 * MiB,
+                "max_file_bytes": self.max_file_bytes,
                 "max_snapshot_bytes": self.max_bytes,
             },
             snapshot_bytes=snapshot.copied_bytes,
@@ -2094,6 +2096,7 @@ def run(
     cache: Path | None,
     max_files: int,
     max_bytes: int,
+    max_file_bytes: int = 2 * MiB,
     hooks: Hooks | None = None,
 ) -> dict[str, Any]:
     """Run SonarQube on a bounded copy and return one external-tool run record.
@@ -2147,7 +2150,18 @@ def run(
             raise SonarQubeError(
                 "skipped", "A safe external tool cache or input scope could not be established."
             )
-        session = _Session(root, files, cache, max_files, max_bytes, hooks, pin, block, record)
+        session = _Session(
+            root,
+            files,
+            cache,
+            max_files,
+            max_bytes,
+            hooks,
+            pin,
+            block,
+            record,
+            max_file_bytes=max_file_bytes,
+        )
         session.execute()
         block["status"] = "partial" if session.partial else "completed"
         block["reason"] = " ".join(session.partial) or None

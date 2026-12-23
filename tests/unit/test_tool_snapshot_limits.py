@@ -315,3 +315,210 @@ def test_external_analyzer_status_carries_the_specific_reason(tmp_path, monkeypa
     assert analyzers["external.scc"]["message"] == (
         "Optional upstream evidence is attributed separately from CodeSpyglass metric ratings."
     )
+
+
+# --tool-max-file-bytes: the per-file cap of the tool snapshot (issue #299).
+
+MIB = 1024**2
+
+
+def test_per_file_cap_defaults_to_two_mib():
+    assert tools.MAX_FILE_BYTES == 2 * MIB
+    assert tools.TOOL_MAX_FILE_BYTES_RANGE == (64 * 1024, 256 * MIB)
+    assert signature(write_scan).parameters["tool_max_file_bytes"].default is None
+    assert signature(tools.run_optional_tools).parameters["max_file_bytes"].default is None
+
+
+@pytest.mark.parametrize(
+    ("arguments", "expected"),
+    [
+        ([], None),
+        (["--tool-max-file-bytes", "20MiB"], 20 * MIB),
+        (["--tool-max-file-bytes", "64k"], 64 * 1024),
+        (["--tool-max-file-bytes", "8,388,608"], 8 * MIB),
+        (["--tool-max-file-bytes", "256MB"], 256 * MIB),
+        (["--tool-max-bytes", "1GiB", "--tool-max-file-bytes", "100m"], 100 * MIB),
+    ],
+)
+def test_cli_threads_the_per_file_cap_to_the_scan(tmp_path, monkeypatch, arguments, expected):
+    project = tmp_path / "repo"
+    project.mkdir()
+    captured: dict = {}
+
+    def capture_scan(*args, **kwargs):
+        captured.update(signature(write_scan).bind(*args, **kwargs).arguments)
+
+    monkeypatch.setattr("codespyglass.cli.write_scan", capture_scan)
+    assert main(["scan", str(project), "--minimal", *arguments]) == 0
+    assert captured.get("tool_max_file_bytes") == expected
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        ["--tool-max-file-bytes", "0"],
+        ["--tool-max-file-bytes", "1000"],
+        ["--tool-max-file-bytes", "257MiB"],
+        ["--tool-max-file-bytes", "1GiB"],
+        ["--tool-max-file-bytes", "big"],
+        ["--tool-max-file-bytes", "-5"],
+    ],
+)
+def test_cli_rejects_per_file_caps_outside_the_bounds(tmp_path, capsys, arguments):
+    project = tmp_path / "repo"
+    project.mkdir()
+    assert main(["scan", str(project), *arguments]) == 2
+    assert "--tool-max-file-bytes" in capsys.readouterr().err
+
+
+def test_cli_rejects_a_per_file_cap_larger_than_the_total(tmp_path, capsys, monkeypatch):
+    project = tmp_path / "repo"
+    project.mkdir()
+    monkeypatch.setattr("codespyglass.cli.write_scan", lambda *a, **k: pytest.fail("scan ran"))
+    arguments = ["--tool-max-bytes", "4MiB", "--tool-max-file-bytes", "8MiB"]
+    assert main(["scan", str(project), "--minimal", *arguments]) == 2
+    err = capsys.readouterr().err
+    assert "--tool-max-file-bytes (8 MiB) must not exceed" in err and "4 MiB" in err
+
+
+def test_default_per_file_cap_still_allows_a_small_total(tmp_path, monkeypatch):
+    project = tmp_path / "repo"
+    project.mkdir()
+    monkeypatch.setattr("codespyglass.cli.write_scan", lambda *a, **k: None)
+    assert main(["scan", str(project), "--minimal", "--tool-max-bytes", "1MiB"]) == 0
+    tools.validate_tool_limits(10, 1 * MIB)
+
+
+@pytest.mark.parametrize(
+    ("max_bytes", "max_file_bytes"),
+    [
+        (tools.DEFAULT_TOOL_MAX_BYTES, 1024),
+        (tools.DEFAULT_TOOL_MAX_BYTES, 512 * MIB),
+        (tools.DEFAULT_TOOL_MAX_BYTES, True),
+        (tools.DEFAULT_TOOL_MAX_BYTES, 1.5 * MIB),
+        (4 * MIB, 8 * MIB),
+    ],
+)
+def test_per_file_caps_outside_the_reviewed_bounds_are_rejected(
+    max_bytes, max_file_bytes, tmp_path
+):
+    with pytest.raises(ValueError, match="tool max file bytes"):
+        tools.validate_tool_limits(10, max_bytes, max_file_bytes=max_file_bytes)
+    with pytest.raises(ValueError, match="tool max file bytes"):
+        tools.run_optional_tools(
+            tmp_path, ["gitleaks"], max_bytes=max_bytes, max_file_bytes=max_file_bytes
+        )
+    with pytest.raises(ValueError, match="tool max file bytes"):
+        write_scan(
+            tmp_path, tmp_path / "out", tool_max_bytes=max_bytes, tool_max_file_bytes=max_file_bytes
+        )
+
+
+def test_scan_help_documents_the_per_file_cap(capsys):
+    assert main(["scan", "--help"]) == 0
+    out = " ".join(capsys.readouterr().out.split())
+    assert "--tool-max-file-bytes SIZE" in out
+    assert "default 2 MiB; 64 KiB to 256 MiB" in out
+
+
+LARGE = {"src/app.py": "x = 1\n", "src/big.json": "a" * (3 * MIB)}
+
+
+def test_a_file_over_two_mib_is_omitted_at_the_default_cap(tmp_path):
+    snapshot = _snapshot(tmp_path, LARGE)
+    assert snapshot.files == {"src/app.py"}
+    assert snapshot.max_file_bytes == 2 * MIB
+    assert snapshot.omitted_by_limit == {"files": 0, "file_bytes": 1, "snapshot_bytes": 0}
+    reason = tools._omission_reason(snapshot, analyzer_omitted=False)
+    assert reason is not None
+    assert "1 larger than the 2 MiB per-file limit (--tool-max-file-bytes)" in reason
+
+
+def test_a_raised_per_file_cap_keeps_the_file(tmp_path):
+    snapshot = _snapshot(tmp_path, LARGE, max_file_bytes=4 * MIB)
+    assert snapshot.files == {"src/app.py", "src/big.json"}
+    assert snapshot.omitted_by_limit == {"files": 0, "file_bytes": 0, "snapshot_bytes": 0}
+    copied = tmp_path / "work" / "source" / "src" / "big.json"
+    assert copied.stat().st_size == 3 * MIB
+
+
+def test_omission_reason_names_the_cap_actually_used(tmp_path):
+    files = {"src/app.py": "x = 1\n", "src/data.txt": "b" * (100 * 1024)}
+    snapshot = _snapshot(tmp_path, files, max_file_bytes=64 * 1024)
+    assert snapshot.files == {"src/app.py"}
+    reason = tools._omission_reason(snapshot, analyzer_omitted=False)
+    assert reason is not None
+    assert "1 larger than the 64 KiB per-file limit (--tool-max-file-bytes)" in reason
+    assert "2 MiB" not in reason
+
+
+@pytest.mark.parametrize(("cap", "kept", "recorded"), [(None, 1, 2 * MIB), (4 * MIB, 2, 4 * MIB)])
+def test_runner_records_the_per_file_cap_used(tmp_path, monkeypatch, cap, kept, recorded):
+    root = tmp_path / "target"
+    root.mkdir()
+    _tree(root, LARGE)
+    executable = tmp_path / "cache" / "gitleaks"
+    monkeypatch.setattr(tools, "_prepared_executable", lambda cache, tool: executable)
+    monkeypatch.setattr(tools, "_provenance", lambda tool, cache, executable=None: {})
+    monkeypatch.setattr(tools, "_process", lambda arguments, workspace, **kwargs: (0, "[]", None))
+    run = tools.run_optional_tools(
+        root, ["gitleaks"], cache_dir=tmp_path / "cache", max_file_bytes=cap
+    )[0]
+    assert run["snapshot_limits"]["max_file_bytes"] == recorded
+    assert run["scanned_files"] == kept
+    assert run["omitted_by_limit"]["file_bytes"] == 2 - kept
+
+
+def test_write_scan_passes_and_records_the_per_file_cap(tmp_path, monkeypatch):
+    project = tmp_path / "repo"
+    project.mkdir()
+    (project / "app.py").write_text("x = 1\n")
+    seen: dict = {}
+
+    def fake_runner(root, tool_ids, **kwargs):
+        seen.update(kwargs)
+        return []
+
+    monkeypatch.setattr(tools, "run_optional_tools", fake_runner)
+    write_scan(
+        project,
+        tmp_path / "out",
+        vulnerability_mode=None,
+        include_package_licenses=False,
+        analysis_profile="minimal",
+        external_tools=("gitleaks",),
+        tool_max_file_bytes=16 * MIB,
+    )
+    assert seen["max_file_bytes"] == 16 * MIB
+
+
+@pytest.mark.parametrize(("cap", "kept"), [(2 * MIB, 1), (4 * MIB, 2)])
+def test_sonarqube_snapshot_uses_and_records_the_per_file_cap(tmp_path, cap, kept):
+    from codespyglass import sonarqube
+
+    assert signature(sonarqube.run).parameters["max_file_bytes"].default == 2 * MIB
+    root, work = tmp_path / "target", tmp_path / "work"
+    root.mkdir()
+    work.mkdir()
+    _tree(root, LARGE)
+    files = tools._files(root, (), ())
+    session = sonarqube._Session(
+        root,
+        files,
+        tmp_path / "cache",
+        tools.DEFAULT_TOOL_MAX_FILES,
+        tools.DEFAULT_TOOL_MAX_BYTES,
+        sonarqube.default_hooks(),
+        {},
+        {"snapshot": {"skipped_needs_build_files": 0, "omitted_by_policy": 0}},
+        {},
+        max_file_bytes=cap,
+    )
+    session.workspace = work
+    snapshot = session._snapshot(list(files))
+    assert len(snapshot.files) == kept
+    assert session.record["snapshot_limits"]["max_file_bytes"] == cap
+    if kept == 1:
+        assert any("2 MiB per-file limit" in note for note in session.partial)
+    else:
+        assert session.partial == []
