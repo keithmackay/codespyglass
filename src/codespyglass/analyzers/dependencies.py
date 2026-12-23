@@ -300,7 +300,7 @@ _VCPKG_VERSION_FIELDS = ("version", "version-semver", "version-date", "version-s
 
 
 # vcpkg's own output and port trees hold a vcpkg.json per installed or available port.
-_VCPKG_OUTPUT_FOLDERS = frozenset({"vcpkg_installed", "buildtrees", "packages"})
+_VCPKG_OUTPUT_FOLDERS = frozenset({"vcpkg_installed", "buildtrees"})
 
 
 def _is_vcpkg_port_tree(relative: str) -> bool:

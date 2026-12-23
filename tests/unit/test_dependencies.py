@@ -390,13 +390,14 @@ def test_vcpkg_output_and_port_trees_are_not_read_as_project_manifests(tmp_path)
         "vcpkg_installed/x64-windows/share/fmt",
         "vcpkg/buildtrees/fmt",
         "vcpkg/ports/fmt",
-        "external/vcpkg/packages/fmt_x64",
     ):
         _write(tmp_path / folder / "vcpkg.json", port)
     _write(tmp_path / "deps/vcpkg-overlays/spdlog/vcpkg.json", port)
+    # A project folder that happens to be called "packages" is still the project's own.
+    _write(tmp_path / "packages/net/vcpkg.json", port)
 
     dependencies = discover_dependencies(tmp_path)
 
     assert [(item.name, item.source_paths) for item in dependencies] == [
-        ("zlib", ("deps/vcpkg-overlays/spdlog/vcpkg.json",))
+        ("zlib", ("deps/vcpkg-overlays/spdlog/vcpkg.json", "packages/net/vcpkg.json"))
     ]
