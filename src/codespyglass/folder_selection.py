@@ -118,7 +118,10 @@ _VENDORING_MARKERS = frozenset({"upstream", ".vendored-from", "readme.vendor", "
 # folder directly inside it carries a third-party marker: a licence file or a package
 # manifest of its own.
 _PLURAL_VENDOR_NAME = "vendors"
-_THIRD_PARTY_LICENCE = re.compile(r"^(?:licen[cs]e|copying)(?:[-_.][\w.-]+)?$", re.IGNORECASE)
+_THIRD_PARTY_LICENCE = re.compile(
+    r"^(?:licen[cs]e|copying)(?:[-_.](?:txt|md|rst|mit|apache|bsd|[\w-]+\.(?:txt|md)))?$",
+    re.IGNORECASE,
+)
 _THIRD_PARTY_MANIFESTS = frozenset({"package.json", "bower.json", "composer.json"})
 MAX_MARKER_SUBFOLDERS = 200
 _TEST_FOLDER_EXTRA = re.compile(
@@ -185,7 +188,7 @@ def folder_rule(
         return FolderRule("vendored", "Conventional vendored or third-party folder name.")
     if lowered == _PLURAL_VENDOR_NAME and third_party_marker:
         return FolderRule(
-            "vendored", f"Folder named vendors holding third-party code ({third_party_marker})."
+            "vendored", f"Folder named {name} holding third-party code ({third_party_marker})."
         )
     if len(parts) > 1 and (parts[-2].casefold(), lowered) in _VENDORED_PAIRS:
         return FolderRule("vendored", "Bundled front-end library folder.")

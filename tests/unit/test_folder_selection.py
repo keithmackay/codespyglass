@@ -198,6 +198,9 @@ def test_vendors_folder_is_vendored_only_with_third_party_markers(tmp_path):
     _write(root, "libs/vendors/lib.js")
     _write(root, "ggml/src/ggml-cuda/vendors/cuda.h")
     _write(root, "ggml/src/ggml-cuda/vendors/hip.h")
+    _write(root, "ggml/src/ggml-cuda/vendors/musa/license.h")
+    _write(root, "php/vendors/pkg/COPYING.txt")
+    _write(root, "php/vendors/pkg/LICENSE-MIT.md")
     _write(root, "deep/vendors/a/b/LICENSE")
     _write(root, "deep/vendors/a/code.js")
     selection = build_folder_selection(root)
@@ -206,7 +209,9 @@ def test_vendors_folder_is_vendored_only_with_third_party_markers(tmp_path):
     assert "big-integer/LICENSE" in selection.states["ui/lib/vendors"].reason
     assert states["web/Vendors"] == (False, "vendored")
     assert states["libs/vendors"] == (False, "vendored")
-    # No licence or manifest of its own, or only one two folders down: stays checked.
+    assert states["php/vendors"] == (False, "vendored")
+    assert "Folder named Vendors" in selection.states["web/Vendors"].reason
+    # No licence or manifest (a license.h header is source), or one two folders down.
     assert states["ggml/src/ggml-cuda/vendors"] == (True, None)
     assert states["deep/vendors"] == (True, None)
     # The singular name needs no marker.
