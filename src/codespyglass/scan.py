@@ -6,6 +6,7 @@ import inspect
 import json
 import os
 import platform
+import sys
 import uuid
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, replace
@@ -56,6 +57,7 @@ from codespyglass.analyzers.secrets_crypto import (
 from codespyglass.analyzers.security import analyze_python_security
 from codespyglass.analyzers.tests_docs import analyze_tests_docs, tests_docs_message
 from codespyglass.assessments import build_metric_assessments
+from codespyglass.clone_state import CloneState, clone_notices, detect_clone_states
 from codespyglass.composition_graph import (
     MAX_GRAPH_FILES,
     build_composition_graph,
@@ -225,6 +227,7 @@ def _build_insights(
     options: InsightOptions,
     since: str | None,
     until: str | None,
+    clones: Sequence[CloneState] = (),
 ) -> dict[str, Any] | None:
     """Derived insights never fail a scan; a failure is recorded and the report degrades."""
     try:
@@ -235,6 +238,7 @@ def _build_insights(
             options,
             since=since,
             until=until,
+            clones=clones,
         )
     except Exception as exc:  # noqa: BLE001 - isolate optional enrichment from the scan
         return {
@@ -730,6 +734,9 @@ def write_scan(
     ]
     if discovered_projects.root_is_git:
         repo_paths.insert(0, ".")
+    clones = detect_clone_states(root, repo_paths) if wanted("repository", "security") else []
+    for notice in clone_notices(clones):
+        print(f"codespyglass: {notice}", file=sys.stderr, flush=True)
     nested_activity = (
         collect_repository_activity(
             root,
@@ -1787,6 +1794,7 @@ def write_scan(
         insight_options or InsightOptions(delivery=analysis_profile != "minimal"),
         git_since,
         git_until,
+        clones,
     )
     dependency_usage: dict[str, Any] | None = None
     if insights is not None:

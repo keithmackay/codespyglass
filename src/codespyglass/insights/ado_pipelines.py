@@ -718,11 +718,21 @@ def summarize_default_branch(
 
 
 def summarize_liveness(
-    definitions: Mapping[int, bool], last_run: Mapping[int, date], today: date, silent_days: int
+    definitions: Mapping[int, bool],
+    last_run: Mapping[int, date],
+    today: date,
+    silent_days: int,
+    unchecked: int = 0,
 ) -> dict[str, Any]:
-    """How recently each enabled pipeline last ran; never = no run in the source's history."""
+    """How recently each enabled pipeline last ran; never = no run in the source's history.
+
+    `unchecked` pipelines have no known run because the lookup was cut short: they are
+    unknown, so they are neither silent nor never run.
+    """
     enabled = [pipeline for pipeline, on in definitions.items() if on]
     ages = {p: (today - last_run[p]).days for p in enabled if p in last_run}
+    unknown = min(unchecked, len(enabled) - len(ages))
+    never_ran = len(enabled) - len(ages) - unknown
     return {
         "definitions": len(definitions),
         "enabled": len(enabled),
@@ -730,9 +740,10 @@ def summarize_liveness(
         "ran_within_30_days": sum(age <= 30 for age in ages.values()),
         "ran_within_90_days": sum(age <= 90 for age in ages.values()),
         "ran_within_365_days": sum(age <= 365 for age in ages.values()),
-        "never_ran": len(enabled) - len(ages),
+        "never_ran": never_ran,
         "silent_days": silent_days,
-        "silent": sum(age > silent_days for age in ages.values()) + len(enabled) - len(ages),
+        "silent": sum(age > silent_days for age in ages.values()) + never_ran,
+        **({"unchecked": unknown} if unknown else {}),
     }
 
 
