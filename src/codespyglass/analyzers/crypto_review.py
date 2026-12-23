@@ -336,7 +336,7 @@ def scan_crypto(
             result.type_declarations_skipped.append(item.path)
             sensitive = {rule.id for rule in rules.rules if rule.sensitive_value}
             matches = [match for match in matches if match.rule_id in sensitive]
-            occurrences = {}
+            occurrences = Counter()
         for key, count in occurrences.items():
             inventory_counts[key] += count
             inventory_files[key].add(item.path)
