@@ -114,6 +114,9 @@
     {"id": "tests.share_best", "default": 0.6, "type": "number", "min": 0, "max": 1, "unit": "share",
      "description": "At or above this share of source commits that also change a test, test discipline counts as best practice.",
      "drives": "Testing strength: 'Tests change alongside code' (A)"},
+    {"id": "tests.inline_language_share", "default": 0.5, "type": "number", "min": 0, "max": 1, "unit": "share",
+     "description": "At or above this share of source commits that change Rust source, the tests-with-code share is not graded down, because Rust unit tests live inline in the source file where a list of changed files cannot see them.",
+     "drives": "Testing grade: suppresses 'Code changes rarely come with tests' (D) and 'Tests accompany only some changes' (C)"},
 
     {"id": "history.recent_days", "default": 365, "type": "integer", "min": 1, "max": 36500, "unit": "days",
      "description": "Window before the latest commit used for recent activity, author concentration and change hotspots.",

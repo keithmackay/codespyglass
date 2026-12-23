@@ -89,7 +89,7 @@ def test_all_sixteen_language_families_reach_cli_json_and_reports(tmp_path):
     output = tmp_path / "output"
     payload = _scan(project, output, "--sql-dialect", "postgres")
     analysis = payload["language_analysis"]
-    assert analysis["contract_version"] == "2.0"
+    assert analysis["contract_version"] == "2.1"
     assert {record["language"] for record in analysis["files"]} == set(LANGUAGE_PACK_IDS)
     assert len(analysis["files"]) == 16
     assert "sql-static-v1" in analysis["metric_profiles"]

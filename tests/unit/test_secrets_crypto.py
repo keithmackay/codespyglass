@@ -30,7 +30,6 @@ from codespyglass.analyzers.review_rules import (
 from codespyglass.analyzers.secret_scan import (
     HistoryResult,
     build_secret_rules,
-    is_word_structured,
     scan_history,
     scan_secret_lines,
     scan_working_tree,
@@ -84,7 +83,7 @@ def _commit(root: Path, message: str = "change") -> None:
 def test_catalogues_are_versioned_dated_and_every_rule_has_a_source():
     for name in ("secret-rules-v1.json", "crypto-rules-v1.json"):
         catalogue = load_catalogue(name)
-        assert catalogue.version == "1.0.0"
+        assert catalogue.version == ("1.1.0" if name.startswith("secret") else "1.0.0")
         assert len(catalogue.reviewed) == 10
         for rule in catalogue.data["rules"]:
             assert rule["source"].startswith("https://"), rule["id"]
@@ -212,16 +211,20 @@ def test_names_of_secrets_are_listed_but_not_rated_live(line, path):
     assert matches and not any(match.live_looking for match in matches)
 
 
-def test_random_values_and_word_passwords_stay_live_looking():
+def test_random_values_need_a_secret_like_name_and_words_are_only_checked():
+    from codespyglass.analyzers.secret_values import is_word_structured
+
     for seed in range(200):
         value = pseudo_random(f"live-{seed}", 32)
-        for name in ("storageKey", "key", "signing_key_material"):
+        assert not _scan(f'key = "{value}"')[0].live_looking
+        for name in ("storageKey", "signing_key_material"):
             matches = _scan(f'{name} = "{value}"')
             assert matches and matches[0].live_looking, (name, seed)
         assert _scan(f'styleToken = "{value}"')[0].live_looking
         digest = hashlib.sha256(value.encode()).hexdigest()
         assert not is_word_structured(digest) and not is_word_structured(digest[:20])
-    assert _scan('db_password = "correct-horse-battery"')[0].live_looking
+    (words,) = _scan('db_password = "correct-horse-battery"')
+    assert words.assessment == "named_like_secret" and not words.secret_name
 
 
 def test_headline_and_action_separate_confirmed_patterns_from_heuristics(tmp_path):
@@ -236,18 +239,16 @@ def test_headline_and_action_separate_confirmed_patterns_from_heuristics(tmp_pat
         return next(item for item in rows if item.metric_id == "security.exposed_secrets")
 
     only = row(heuristic, "one")
-    assert "(0 confirmed credential pattern(s) and 1 heuristic candidate(s))" in only.summary
-    assert only.level == 3 and only.action.startswith("Check each live-looking heuristic")
+    guess = "; 1 random-looking value(s) under a secret-like name, to check"
+    assert only.summary.startswith("No confirmed credential was found" + guess)
+    assert only.level == 4 and only.action.startswith("Confirm privately whether each")
     both = row({**heuristic, "src/b.py": f"token = '{secrets.github_token}'"}, "two")
-    assert "(1 confirmed credential pattern(s) and 1 heuristic candidate(s))" in both.summary
-    assert both.level < 3 and both.action.startswith("Start with the confirmed patterns")
+    assert both.summary.startswith("1 confirmed credential pattern(s)" + guess)
+    assert both.level < 3 and both.action.startswith("Rotate or revoke each confirmed")
     assert both.examples[0].path == "src/b.py"
-    titles = [
-        next(a["title"] for a in build_brief([asdict(item)])["actions"]) for item in (only, both)
-    ]
-    assert titles == [
-        "Check the possible secrets and rotate any real credential",
-        "Rotate exposed credentials and purge them from Git history",
+    assert build_brief([asdict(only)])["risks"] == []
+    assert [a["title"] for a in build_brief([asdict(both)])["actions"]] == [
+        "Rotate exposed credentials and purge them from Git history"
     ]
 
 
@@ -657,22 +658,17 @@ def _levels(section) -> dict[str, int | None]:
     ("counts", "expected"),
     [
         (
-            {"total": 2302, "live_looking": 817},
-            (
-                "2302 secret candidate(s): 817 live-looking and 1485 marked test, example or "
-                "placeholder (the 500 highest-priority are listed)"
-            ),
+            {"total": 2302, "live_looking": 817, "live_looking_confirmed": 700,
+             "named_like_secret": 1400, "development_default": 5, "placeholder_or_test": 80},
+            ("700 confirmed credential pattern(s); 117 random-looking value(s) under a "
+            "secret-like name, to check; 1400 value(s) named like a secret, to check; 5 development "
+            "default(s); 80 in tests or examples, or a placeholder (the 500 highest-priority "
+            "are listed)."),
         ),
-        (
-            None,
-            "500 secret candidate(s): 500 live-looking and 0 marked test, example or placeholder.",
-        ),
-        (
-            {"total": True, "live_looking": 1},
-            "500 secret candidate(s): 500 live-looking and 0 marked test, example or placeholder.",
-        ),
+        (None, "500 confirmed credential pattern(s)."),
+        ({"total": True, "live_looking": 1}, "500 confirmed credential pattern(s)."),
     ],
-)
+)  # fmt: skip
 def test_secret_summary_uses_complete_counts_not_the_capped_rows(tmp_path, counts, expected):
     section = _review(
         tmp_path, {"src/a.py": f"token = '{synthetic_secrets().github_token}'"}
@@ -690,7 +686,7 @@ def test_priority_levels_follow_the_rubric(tmp_path):
     cases = [
         ({"src/a.py": f"k = '{secrets.aws_key_id}'\n"}, 1),
         ({"src/a.py": f"k = '{secrets.github_token}'\n"}, 2),
-        ({"src/a.py": f"password = '{secrets.password}'\n"}, 3),
+        ({"src/a.py": f"password = '{secrets.password}'\n"}, 4),
         ({"tests/test_a.py": f"k = '{secrets.github_token}'\n"}, 4),
         ({"src/a.py": "x = 1\n"}, 4),  # clean tree, but history was not scanned
     ]
@@ -763,7 +759,8 @@ def test_findings_evidence_is_capped_and_values_absent(tmp_path):
     assert len(finding.evidence) == 50
     assert "30 further location(s)" in finding.limitations[0]
     assert token not in json.dumps([vars(item) for item in finding.evidence])
-    assert len(review.section["secrets"]["findings"]) == 80
+    (row,) = review.section["secrets"]["findings"]  # one credential, however often it is used
+    assert row["location_count"] == 80 and len(row["locations"]) == 20
 
 
 def test_history_result_status_mapping_covers_every_state():

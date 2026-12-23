@@ -215,6 +215,38 @@ def _words(counts: Mapping[str, int], shares: Mapping[str, int]) -> str:
     )
 
 
+def _coverage(mix: Mapping[str, Any], label: int) -> tuple[str, str]:
+    """The heading's bracketed text and the note saying which commits were classified."""
+    raw = mix.get("window")
+    window: Mapping[str, Any] = raw if isinstance(raw, Mapping) else {}
+    days, total = _count(window.get("window_days")), _count(window.get("commits_in_window"))
+    first, last = window.get("from"), window.get("to")
+    notes = []
+    if isinstance(first, str) and isinstance(last, str) and first and last:
+        notes.append(f"Covers commits from {first} to {last}.")
+    if not days or not total:
+        if notes:
+            notes.append(
+                "Too few commits were found in the usual period, so the newest commits are used."
+            )
+        return f"most recent {label:,} commits", " ".join(notes)
+    sampled = label < total
+    if sampled:
+        notes.append("The commits classified are an even sample across the period.")
+    if window.get("history_covers_window") is False:
+        notes.append(
+            f"The Git history that was read does not cover the full {days:,} days, so this is a "
+            "partial view of that period."
+        )
+    elif window.get("history_starts_in_window") is True:
+        notes.append(
+            f"The history starts less than {days:,} days ago, so this is a partial view of "
+            "that period."
+        )
+    counted = f"{label:,} of {total:,} commits sampled" if sampled else f"{total:,} commits"
+    return f"last {days:,} days: {counted}", " ".join(notes)
+
+
 def render_work_mix(mix: Mapping[str, Any]) -> str:
     """The collapsible 'Recent work, classified' part of the AI box, or '' when there is none."""
     if not isinstance(mix, Mapping) or not mix:
@@ -223,16 +255,15 @@ def render_work_mix(mix: Mapping[str, Any]) -> str:
     counts = clean_counts(mix.get("counts"))
     classified = sum(counts.values())
     label = sent if sent else classified
-    heading = (
-        f"Recent work, classified (most recent {label:,} commits)"
-        if label
-        else "Recent work, classified"
-    )
+    coverage, note = _coverage(mix, label) if label else ("", "")
+    heading = f"Recent work, classified ({coverage})" if coverage else "Recent work, classified"
     out = [f"<details class=brief-more><summary>{_e(heading)}</summary>"]
     out.append(
         '<p class="brief-note">The model\'s own sort of recent commit subjects. It differs from '
         "the keyword-based “Fixes versus new work” tile.</p>"
     )
+    if note:
+        out.append(f'<p class="brief-note">{_e(note)}</p>')
     if classified <= 0:
         out.append("<p>The model returned no usable classification, so there is no chart.</p>")
     else:

@@ -12,7 +12,14 @@ from typing import Any
 from codespyglass.hosted_coverage import INCOMPLETE_STATES, STATE_LABELS
 from codespyglass.hosted_coverage import records as coverage_records
 from codespyglass.hosted_coverage import sentence_of as coverage_sentence
+from codespyglass.insights.activity_period import bracketed, period_dates
 from codespyglass.insights.brief import GRADE_ORDER, GRADE_SCALE_NOTE, canonical_grade
+from codespyglass.renderers.examined import (
+    EXAMINED_STYLE,
+    partial_tag,
+    render_clone_notices,
+    render_examined,
+)
 from codespyglass.renderers.work_estimate import (
     ESTIMATE_SCRIPT,
     WORK_ESTIMATE_STYLE,
@@ -145,6 +152,7 @@ BRIEF_STYLE = (
 .full-detail>summary span{display:block;font-size:.85rem;font-weight:400;color:var(--muted)}
 """
     + WORK_MIX_STYLE
+    + EXAMINED_STYLE
     + WORK_ESTIMATE_STYLE
 )
 
@@ -193,7 +201,7 @@ BRIEF_SCRIPT = (
     var dl=el('dl');
     [['Size',m.files+' files · '+m.loc.toLocaleString()+' lines'],['Languages',m.languages.join(', ')],
      ['Used by',m.fan_in+' module(s)'],['Depends on',m.fan_out+' module(s)'],
-     ['Changes, last year',m.recent_commits===null?'not collected':String(m.recent_commits)],
+     [data.changes_label||'Changes',m.recent_commits===null?'not collected':String(m.recent_commits)+(m.changes_dates?' ('+m.changes_dates+')':'')],
      ['Top author share',m.top_author_share===null?'not collected':Math.round(m.top_author_share*100)+'%'],
      ['Worst decision score',m.max_decision_score===null?'not measured':String(m.max_decision_score)]
     ].forEach(function(row){dl.appendChild(el('dt',row[0])); dl.appendChild(el('dd',row[1]));});
@@ -430,10 +438,12 @@ def _scorecard(brief: Mapping[str, Any]) -> str:
             if area.get("grade_note") and grade
             else ""
         )
+        if show_grade and area.get("credit_note"):
+            note += f'<span class="score-limit">{_e(area["credit_note"])}</span>'
         row = (
             f'<span class="score-row">{letter}'
             f'<span class="score-text"><strong>{_e(area.get("title"))}</strong>'
-            f"<span>{_e(area.get('headline'))}</span>"
+            f"<span>{_e(area.get('headline'))}</span>{partial_tag(area)}"
             + note
             + "".join(
                 f'<span class="score-limit">{_e(limit)}</span>'
@@ -567,7 +577,7 @@ def _layers(nodes: Sequence[str], edges: Sequence[tuple[str, str]]) -> dict[str,
     return {node: depth[group[node]] for node in nodes}
 
 
-def _module_map(graph: Mapping[str, Any]) -> str:
+def _module_map(graph: Mapping[str, Any], changes: str = "last year") -> str:
     modules = list(graph.get("modules") or [])
     all_edges = list(graph.get("edges") or [])
     if not modules:
@@ -752,10 +762,14 @@ def _module_map(graph: Mapping[str, Any]) -> str:
                     )
                 },
                 "in_cycle": module["id"] in cyclic,
+                "changes_dates": "; also ".join(
+                    period_dates(period) for period in module.get("change_periods") or []
+                ),
                 "purpose": (module.get("model_summary") or {}).get("purpose"),
             }
             for module in shown
-        ]
+        ],
+        "changes_label": f"Changes, {changes}",
     }
     inert = (
         json.dumps(data, ensure_ascii=True)
@@ -809,6 +823,13 @@ def _module_map(graph: Mapping[str, Any]) -> str:
     )
 
 
+def _change_window(insights: Mapping[str, Any]) -> str:
+    """The period change counts look back over: ``last year`` or ``last 180 days``."""
+    periods = (insights.get("delivery") or {}).get("activity_periods") or {}
+    days = (periods.get("contributors") or {}).get("stated_days") or 365
+    return "last year" if days == 365 else f"last {days:,} days"
+
+
 def _hotspots(insights: Mapping[str, Any]) -> str:
     hotspots = insights.get("hotspots") or []
     hidden = insights.get("hidden_coupling") or []
@@ -817,20 +838,28 @@ def _hotspots(insights: Mapping[str, Any]) -> str:
         return ""
     out = ['<section id="hotspots"><h3>Where change and risk meet</h3>']
     if hotspots:
+        # Files in repositories with different histories each show their own dates.
+        dates = [period_dates(row.get("period")) for row in hotspots]
+        own_dates = len(set(dates)) > 1
         rows = "".join(
             f"<tr><td><code>{_e(row['path'])}</code></td><td class=num>{row['recent_commits']}</td>"
-            f"<td class=num>{row['max_decision_score']}</td><td class=num>{row['author_accounts']}</td></tr>"
-            for row in hotspots
+            + (f"<td>{_e(covered)}</td>" if own_dates else "")
+            + f"<td class=num>{row['max_decision_score']}</td><td class=num>{row['author_accounts']}</td></tr>"
+            for row, covered in zip(hotspots, dates, strict=True)
         )
         out.append(
             f"<details class=brief-more open><summary>Change hotspots ({len(hotspots)})</summary>"
-            '<p class="brief-note">Files that are both complex and frequently changed in the last '
-            "year of history — the most likely place for the next defect.</p>"
-            "<table><thead><tr><th>File</th><th class=num>Changes</th>"
-            "<th class=num>Worst decision score</th><th class=num>Authors</th></tr></thead>"
+            '<p class="brief-note">Files that are both complex and frequently changed in the '
+            f"{_e(_change_window(insights))}"
+            f"{'' if own_dates else _e(bracketed(hotspots[0].get('period')))} — the most likely place for the next "
+            "defect.</p><table><thead><tr><th>File</th><th class=num>Changes</th>"
+            + ("<th>Dates covered</th>" if own_dates else "")
+            + "<th class=num>Worst decision score</th><th class=num>Authors</th></tr></thead>"
             f"<tbody>{rows}</tbody></table></details>"
         )
     if solo:
+        periods = (insights.get("delivery") or {}).get("activity_periods") or {}
+        read = period_dates(periods.get("history"))
         rows = "".join(
             f"<tr><td>{_e(row['id'])}</td><td class=num>{int(row['loc'] or 0):,}</td>"
             f"<td class=num>{row['top_author_share']:.0%}</td></tr>"
@@ -838,7 +867,12 @@ def _hotspots(insights: Mapping[str, Any]) -> str:
         )
         out.append(
             f"<details class=brief-more><summary>Single-author modules ({len(solo)})</summary>"
-            "<table><thead><tr><th>Module</th><th class=num>Lines</th>"
+            + (
+                f'<p class="brief-note">Counted over all history read ({_e(read)}).</p>'
+                if read
+                else ""
+            )
+            + "<table><thead><tr><th>Module</th><th class=num>Lines</th>"
             f"<th class=num>Top author share</th></tr></thead><tbody>{rows}</tbody></table></details>"
         )
     if hidden:
@@ -960,8 +994,10 @@ def render_brief(insights: Mapping[str, Any]) -> str:
     )
     return (
         '<section class="brief" id="brief" aria-labelledby="brief-heading">'
+        + render_clone_notices(insights)
         + _hero(brief, model.get("narrative"))
         + _scorecard(brief)
+        + render_examined(insights)
         + '<div class="brief-columns">'
         + _panel(
             "good",
@@ -982,7 +1018,7 @@ def render_brief(insights: Mapping[str, Any]) -> str:
         + _model(model)
         + _shop(brief, bool(work_mix))
         + work_mix
-        + _module_map(insights.get("module_graph") or {})
+        + _module_map(insights.get("module_graph") or {}, _change_window(insights))
         + _hotspots(insights)
         + (
             '<details class="brief-more" id="not-measured"><summary>What this scan did not measure '

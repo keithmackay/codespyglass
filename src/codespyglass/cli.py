@@ -583,6 +583,13 @@ def build_parser() -> argparse.ArgumentParser:
         f"(default: {DEFAULT_LOOKUP_TIMEOUT_SECONDS}; at most {MAX_LOOKUP_TIMEOUT_SECONDS})",
     )
     scan.add_argument(
+        "--advisory-exceptions",
+        type=Path,
+        metavar="PATH",
+        help="reviewed record of accepted advisories (osv-scanner.toml, .trivyignore, .nsprc, "
+        "audit-ci JSON, or a .md/.csv table); used with the records found in the repository",
+    )
+    scan.add_argument(
         "--license-scan",
         dest="license_scan",
         action="store_true",
@@ -1207,12 +1214,22 @@ def _resolve_project_reporting(
             print(f"  {json.dumps(project.path, ensure_ascii=True)}", file=sys.stderr)
         if len(discovery.projects) > 20:
             print(f"  … and {len(discovery.projects) - 20} more", file=sys.stderr)
+        unattended = not sys.stdin.isatty()
+        if selected_layout is None and unattended:
+            selected_layout = "overall"
+            print(
+                "codespyglass: no report layout chosen for an unattended scan; using "
+                "--report-layout overall (pass --report-layout overall|subprojects|both to choose)",
+                file=sys.stderr,
+            )
+        if selected_activity is None and selected_layout != "subprojects" and unattended:
+            selected_activity = "aggregate"
+            print(
+                "codespyglass: no activity view chosen for an unattended scan; using "
+                "--activity-view aggregate (pass --activity-view separate|aggregate to choose)",
+                file=sys.stderr,
+            )
         if selected_layout is None:
-            if not sys.stdin.isatty():
-                raise ProjectPreferencesError(
-                    "nested projects require a report choice: use --report-layout overall|subprojects|both "
-                    "and --activity-view separate|aggregate (or make the choice in an interactive terminal)"
-                )
             selected_layout = cast(
                 ReportLayout,
                 _prompt_reporting_choice(
@@ -1227,10 +1244,6 @@ def _resolve_project_reporting(
             )
             prompted = True
         if selected_activity is None and selected_layout != "subprojects":
-            if not sys.stdin.isatty():
-                raise ProjectPreferencesError(
-                    "choose repository activity presentation with --activity-view separate|aggregate"
-                )
             selected_activity = cast(
                 ActivityView,
                 _prompt_reporting_choice(
@@ -1570,6 +1583,19 @@ def main(argv: Sequence[str] | None = None) -> int:
         vulnerability_mode: Literal["disabled", "offline", "online"] = (
             "disabled" if args.minimal else args.vulnerability_scan
         )
+        if args.advisory_exceptions is not None and vulnerability_mode == "disabled":
+            print(
+                "codespyglass: --advisory-exceptions needs the advisory lookup; remove --minimal "
+                "or --vulnerability-scan disabled",
+                file=sys.stderr,
+            )
+            return 2
+        if args.advisory_exceptions and args.section and "dependencies" not in args.section:
+            print(
+                "codespyglass: --advisory-exceptions needs --section dependencies",
+                file=sys.stderr,
+            )
+            return 2
         include_package_licenses = not args.minimal and args.license_scan
         if include_package_licenses and vulnerability_mode != "online":
             print(
@@ -1694,6 +1720,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 run_contact=contact,
                 report_sections=tuple(args.section) if args.section else None,
                 secret_history_commits=args.secret_history_commits,
+                advisory_exceptions=args.advisory_exceptions,
                 rework_window_days=args.rework_window_days,
                 insight_options=InsightOptions(
                     delivery=not (args.minimal or args.no_insights),

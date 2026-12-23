@@ -26,7 +26,7 @@ CodeSpyglass does not change global operating-system security settings.
 
 The guided launcher first asks which report sections to run: Composition, Code
 quality, Source security, Dependencies and advisories, Licenses, Testing,
-Documentation, Architecture and operations, Repository activity, Contributors,
+Documentation, AI readiness, Architecture and operations, Repository activity, Contributors,
 Website experience, Additional static checks, and two opt-in online features,
 Hosted pull-request flow (`hosted-flow`) and AI review (`ai-review`). Press Enter for the recommended
 code assessment, enter section IDs separated by commas, or enter **all**.
@@ -62,7 +62,8 @@ plain summary of the files and lines that removes: **test folders** (`tests`,
 `__tests__`, `spec`, `e2e`, `src/test` and similar), **build folders** (build output,
 caches, installed dependencies and editor, OS or CI metadata such as `node_modules`,
 `.venv`, `dist`, `build`, `target`, `.idea` and `.github`) and **vendored folders**
-(`vendor`, `third_party`, `external` and bundled libraries). Type a folder's number
+(`vendor`, `third_party`, `external`, each subfolder of a top-level `deps/`
+such as `deps/openssl`, and bundled libraries). Type a folder's number
 (or its path) to check or uncheck it, `+N` to open a folder and `-N` to close it,
 **all** to check everything, **defaults** to restore the defaults, or **source** for
 only folders holding source code; press Enter to continue. Dependency manifests,
