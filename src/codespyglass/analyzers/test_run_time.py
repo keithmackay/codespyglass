@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
 from codespyglass.analyzers.inventory import FileInventory
-from codespyglass.file_classification import counts_as_team_code
+from codespyglass.file_classification import TEST_FIXTURE_DIRS, counts_as_team_code
 
 MAX_REPORT_BYTES = 10 * 1024 * 1024
 MAX_REPORTS = 500
@@ -34,9 +34,13 @@ REPORT_DIRECTORIES = frozenset(
 )
 REPORT_NAME_HINTS = ("junit", "xunit", "pytest", "test-results", "test_results", "testresults")
 # Reports kept as test inputs, not left by a run of this project's own suite.
-FIXTURE_DIRECTORIES = frozenset(
-    {"fixtures", "fixture", "__fixtures__", "testdata", "test-data", "test_data", "samples"}
-)
+FIXTURE_DIRECTORIES = TEST_FIXTURE_DIRS | {"fixtures", "fixture", "__fixtures__", "samples"}
+# Names that only a test report has; a file merely named test-*.xml may be a test config.
+STRONG_NAME_HINTS = ("junit", "xunit")
+
+
+class NoTimes(ValueError):
+    """A JUnit report with no usable ``time`` attribute."""
 
 
 @dataclass
@@ -64,11 +68,16 @@ def _is_candidate(path: str) -> bool:
     )
 
 
+def _local(tag: str) -> str:
+    return tag.rsplit("}", 1)[-1]
+
+
 def _seconds(value: str | None) -> float | None:
     if value is None:
         return None
     try:
-        seconds = float(value.strip().replace(",", ""))
+        # A decimal comma or thousands separator is ambiguous, so it is not guessed at.
+        seconds = float(value.strip())
     except ValueError:
         return None
     return seconds if math.isfinite(seconds) and seconds >= 0 else None
@@ -78,36 +87,53 @@ def _suite_seconds(suite: ET.Element) -> float | None:
     own = _seconds(suite.attrib.get("time"))
     if own is not None:
         return own
-    cases = [_seconds(case.attrib.get("time")) for case in suite.iter("testcase")]
+    cases = [
+        _seconds(case.attrib.get("time")) for case in suite.iter() if _local(case.tag) == "testcase"
+    ]
     timed = [case for case in cases if case is not None]
     return sum(timed) if timed else None
 
 
 def report_seconds(path: Path) -> float | None:
-    """Total ``time`` of a JUnit report, or None when it is not one or has no time.
+    """Total ``time`` of a JUnit report, or None when the file is not a JUnit report.
 
-    Raises ``ValueError`` for files over the size cap or that declare a DTD or entities,
-    and ``ET.ParseError`` / ``OSError`` for malformed or unreadable files.
+    Raises ``NoTimes`` for a JUnit report without times, ``ValueError`` for files over the
+    size cap, that declare a DTD or entities, or that are UTF-16 (so the DTD check cannot
+    be bypassed), and ``ET.ParseError`` / ``OSError`` for malformed or unreadable files.
     """
     if path.stat().st_size > MAX_REPORT_BYTES:
         raise ValueError("report exceeds size limit")
     data = path.read_bytes()
+    if b"\x00" in data or data.startswith((b"\xfe\xff", b"\xff\xfe")):
+        raise ValueError("report is not UTF-8")
     if b"<!DOCTYPE" in data or b"<!ENTITY" in data:
         raise ValueError("report declares a DTD")
     root = ET.fromstring(data)
-    tag = root.tag.rsplit("}", 1)[-1]
+    tag = _local(root.tag)
     if tag == "testsuite":
-        return _suite_seconds(root)
+        seconds = _suite_seconds(root)
+        if seconds is None:
+            raise NoTimes("report has no times")
+        return seconds
     if tag != "testsuites":
         return None
     own = _seconds(root.attrib.get("time"))
     if own is not None:
         return own
-    suites = [
-        _suite_seconds(suite) for suite in root if suite.tag.rsplit("}", 1)[-1] == "testsuite"
-    ]
+    suites = [_suite_seconds(suite) for suite in root if _local(suite.tag) == "testsuite"]
     timed = [suite for suite in suites if suite is not None]
-    return sum(timed) if timed else None
+    if not timed:
+        raise NoTimes("report has no times")
+    return sum(timed)
+
+
+def _surely_a_report(relative: str) -> bool:
+    """A file that failed to parse is reported as unreadable only when it must be a report."""
+    path = PurePosixPath(relative)
+    folders = {part.casefold() for part in path.parts[:-1]}
+    return bool(folders & REPORT_DIRECTORIES) or any(
+        hint in path.name.casefold() for hint in STRONG_NAME_HINTS
+    )
 
 
 def read_run_times(root: Path, items: Sequence[FileInventory]) -> RunTimes:
@@ -126,15 +152,16 @@ def read_run_times(root: Path, items: Sequence[FileInventory]) -> RunTimes:
             if path.is_symlink() or not path.resolve().is_relative_to(resolved_root):
                 continue
             seconds = report_seconds(path)
-        except (OSError, ValueError, ET.ParseError):
+        except NoTimes:
             result.unreadable.append(relative)
             continue
-        if seconds is None:
-            # Hinted by name but not a JUnit report (or one with no times): only a report
-            # in a test-report folder is counted as unreadable.
-            folders = {part.casefold() for part in PurePosixPath(relative).parts[:-1]}
-            if folders & REPORT_DIRECTORIES:
+        except (OSError, ValueError, ET.ParseError):
+            # A test config named test-context.xml that declares a DTD is not a report.
+            if _surely_a_report(relative):
                 result.unreadable.append(relative)
+            continue
+        if seconds is None:
+            # Valid XML but not a JUnit report, such as TestNG's testng-results.xml.
             continue
         folder = str(PurePosixPath(relative).parent)
         result.folders[folder] = result.folders.get(folder, 0.0) + seconds

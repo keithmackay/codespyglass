@@ -191,3 +191,47 @@ def test_scan_output_names_no_test_case(tmp_path):
     for path in output.rglob("*"):
         if path.is_file():
             assert SECRET_TEST_NAME not in path.read_text(errors="replace")
+
+
+def test_test_configs_that_fail_to_parse_are_not_called_reports(tmp_path):
+    _repo(tmp_path)
+    _write(
+        tmp_path,
+        "src/test/resources/test-context.xml",
+        '<?xml version="1.0"?><!DOCTYPE beans SYSTEM "spring-beans.dtd"><beans/>',
+    )
+    _write(tmp_path, "src/main/resources/pytest-config.xml", "<config>")
+    _write(tmp_path, "surefire-reports/testng-results.xml", "<testng-results/>")
+    times = read_run_times(tmp_path, _items(tmp_path))
+    assert times.unreadable == []
+    signal = _signal(tmp_path)
+    assert signal["measurement"] == "No readable JUnit XML test report was found in the repository."
+
+
+def test_namespaced_cases_are_timed_and_decimal_commas_are_not_guessed(tmp_path):
+    _repo(tmp_path)
+    _write(
+        tmp_path,
+        "test-results/ns.xml",
+        '<testsuite xmlns="urn:x"><testcase time="4"/><testcase time="5"/></testsuite>',
+    )
+    _write(tmp_path, "junit.xml", '<testsuite time="1,5"><testcase time="1,5"/></testsuite>')
+    times = read_run_times(tmp_path, _items(tmp_path))
+    assert times.folders == {"test-results": 9.0}
+    assert times.unreadable == ["junit.xml"]
+
+
+def test_utf16_report_is_refused_before_parsing(tmp_path):
+    from codespyglass.analyzers.test_run_time import report_seconds
+
+    path = tmp_path / "junit.xml"
+    path.write_bytes(
+        '<?xml version="1.0" encoding="UTF-16"?><!DOCTYPE t [<!ENTITY a "x">]>'
+        '<testsuite time="7"><testcase name="&a;"/></testsuite>'.encode("utf-16")
+    )
+    try:
+        report_seconds(path)
+    except ValueError as error:
+        assert "UTF-8" in str(error)
+    else:
+        raise AssertionError("UTF-16 report was parsed")
