@@ -67,11 +67,22 @@ biggest risks, and findings in fix order. It still shows no combined score.
 Every statement is labelled by basis. Unlabelled statements are measured counts. **Inferred**
 marks a heuristic. **AI-written** marks model output.
 
-When the AI review ran, its box includes **Recent work, classified (most recent N commits)**: a donut
+When the AI review ran, its box includes **Recent work, classified**: a donut
 chart and key of the model's own sort of recent commit subjects into feature, fix, refactor, test, docs,
 chore and other, followed by **Recent themes**. It is the model's reading of subjects, so it can differ
 from the keyword-based **Fixes versus new work** tile. If the model's counts do not add up to the number
-sent, the section says so and the chart uses the classified total. When this AI chart exists, the
+sent, the section says so and the chart uses the classified total.
+
+It covers the last 90 days, and the heading says how many commits that is, for example "last 90 days:
+1,000 of 9,400 commits sampled". Up to 1,000 subjects are sent, in requests of at most 250. A longer list
+is sampled evenly across the period, so a busy day supplies only its proportional share. A note gives the
+dates covered, and says so when the Git history that was read (a shallow clone, the 20,000-commit limit, a
+stopped read, `--since` or `--until`) does not cover the full 90 days,
+or when the history itself starts inside them. With fewer than 10 commits in the period,
+the newest commits (up to 200) are used and the heading reads "most recent N commits". When some requests
+fail, the task is `partial` and the counts cover the subjects that were classified.
+
+When this AI chart exists, the
 rule-based commit-type chart in **Work mix** is not shown, so the report never shows two type
 charts; the rule-based purpose chart stays.
 
@@ -138,7 +149,7 @@ produced because they read only files already in scope.
 | GitHub delivery evidence | with `--hosted github` (narrow with `--hosted-signals`) | GitHub REST and GraphQL: repository settings, rulesets and branch protection, workflows and runs, checks on merged pull requests and default-branch commits, environments, deployments, releases, security alert lists, community profile, projects and milestones | the same token plus the owner/repository name, the default branch name, workflow ids and fixed read queries to `api.github.com` | counts, shares, durations, dates, enabled flags and GitHub's own enumerations only |
 | Pull requests and work items | off (`--hosted azure-devops`) | Azure DevOps REST API 7.1: pull-request list, pull-request threads (capped), WIQL query and work-items batch | organization, project and repository names, pull-request ids, a work-item query naming the project and excluded types, and a credential (`ADO_TOKEN` personal access token as Basic auth, or an `az account get-access-token` Microsoft Entra token as Bearer) to `dev.azure.com` | counts and durations only |
 | Pipeline and policy evidence | with `--hosted azure-devops` (narrow with `--hosted-signals`) | Azure DevOps branch policies, pipeline definitions and runs, Analytics OData, test runs, approvals and run timelines (sampled), Advanced Security enablement and alerts | the credential plus repository, pipeline and run ids and fixed queries to `dev.azure.com`; OData queries naming Microsoft pipeline, task and test fields, Microsoft deploy task names and a start date to `analytics.dev.azure.com`; repository ids to `advsec.dev.azure.com` | counts, shares, durations, dates and Microsoft task names only |
-| AI review | off (`--llm claude-cli` or `--llm anthropic-api`) | file names, measured values and commit subjects; no source text | relative file paths, module names, sizes, dependency edges, measured values and up to 200 recent commit subjects, to the model provider: Anthropic through the signed-in `claude` CLI, or `api.anthropic.com` with `ANTHROPIC_API_KEY` (never reported; stored only if you save it in CodeSpyglass's owner-only `.env`) | model text, labelled AI-written; `files_excerpted` is 0 |
+| AI review | off (`--llm claude-cli` or `--llm anthropic-api`) | file names, measured values and commit subjects; no source text | relative file paths, module names, sizes, dependency edges, measured values and up to 1,000 commit subjects from the last 90 days (or the newest 200 if that period has fewer than 10), to the model provider: Anthropic through the signed-in `claude` CLI, or `api.anthropic.com` with `ANTHROPIC_API_KEY` (never reported; stored only if you save it in CodeSpyglass's owner-only `.env`) | model text, labelled AI-written; `files_excerpted` is 0 |
 | AI review with excerpts | off (`--llm claude-cli --llm-excerpts` or `--llm anthropic-api --llm-excerpts`) | the above plus bounded source excerpts | the above plus excerpts from a few dozen files, with likely credentials masked; Jupyter notebooks are never excerpted, because their raw lines can hold cell outputs | model text, labelled AI-written |
 
 Author e-mail addresses are used in memory to count accounts and concentration. No name, e-mail,
@@ -796,6 +807,17 @@ status outcomes, past approval waits, flaky tests and coverage values are not co
 | Change hotspots | commits in the last year times the worst function decision score in the file | where the next defect is most likely |
 | Single-author modules | one account made 80% or more of a module's line changes | knowledge concentration by area |
 | Hidden coupling | files in different modules that change together with no import link | duplicated logic or an implicit contract |
+
+**Dates behind these figures.** Contributor and change counts look back from the latest commit that was
+read, not from today, so the report gives the dates next to each period, for example "in the last year
+(2025-12-21 to 2026-12-21)". When the history is shorter than the period, the dates are marked
+**partial** with the reason: older history was not read (commit limit, stopped read, shallow clone or
+`--since`), or the history starts at least a day later. With several repositories, contributor figures
+look back from the latest commit of all of them, and a newer repository beside one that spans the period
+is not partial. Change counts look back from each repository's own latest commit: the module map gives
+each module's dates, and hotspots list the dates per file when they differ. `results.json` holds the
+dates in `insights.delivery.activity_periods`, each hotspot's `period` and each module's
+`change_periods`.
 
 With `--hosted github`: pull-request cycle time, time to first review, share with an independent
 review, share self-merged without review, size, linked issues, open age; issue resolution time,
