@@ -510,7 +510,11 @@ def _typed_code(
     files = sum(share.files for share in shares)
     typed_share = sum(share.share * share.files for share in shares) / files
     gradual = [share for share in shares if share.strict is not None]
-    strict = sum(share.strict is True for share in gradual) / len(gradual) if gradual else 1.0
+    # Weighted by file count, so a small JavaScript tail does not outweigh the main codebase.
+    gradual_files = sum(share.files for share in gradual)
+    strict = (
+        sum(share.files for share in gradual if share.strict) / gradual_files if gradual else 1.0
+    )
     parts = []
     for share in shares:
         text = (

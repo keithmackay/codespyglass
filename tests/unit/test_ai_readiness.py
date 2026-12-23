@@ -434,3 +434,26 @@ def test_strict_flags_ignore_override_tables_and_commented_options(tmp_path):
     assert "mypy not strict (pyproject.toml)" in signal["measurement"]
     assert "not strict (tsconfig.json)" in signal["measurement"]
     assert signal["status"] == "partial"
+
+
+def test_tsconfig_comment_stripping_keeps_strings_with_comment_markers(tmp_path):
+    _write(tmp_path, "web/app.ts", "export const a: number = 1;\n")
+    _write(
+        tmp_path,
+        "tsconfig.json",
+        '{\n  "compilerOptions": {\n    "paths": { "@/*": ["./src/*"] },\n    "strict": true,\n'
+        '    /* Bundler mode */\n    "outDir": "a//b", // "strict": false\n  }\n}\n',
+    )
+    signal = _typed(tmp_path)
+    assert "strict: true (tsconfig.json)" in signal["measurement"]
+    assert signal["status"] == "met"
+
+
+def test_strictness_credit_is_weighted_by_file_count(tmp_path):
+    for index in range(9):
+        _write(tmp_path, f"src/app/m{index}.py", ANNOTATED)
+    _write(tmp_path, "pyproject.toml", "[tool.mypy]\nstrict = true\n")
+    _write(tmp_path, "web/tool.js", "module.exports = 1;\n")
+    signal = _typed(tmp_path, [f"src/app/m{index}.py" for index in range(9)])
+    # 9 Python files strict, 1 JavaScript file not: 0.8 * 0.9 + 0.2 * 0.9 of 10 points.
+    assert signal["points"] == 9.0
