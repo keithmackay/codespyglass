@@ -89,15 +89,21 @@ def inventory_file(path: Path, root: Path) -> FileInventory:
         )
     text = data.decode("utf-8", errors="replace")
     lines = text.splitlines()
-    nonblank = [stripped for line in lines if (stripped := line.strip())]
-    blank_lines = len(lines) - len(nonblank)
     # Tokenizer tables are machine data: like binaries they add no LOC, while the
-    # measured physical and blank line counts stay in the inventory row.
-    tokenizer_table = is_tokenizer_table(path.name, nonblank)
+    # measured physical and blank line counts stay in the inventory row. The stripped
+    # lines are kept only for files with a tokenizer name, so other files hold no copy.
+    tokenizer_table = False
+    if TOKENIZER_TABLE_NAME.fullmatch(path.name) is not None:
+        nonblank = [stripped for line in lines if (stripped := line.strip())]
+        loc = len(nonblank)
+        tokenizer_table = is_tokenizer_table(path.name, nonblank)
+    else:
+        loc = sum(1 for line in lines if line.strip())
+    blank_lines = len(lines) - loc
     return FileInventory(
         path=path.relative_to(root).as_posix(),
         language=detect_language(path.name),
-        loc=0 if tokenizer_table else len(nonblank),
+        loc=0 if tokenizer_table else loc,
         blank_lines=blank_lines,
         total_lines=len(lines),
         bytes=len(data),
