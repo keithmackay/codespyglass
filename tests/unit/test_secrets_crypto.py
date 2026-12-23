@@ -35,7 +35,7 @@ from codespyglass.analyzers.secret_scan import (
     scan_working_tree,
     secret_rules,
 )
-from codespyglass.analyzers.secrets_crypto import review_secrets_and_crypto
+from codespyglass.analyzers.secrets_crypto import _history_message, review_secrets_and_crypto
 from codespyglass.models import Evidence, Finding
 from codespyglass.priorities import build_priority_assessments
 
@@ -629,6 +629,20 @@ def test_findings_evidence_is_capped_and_values_absent(tmp_path):
 def test_history_result_status_mapping_covers_every_state():
     for state in secret_scan.HISTORY_STATE_STATUS:
         assert HistoryResult(state, 5).status in {"completed", "partial", "skipped", "failed"}
+
+
+def test_git_failure_after_some_commits_is_partial_not_unscanned():
+    stopped = HistoryResult("failed", 20000, commits_scanned=175, commits_available=14383)
+    assert stopped.status == "partial"
+    assert _history_message(stopped) == (
+        "History partly scanned: Git stopped after 175 commit(s) of 14,383; a partial clone "
+        "that lacks objects is the usual cause."
+    )
+    unknown_total = replace(stopped, commits_available=None)
+    assert "after 175 commit(s); a partial clone" in _history_message(unknown_total)
+    unread = HistoryResult("failed", 20000, commits_available=14383)
+    assert unread.status == "failed"
+    assert _history_message(unread) == "History not scanned: Git history could not be read."
 
 
 def test_windows_style_paths_are_classified():

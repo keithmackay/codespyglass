@@ -171,6 +171,12 @@ def unavailable_review(status: AnalyzerState, reason: str) -> SecretsCryptoRevie
 
 
 def _history_message(result: HistoryResult) -> str:
+    if result.state == "failed" and result.commits_scanned > 0:
+        total = f" of {result.commits_available:,}" if result.commits_available is not None else ""
+        return (
+            f"History partly scanned: Git stopped after {result.commits_scanned:,} commit(s)"
+            f"{total}; a partial clone that lacks objects is the usual cause."
+        )
     return _HISTORY_MESSAGES[result.state].format(
         scanned=result.commits_scanned,
         available=result.commits_available if result.commits_available is not None else "unknown",
