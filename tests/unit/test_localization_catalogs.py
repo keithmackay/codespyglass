@@ -28,6 +28,9 @@ def file(path, language="unknown", loc=10, binary=False):
         ("lib/l10n/app_en.arb", "Flutter ARB"),
         ("ios/en.lproj/Localizable.strings", "Apple strings"),
         ("Resources/de.xliff", "XLIFF"),
+        ("src/cascadia/TerminalApp/Resources/de-DE/Resources.resw", "Windows resource XML"),
+        ("src/Properties/Resources.resx", ".NET resource XML"),
+        ("src/Forms/MainForm.fr.RESX", ".NET resource XML"),
     ],
 )
 def test_translation_catalogs_get_their_own_category_and_format(path, file_format):
@@ -120,3 +123,23 @@ def test_files_merely_mentioning_bundle_stay_project_source(path):
 )
 def test_tool_generated_preset_still_covers_json_translation_catalogs(path):
     assert classify_file(file(path)).file_format in TOOL_GENERATED_TYPES
+
+
+def test_windows_resource_tables_leave_source_loc_and_unrecognized_totals():
+    """#215: 307 ``.resw`` tables were 24.6% of microsoft/terminal's LOC."""
+    items = [
+        file(f"src/cascadia/TerminalApp/Resources/{locale}/Resources.resw", loc=400)
+        for locale in ("de-DE", "fr-FR", "ja-JP")
+    ] + [
+        file("src/cascadia/TerminalApp/App.cpp", "C++", loc=1000),
+        file("src/cascadia/TerminalApp/App.xaml", loc=80),
+    ]
+    composition = build_project_composition(items)
+    assert composition["loc"] == 2280
+    assert composition["source_loc"] == 1000
+    categories = {row["category"]: row for row in composition["categories"]}
+    assert categories["localization_data"]["files"] == 3
+    assert categories["localization_data"]["loc"] == 1200
+    assert categories["configuration_data"]["loc"] == 80
+    languages = {row["language"]: row for row in composition["languages"]}
+    assert languages["Windows resource XML"]["loc"] == 1200

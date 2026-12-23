@@ -238,7 +238,8 @@ AI-attribution code totals. Their raw records stay in `files`, and their `code_o
 is still `team`. Categories use reviewed filename/path/binary-flag
 rules, not verified authorship or runtime use.
 `localization_data` covers translation catalog formats (`.po`, `.pot`, `.xlf`,
-`.xliff`, `.arb`, `.strings`) and JSON, YAML, TOML or properties files in an
+`.xliff`, `.arb`, `.strings`), Windows and .NET string resource tables (`.resw`,
+`.resx`, wherever they sit) and JSON, YAML, TOML or properties files in an
 `i18n`, `l10n`, `locale(s)`, `translation(s)` or `lang(s)` folder; the latter
 get a `<format> localization catalog` file format, so they form their own row in
 the language breakdown. JavaScript named `*.bundle.js`, or `*-bundle.js` in a `static`, `public`

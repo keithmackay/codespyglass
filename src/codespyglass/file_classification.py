@@ -230,8 +230,6 @@ _CONFIG_FORMATS = {
     ".config": "Configuration file",
     ".conf": "Configuration file",
     ".properties": "Properties",
-    ".resx": ".NET resource XML",
-    ".resw": "Windows resource XML",
     ".xaml": "XAML",
     ".xsd": "XML Schema",
     ".wsdl": "WSDL",
@@ -254,6 +252,9 @@ _LOCALIZATION_FORMATS = {
     ".xliff": "XLIFF",
     ".arb": "Flutter ARB",
     ".strings": "Apple strings",
+    # String resource tables, one per locale (``Resources/de-DE/Resources.resw``).
+    ".resw": "Windows resource XML",
+    ".resx": ".NET resource XML",
 }
 # Structured-data files in one of these folders are translation catalogs
 # (``src/lib/i18n/locales/de-DE/translation.json``, ``config/locales/fr.yml``).
@@ -694,7 +695,7 @@ def classify_file(item: FileInventory) -> FileClassification:
             file_format = f"{file_format} localization catalog"
         return result(
             "localization_data",
-            "Translation catalog format, or structured data in a conventional i18n/l10n/locales/translations folder.",
+            "Translation catalog or string resource format, or structured data in a conventional i18n/l10n/locales/translations folder.",
         )
     if suffix == NOTEBOOK_SUFFIX:
         return result("source_code", NOTEBOOK_BASIS)
