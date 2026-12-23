@@ -382,6 +382,7 @@ def _classify(
     introducers: dict[tuple[str, ...], dict[str, Any]] = {}
     responsible: list[dict[str, Any]] = []
     relations: set[str] = set()
+    direct_in: set[tuple[str, str]] = set()
     notes: list[str] = []
     for lockfile in entry["lockfiles"]:
         graph = graphs.get(lockfile)
@@ -399,6 +400,8 @@ def _classify(
         is_direct = any(len(path) == 1 for _, path in found)
         for root, path in found:
             owners = sorted(graph.root_owners.get(root, {graph.directory}))
+            if len(path) == 1:
+                direct_in.update((lockfile, owner) for owner in owners)
             project = _project_of(owners[0], structure)
             name, version = graph.nodes[root][1], graph.nodes[root][2]
             steps = [_display(graph, node) for node in path]
@@ -439,6 +442,9 @@ def _classify(
     entry["relation"] = (
         "direct" if "direct" in relations else "transitive" if relations else "unknown"
     )
+    entry["direct_in"] = [
+        {"lockfile": lockfile, "folder": folder} for lockfile, folder in sorted(direct_in)
+    ]
     entry["kinds"] = kinds
     entry["development_only"] = bool(kinds) and set(kinds) <= {"development"}
     entry["introducers_total"] = len(ordered)

@@ -14,6 +14,7 @@ from pathlib import PurePosixPath
 from typing import Any
 
 from codespyglass.advisories import cve_ids
+from codespyglass.advisory_fixes import lacks_fix
 from codespyglass.advisory_severity import display_bucket
 from codespyglass.analyzers.dependencies import Dependency
 from codespyglass.analyzers.inventory import FileInventory
@@ -230,6 +231,16 @@ RUBRICS = {
     ),
 }
 
+# Rules that adjust a criterion's level, printed with it in docs/GRADING_CRITERIA.md.
+RUBRIC_NOTES = {
+    "dependencies.known_advisories": (
+        "A match whose advisory names no fixed release counts one level less severe than its "
+        "severity (a critical one as high, down to low), so fixable matches left unfixed weigh "
+        "more. Malicious packages, matches with no severity and matches whose fix could not be "
+        "identified keep their full weight."
+    ),
+}
+
 
 def _status(analyzers: Sequence[AnalyzerStatus], name: str) -> str | None:
     return next((item.status for item in analyzers if item.name == name), None)
@@ -437,7 +448,14 @@ def _dependencies(
             )
         )
     if groups:
-        level = min(_SEVERITY[value] for value in severities)
+        unfixable = [
+            lacks_fix(group) and "unknown" not in severity_counts([group]) for group in groups
+        ]
+        level = min(
+            min(4, _SEVERITY[value] + no_fix)
+            for group, no_fix in zip(groups, unfixable, strict=True)
+            for value in severity_counts([group])
+        )
         versions = {
             _package_key(item.ecosystem, item.package, item.version)
             for group in groups
@@ -460,6 +478,11 @@ def _dependencies(
                 f"{split(vendored)} only in vendored code (--vendored or conventional third-party folders)."
             )
             action += " For matches in vendored code, update the vendored copy from a fixed upstream release."
+        if any(unfixable):
+            summary += (
+                f" {sum(unfixable)} match(es) have no fixed release and are graded one level less "
+                "severe than their severity."
+            )
     elif complete:
         level, summary = (
             5,

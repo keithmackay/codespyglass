@@ -36,6 +36,15 @@ class Vulnerability:
     source: str = "OSV.dev via OSV-Scanner"
     # "vendored" when the source lockfile is in a vendored folder (--vendored or conventional).
     origin: str = "first_party"
+    # The release that ends the affected range holding ``version``; see advisory_fixes.
+    fixed_version: str | None = None
+    fix_status: str = "unknown"  # fixed, none or unknown
+    bump_kind: str | None = None
+    # From lockfile edges and source imports after the scan; None when not determined.
+    direct: bool | None = None
+    first_party_import: str | None = None
+    # Structured ranges for this package, kept out of results.json (see affected_ranges).
+    affected_intervals: tuple[tuple[str | None, str | None, bool], ...] = ()
     cvss_score: float | None = None
     cvss_vector: str | None = None
     severity_source: str | None = None
@@ -61,12 +70,22 @@ class Vulnerability:
         return advisory_url(self.advisory_id)
 
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self) | {
+        fields = asdict(self)
+        del fields["affected_intervals"]
+        return fields | {
             "cve_ids": self.cve_ids,
             "cve_overviews": [asdict(item) for item in self.cve_overviews],
             "cve_status": "available" if self.cve_ids else "not_supplied",
             "advisory_url": self.advisory_url,
         }
+
+
+VulnerabilityKey = tuple[str, str, str, str]
+
+
+def vulnerability_key(item: Vulnerability) -> VulnerabilityKey:
+    """The identity normalized matches are unique by."""
+    return item.ecosystem, item.package, item.version, item.advisory_id
 
 
 @dataclass(frozen=True)
@@ -83,6 +102,8 @@ class OsvScanResult:
     out_of_scope_vulnerabilities: int = 0
     out_of_scope_licenses: int = 0
     license_missing: list[MissingLicenseResponse] = field(default_factory=list)
+    # Every in-scope lockfile holding each match; the record itself keeps one source path.
+    vulnerability_paths: dict[VulnerabilityKey, tuple[str, ...]] = field(default_factory=dict)
 
 
 MissingCategory = Literal["not found in registry", "identity mismatch", "no response"]
@@ -545,6 +566,8 @@ _ORIGIN_RANK = {"team": 0, "unknown": 1, "generated": 2, "vendored": 3}
 
 def normalize_osv_results(payload: dict[str, Any], root: Path) -> list[Vulnerability]:
     """Extract stable, report-ready vulnerability records from OSV-Scanner JSON."""
+    from codespyglass.advisory_fixes import affected_intervals, bump_kind, fixed_release
+
     normalized: dict[tuple[str, str, str, str], Vulnerability] = {}
     for result in payload.get("results", []):
         if not isinstance(result, dict):
@@ -573,6 +596,8 @@ def normalize_osv_results(payload: dict[str, Any], root: Path) -> list[Vulnerabi
                     alias for alias in vulnerability.get("aliases", []) if isinstance(alias, str)
                 )
                 resolved = advisory_severity(vulnerability, package_group.get("groups"))
+                intervals = affected_intervals(vulnerability, ecosystem, name)
+                fixed_version, fix_status = fixed_release(ecosystem, version, intervals)
                 record = Vulnerability(
                     advisory_id=advisory_id,
                     aliases=aliases,
@@ -595,6 +620,10 @@ def normalize_osv_results(payload: dict[str, Any], root: Path) -> list[Vulnerabi
                     cvss_score=resolved.cvss_score,
                     cvss_vector=resolved.cvss_vector,
                     severity_source=resolved.source,
+                    fixed_version=fixed_version,
+                    fix_status=fix_status,
+                    bump_kind=bump_kind(ecosystem, version, fixed_version or ""),
+                    affected_intervals=intervals,
                     code_origin=lock_origin,
                     code_origin_reason=lock_reason,
                 )
@@ -616,6 +645,18 @@ def normalize_osv_results(payload: dict[str, Any], root: Path) -> list[Vulnerabi
             item.advisory_id,
         ),
     )
+
+
+def vulnerability_paths(
+    payload: dict[str, Any], root: Path
+) -> dict[VulnerabilityKey, tuple[str, ...]]:
+    """Every lockfile each match was reported in, by the key of its normalized record."""
+    found: dict[VulnerabilityKey, set[str]] = {}
+    for result in payload.get("results", []):
+        for item in normalize_osv_results({"results": [result]}, root):
+            if item.source_path is not None:
+                found.setdefault(vulnerability_key(item), set()).add(item.source_path)
+    return {key: tuple(sorted(paths)) for key, paths in found.items()}
 
 
 def normalize_osv_licenses(payload: dict[str, Any], root: Path) -> list[PackageLicense]:
@@ -701,8 +742,11 @@ def _osv_command(
     include_licenses: bool,
     major_version: int,
     no_ignore: bool = False,
+    config: Path | None = None,
 ) -> list[str]:
     flags = ["--no-ignore"] if no_ignore else []
+    if config is not None:
+        flags.extend(["--config", str(config)])
     if major_version >= 2:
         # OSV-Scanner 2.x runs Go call analysis (govulncheck) by default, which loads and
         # builds the scanned project's packages through the Go toolchain and may download
@@ -733,8 +777,11 @@ def run_osv_scanner(
     dependencies: Sequence[Dependency] = (),
     include_vulnerabilities: bool = True,
     scope_paths: frozenset[str] | None = None,
+    config: Path | None = None,
 ) -> OsvScanResult:
     """Run OSV-Scanner without remediation, returning sanitized result state.
+
+    ``config`` replaces every ``osv-scanner.toml`` in the scanned tree for this run.
 
     ``executable=None`` resolves PATH, then the prepared managed binary; an explicit
     value is used as given. Nothing is downloaded here.
@@ -793,8 +840,9 @@ def run_osv_scanner(
         major_version,
         timeout_seconds,
         dependencies,
+        config=config,
     )
-    status, vulnerabilities, message, dropped_vulnerabilities = _advisory_outcome(
+    status, vulnerabilities, message, dropped_vulnerabilities, locations = _advisory_outcome(
         advisory_run, root, scope_paths, dependencies
     )
     licenses: list[PackageLicense] = []
@@ -812,6 +860,7 @@ def run_osv_scanner(
             timeout_seconds,
             dependencies,
             no_ignore=advisory_run.retried_without_ignore,
+            config=config,
         )
         licenses, license_status, license_message, license_missing, dropped_licenses = (
             _license_outcome(license_run, root, scope_paths, dependencies, timeout_seconds)
@@ -850,6 +899,7 @@ def run_osv_scanner(
         out_of_scope_vulnerabilities=dropped_vulnerabilities,
         out_of_scope_licenses=dropped_licenses,
         license_missing=license_missing,
+        vulnerability_paths=locations,
     )
 
 
@@ -878,7 +928,7 @@ def _run_scanner(
     retried_without_ignore = no_ignore
     while True:
         command = _osv_command(
-            executable, root, mode, include_licenses, major_version, retried_without_ignore
+            executable, root, mode, include_licenses, major_version, retried_without_ignore, config
         )
         try:
             result = subprocess.run(
@@ -925,17 +975,19 @@ def _advisory_outcome(
     root: Path,
     scope_paths: frozenset[str] | None,
     dependencies: Sequence[Dependency],
-) -> tuple[ScanStatus, list[Vulnerability], str | None, int]:
+) -> tuple[
+    ScanStatus, list[Vulnerability], str | None, int, dict[VulnerabilityKey, tuple[str, ...]]
+]:
     """Return status, advisories, a status message and the out-of-scope count."""
     if run.result is None:
         if run.failure_status == "skipped":
-            return "skipped", [], "OSV-Scanner executable disappeared.", 0
+            return "skipped", [], "OSV-Scanner executable disappeared.", 0, {}
         suffix = (
             " (set --lookup-timeout to allow longer)"
             if "did not finish" in str(run.failure)
             else ""
         )
-        return "partial", [], f"OSV-Scanner {run.failure}{suffix}.", 0
+        return "partial", [], f"OSV-Scanner {run.failure}{suffix}.", 0, {}
     if run.no_sources:
         if dependencies:
             return (
@@ -946,6 +998,7 @@ def _advisory_outcome(
                     "dependency manifests; advisories were not checked."
                 ),
                 0,
+                {},
             )
         return (
             "skipped",
@@ -955,17 +1008,21 @@ def _advisory_outcome(
                 "no advisories were checked."
             ),
             0,
+            {},
         )
     payload = _parse_payload(run.result)
     try:
         if payload is None:
             raise TypeError("expected JSON object")
         vulnerabilities = normalize_osv_results(payload, root)
+        locations = vulnerability_paths(payload, root)
         dropped = 0
         if scope_paths is not None:
             # Filter before normalizing so an out-of-scope duplicate cannot replace the
             # source path of the same finding in an in-scope lockfile.
-            scoped = normalize_osv_results(_restrict_to_scope(payload, root, scope_paths), root)
+            scoped_payload = _restrict_to_scope(payload, root, scope_paths)
+            scoped = normalize_osv_results(scoped_payload, root)
+            locations = vulnerability_paths(scoped_payload, root)
             dropped = len(vulnerabilities) - len(scoped)
             vulnerabilities = scoped
     except (ValueError, TypeError, AttributeError):
@@ -974,6 +1031,7 @@ def _advisory_outcome(
             [],
             f"OSV-Scanner returned unusable output (exit {run.result.returncode}).",
             0,
+            {},
         )
     if run.result.returncode not in {0, 1}:
         return (
@@ -981,8 +1039,9 @@ def _advisory_outcome(
             vulnerabilities,
             f"OSV-Scanner returned exit {run.result.returncode}; results may be incomplete.",
             dropped,
+            locations,
         )
-    return "completed", vulnerabilities, None, dropped
+    return "completed", vulnerabilities, None, dropped, locations
 
 
 def _license_outcome(
