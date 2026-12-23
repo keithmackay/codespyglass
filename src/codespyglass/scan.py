@@ -28,6 +28,7 @@ from codespyglass.advisory_exceptions import (
 )
 from codespyglass.advisory_fixes import ready_to_apply, with_usage
 from codespyglass.analyzer_reasons import record_reasons
+from codespyglass.analyzers.ai_readiness import analyze_ai_readiness
 from codespyglass.analyzers.application_layers import (
     LayerClassification,
     classify_application_layers,
@@ -234,6 +235,15 @@ def _run_isolated(
             limitations=["Other analyzer results may still be available in this scan."],
         )
         return fallback, status, finding
+
+
+def _ai_readiness_message(section: dict[str, Any] | None) -> str:
+    if not section or section.get("score") is None:
+        return "No AI readiness signal had enough evidence to grade."
+    return (
+        f"AI readiness grade {section.get('grade')} ({section.get('score')}/100); "
+        "graded separately from code quality."
+    )
 
 
 def _build_insights(
@@ -559,6 +569,7 @@ def write_scan(
         "secrets_crypto": ("security",),
         "project_license_files": ("licenses",),
         "tests_docs_discovery": ("tests", "documentation"),
+        "ai_readiness": ("ai-readiness",),
         "git_history": ("repository",),
         "process_artifacts": ("repository",),
         "dependency_inventory": ("dependencies", "licenses", "architecture"),
@@ -874,6 +885,21 @@ def write_scan(
         ),
     )
     language_results, language_findings, sql_selection = language_bundle
+    ai_readiness, ai_readiness_error, ai_readiness_failure = run_selected(
+        "ai_readiness",
+        # Same folder selection as the other code metrics: CI and infrastructure files
+        # kept from unchecked folders for their language checks do not count here.
+        lambda: analyze_ai_readiness(
+            root,
+            items,
+            [
+                analysis
+                for analysis in language_results
+                if folder_selection is None or folder_selection.metric_file(analysis.path)
+            ],
+        ),
+        cast(dict[str, Any] | None, None),
+    )
     application_layers, layer_error, layer_failure = run_selected(
         "application_layer_context",
         lambda: classify_application_layers(items),
@@ -1329,6 +1355,7 @@ def write_scan(
             complexity_failure,
             license_failure,
             tests_docs_failure,
+            ai_readiness_failure,
             git_failure,
             process_failure,
             developer_failure,
@@ -1414,6 +1441,12 @@ def write_scan(
             name="tests_docs_discovery",
             status=tests_docs_status,
             message=tests_docs_message(tests_docs_findings),
+        ),
+        ai_readiness_error
+        or AnalyzerStatus(
+            name="ai_readiness",
+            status="completed",
+            message=_ai_readiness_message(ai_readiness),
         ),
         git_error
         or AnalyzerStatus(
@@ -1911,6 +1944,7 @@ def write_scan(
         run_contact=run_contact,
         secrets_crypto=secrets_crypto.section,
         vendored_candidates=suggestions.rows,
+        ai_readiness=ai_readiness,
     )
     folder_selection_data: dict[str, Any] | None = None
     if folder_selection is not None:
@@ -2040,6 +2074,7 @@ def write_scan(
                 insights=insights,
                 secrets_crypto=secrets_crypto.section,
                 vendored_candidates=suggestions.rows,
+                ai_readiness=ai_readiness,
                 folder_selection=folder_selection_data,
                 ai_attribution=ai_attribution_data,
             ),

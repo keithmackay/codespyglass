@@ -26,7 +26,7 @@ CodeSpyglass does not change global operating-system security settings.
 
 The guided launcher first asks which report sections to run: Composition, Code
 quality, Source security, Dependencies and advisories, Licenses, Testing,
-Documentation, Architecture and operations, Repository activity, Contributors,
+Documentation, AI readiness, Architecture and operations, Repository activity, Contributors,
 Website experience, Additional static checks, and two opt-in online features,
 Hosted pull-request flow (`hosted-flow`) and AI review (`ai-review`). Press Enter for the recommended
 code assessment, enter section IDs separated by commas, or enter **all**.

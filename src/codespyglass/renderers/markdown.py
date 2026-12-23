@@ -29,6 +29,7 @@ from codespyglass.priorities import (
 from codespyglass.renderers.advisory_exceptions import accepted_count, exceptions_markdown
 from codespyglass.renderers.advisory_fixes import fix_text, ready_markdown, relation_text
 from codespyglass.renderers.ai_attribution import render_ai_attribution_markdown
+from codespyglass.renderers.ai_readiness import render_ai_readiness_markdown
 from codespyglass.renderers.composition_formats import (
     FORMAT_GROUPING_DESCRIPTION,
     group_composition_formats,
@@ -592,6 +593,7 @@ def render_report(
     insights: Mapping[str, Any] | None = None,
     secrets_crypto: Mapping[str, Any] | None = None,
     vendored_candidates: Sequence[Mapping[str, Any]] = (),
+    ai_readiness: Mapping[str, Any] | None = None,
     folder_selection: Mapping[str, Any] | None = None,
     ai_attribution: Mapping[str, Any] | None = None,
 ) -> str:
@@ -901,6 +903,7 @@ def render_report(
     lines.extend(
         render_secrets_crypto_markdown(secrets_crypto, cell=_table_cell, code=_inline_code)
     )
+    lines.extend(render_ai_readiness_markdown(ai_readiness, cell=_table_cell))
     lines.extend(["", "## Findings", ""])
     if findings:
         lines.extend(

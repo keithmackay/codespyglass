@@ -67,6 +67,7 @@ def render_results(
     package_license_missing: Sequence[MissingLicenseResponse] = (),
     secrets_crypto: dict[str, Any] | None = None,
     vendored_candidates: Sequence[dict[str, Any]] = (),
+    ai_readiness: dict[str, Any] | None = None,
 ) -> str:
     if priority_assessments is None:
         priority_assessments = build_priority_assessments(
@@ -176,6 +177,9 @@ def render_results(
             "contract_version", "1.0"
         )
         payload["secrets_crypto_review"] = secrets_crypto
+    if ai_readiness is not None:
+        payload["ai_readiness_contract_version"] = ai_readiness.get("contract_version", "1.0")
+        payload["ai_readiness"] = ai_readiness
     if remediation := build_remediation_plan(payload):
         payload["remediation_plan_contract_version"] = "1.0"
         payload["remediation_plan"] = remediation
