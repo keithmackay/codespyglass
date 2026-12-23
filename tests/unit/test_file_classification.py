@@ -139,7 +139,8 @@ def test_unbounded_or_outside_paths_are_kept_unrecognized_without_io(path):
 def test_categories_partition_all_files_and_reconcile_loc_bytes_and_denominators():
     items = [
         file("src/main.py", "Python", 20),
-        file("settings.json", loc=10),
+        file("settings.json", loc=6),
+        file("locales/en.json", loc=4),
         file("package-lock.json", loc=30),
         file("README.md", loc=5),
         file("obj/project.assets.json", loc=15),
@@ -286,3 +287,28 @@ def test_test_class_suffix_needs_a_capital_test_word(path, expected):
     from codespyglass.file_classification import is_test_path
 
     assert is_test_path(path) is expected
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "packages/excalidraw/tests/__snapshots__/history.test.tsx.snap",
+        "src/__snapshots__/Button.test.js.snap",
+        "crates/parser/tests/snapshots/parser__expr.snap",
+        "crates/parser/tests/snapshots/parser__expr.snap.new",
+        "turbopack/tests/analyzer/graph/react-dom/resolved-effects.snapshot",
+        "web/__snapshots__/page.html",
+    ],
+)
+def test_test_snapshots_are_generated_not_unrecognized_source(path):
+    """#199: 51,685 snapshot lines read as `Unrecognized`, the #2 format on excalidraw."""
+    result = classify_file(file(path, loc=23_420))
+    assert result.category == "generated_build"
+    assert result.file_format == "Test snapshot"
+    assert "Test snapshot" in result.basis
+
+
+def test_a_binary_snap_package_is_not_a_test_snapshot():
+    assert classify_file(file("dist/app_1.0_amd64.snap", binary=True)).file_format != (
+        "Test snapshot"
+    )

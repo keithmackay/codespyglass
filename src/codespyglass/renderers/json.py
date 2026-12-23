@@ -168,6 +168,7 @@ def render_results(
                 "total_lines": item.total_lines,
                 "bytes": item.bytes,
                 "is_binary": item.is_binary,
+                **({"loc_basis": item.loc_basis} if item.loc_basis else {}),
                 **classification_fields(item),
             }
             for item in items

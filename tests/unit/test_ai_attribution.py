@@ -931,3 +931,11 @@ def test_a_collection_failure_is_isolated(planted, tmp_path, monkeypatch):
     block = json.loads((output / "results.json").read_text("utf-8"))["ai_attribution"]
     assert block["status"] == "failed" and block["commits"]["result"] == "not_available"
     assert "boom" not in json.dumps(block)
+
+
+def test_notebooks_are_not_counted_as_source_churn():
+    # Issue #189: raw notebook JSON diffs (outputs, images) are not code lines.
+    classify = source_classifier()
+    assert classify("src/app.py") == "Python"
+    assert classify("notebooks/analysis.ipynb") is None
+    assert classify("notebooks/Analysis.IPYNB") is None
