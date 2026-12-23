@@ -318,3 +318,8 @@ def test_only_files_unchecked_for_being_vendored_are_read_for_the_section(tmp_pa
     assert not excluded.vendored_by_default("vendor/lib/x.py")
     included = build_folder_selection(tmp_path, FolderChoices(include_folders=("vendor",)))
     assert not included.vendored_by_default("vendor/lib/x.py")
+    (tmp_path / "examples" / "vendor").mkdir(parents=True)
+    (tmp_path / "examples" / "vendor" / "y.py").write_text("y = 1\n")
+    assert build_folder_selection(tmp_path).vendored_by_default("examples/vendor/y.py")
+    above = build_folder_selection(tmp_path, FolderChoices(exclude_folders=("examples",)))
+    assert not above.vendored_by_default("examples/vendor/y.py")

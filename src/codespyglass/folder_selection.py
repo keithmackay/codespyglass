@@ -726,6 +726,14 @@ class FolderSelection:
         root = self.states.get(self.state_for(parent).unchecked_root or "")
         if root is None or root.category != "vendored" or root.decision != "default":
             return False
+        # A folder above the tree that the user (or a remembered choice) unchecked wins too.
+        if any(
+            not (state := self.states[ancestor]).checked
+            and state.decision not in {"default", "inherited"}
+            for ancestor in _ancestors(root.path)
+            if ancestor in self.states
+        ):
+            return False
         # A collapsed tree lists no inner folders, so judge those below the root here.
         parts = parent.split("/")
         for depth in range(len(root.path.split("/")) + 1, len(parts) + 1):

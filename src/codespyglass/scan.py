@@ -795,6 +795,7 @@ def write_scan(
     # their files are read for that section alone (#127, decision B): ``assessed_items``
     # never joins ``items`` or ``language_results``, so it feeds no language metric.
     assessed_items: list[FileInventory] = []
+    assessed_retained: list[str] = []
     assess_patterns = tuple(dict.fromkeys(filter(None, assess_vendored)))
     if folder_selection is not None and assess_patterns:
         retained_paths = {item.path for item in retained_items}
@@ -803,8 +804,12 @@ def write_scan(
             for item in all_items
             if item.path not in retained_paths and folder_selection.vendored_by_default(item.path)
         ]
-        in_trees = assessed_tree_paths([item.path for item in left_out], assess_patterns)
+        # Retained CI files are already analysed; they only help find the trees here.
+        in_trees = assessed_tree_paths(
+            [item.path for item in (*left_out, *retained_items)], assess_patterns
+        )
         assessed_items = [item for item in left_out if item.path in in_trees]
+        assessed_retained = [item.path for item in retained_items if item.path in in_trees]
     sql_parsed = selected_sections is None or wanted("security", "architecture")
 
     def language_packs() -> tuple[list[SourceAnalysis], list[Finding], SqlDialectSelection]:
@@ -839,10 +844,11 @@ def write_scan(
     )
     language_results, language_findings, sql_selection = language_bundle
     assessed_sources: list[SourceAnalysis] = []
+    assessed_error: AnalyzerStatus | None = None
     if assessed_items and language_error is None:
         # Findings are dropped: these files are vendored and graded nowhere. A failure only
         # leaves the section without function checks, as if the tree had none measured.
-        assessed_sources = _run_isolated(
+        assessed_sources, assessed_error, _ = _run_isolated(
             "vendored_assessment_sources",
             lambda: analyze_language_bundle(
                 root,
@@ -855,7 +861,7 @@ def write_scan(
                 sql_unselected_reason=None,
             )[0],
             cast(list[SourceAnalysis], []),
-        )[0]
+        )
     application_layers, layer_error, layer_failure = run_selected(
         "application_layer_context",
         lambda: classify_application_layers(items),
@@ -1463,6 +1469,9 @@ def write_scan(
             ),
         ),
     ]
+    if assessed_error is not None:
+        # A failed read is shown, so the section's empty checks do not read as clean.
+        analyzers.append(assessed_error)
     analyzers.extend(
         [
             folder_selection_status,
@@ -1850,7 +1859,7 @@ def write_scan(
         replace(
             insight_options or InsightOptions(delivery=analysis_profile != "minimal"),
             assess_vendored=assess_patterns,
-            assessed_paths=tuple(item.path for item in assessed_items),
+            assessed_paths=(*(item.path for item in assessed_items), *assessed_retained),
             assessed_sources=tuple(
                 json.loads(json.dumps(asdict(source))) for source in assessed_sources
             ),
