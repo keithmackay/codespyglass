@@ -35,13 +35,13 @@ def test_distinct_names_in_one_convention_meet_the_target(tmp_path):
 def test_heavy_duplication_is_ranked_and_named(tmp_path):
     items = [_item(f"src/mod{index}/utils.py") for index in range(6)]
     items += [_item(f"src/mod{index}/helpers.py") for index in range(4)]
-    items += [_item(f"src/mod{index}/models.py") for index in range(2)]  # two is not many
+    items += [_item(f"src/mod{index}/schemas.py") for index in range(2)]  # two is not many
     items += [_item(f"src/app/unique_{index}.py") for index in range(10)]
     signal, section = _naming(tmp_path, items)
     assert signal["status"] == "partial"  # duplication fails; one convention throughout
     assert "10 of 22" in signal["measurement"]
     assert "utils.py (6), helpers.py (4)" in signal["measurement"]
-    assert "models.py" not in signal["measurement"]
+    assert "schemas.py" not in signal["measurement"]
     action = next(row for row in section["improvements"] if row["signal"] == "naming")
     assert "utils.py, helpers.py" in action["action"]
 
@@ -121,3 +121,33 @@ def test_helpers():
     assert not is_conventional("pkg/utils.py")
     summary = summarize([("a/x.py", "Python")] * 3)
     assert summary.duplicates == [("x.py", 3)]
+
+
+def test_django_apps_are_not_flagged_for_required_module_names(tmp_path):
+    items = []
+    for app in ("billing", "accounts", "orders", "shipping", "catalog", "reports"):
+        for name in ("models", "views", "urls", "apps", "admin", "tests", "__init__"):
+            items.append(_item(f"{app}/{name}.py"))
+        items.append(_item(f"{app}/migrations/0001_initial.py"))
+        items.append(_item(f"{app}/{app}_rules.py"))
+    signal, section = _naming(tmp_path, items)
+    assert signal["status"] == "met"
+    assert "0 of 6" in signal["measurement"]
+    assert not any(row["signal"] == "naming" for row in section["improvements"])
+
+
+def test_next_routes_are_not_flagged_for_required_file_names(tmp_path):
+    items = []
+    for route in range(10):
+        for name in ("page", "layout", "loading", "error", "not-found"):
+            items.append(_item(f"app/r{route}/{name}.tsx", "TypeScript"))
+        items.append(_item(f"components/r{route}/RouteCard{route}.tsx", "TypeScript"))
+    signal, _ = _naming(tmp_path, items)
+    assert signal["status"] == "met"
+    assert "0.0% of 10 file name(s)" in signal["measurement"]
+
+
+def test_only_exempt_files_explain_why_the_row_is_not_assessed(tmp_path):
+    signal, _ = _naming(tmp_path, [_item(f"pkg{index}/__init__.py") for index in range(3)])
+    assert signal["status"] == "not_assessed"
+    assert "Only conventionally named source files" in signal["measurement"]

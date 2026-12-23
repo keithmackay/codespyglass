@@ -19,15 +19,23 @@ DUPLICATE_FILES = 3
 # A language's convention mix is judged only once it has this many classifiable names.
 CONVENTION_MIN_FILES = 10
 
-# Names a language or framework asks for in every package or folder: they are expected to
-# repeat, so they are left out of both measures.
+# Names a language or framework asks for in every package, app or route folder: they are
+# expected to repeat and cannot be renamed, so they are left out of both measures.
 CONVENTIONAL_STEMS = frozenset(
     {
+        # Languages and build tools
         "__init__", "__main__", "conftest", "index", "mod", "lib", "main", "doc",
-        "package-info", "module-info", "readme", "_index", "_layout", "layout", "page",
-        "route", "routes", "+page", "+layout", "+server", "setup", "build",
+        "package-info", "module-info", "readme", "setup", "build",
+        # Django apps
+        "models", "views", "urls", "apps", "admin", "tests", "serializers", "forms",
+        # Next.js, Remix and SvelteKit routes
+        "page", "layout", "route", "routes", "loading", "error", "not-found", "template",
+        "default", "global-error", "middleware", "_index", "_layout", "+page", "+layout",
+        "+server", "+error",
     }
 )  # fmt: skip
+# Folders whose file names a tool generates in sequence (0001_initial.py in every app).
+CONVENTIONAL_FOLDERS = frozenset({"migrations"})
 
 _SNAKE = re.compile(r"^[a-z0-9]+(_[a-z0-9]+)+$")
 _KEBAB = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)+$")
@@ -42,7 +50,10 @@ def stem(path: str) -> str:
 
 
 def is_conventional(path: str) -> bool:
-    return stem(path).casefold() in CONVENTIONAL_STEMS
+    parts = PurePosixPath(path).parts
+    return stem(path).casefold() in CONVENTIONAL_STEMS or any(
+        part.casefold() in CONVENTIONAL_FOLDERS for part in parts[:-1]
+    )
 
 
 def convention(name_stem: str) -> str | None:

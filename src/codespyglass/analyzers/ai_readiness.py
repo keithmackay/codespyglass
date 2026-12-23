@@ -611,13 +611,19 @@ def _naming(source: Sequence[FileInventory]) -> dict[str, Any]:
         f"most {MINORITY_MET_SHARE:.0%} of each language's file names break its dominant "
         "convention (snake_case, kebab-case or camelCase/PascalCase; partial credit up to "
         f"{MINORITY_PARTIAL_SHARE:.0%}). Names a language expects in every folder (__init__.py, "
-        "index.*, mod.rs, main.*, conftest.py and similar) are exempt, and a language's "
+        "index.*, mod.rs, main.*, conftest.py, Django app modules, Next.js and SvelteKit route "
+        "files, migrations and similar) are exempt, and a language's "
         f"convention is judged once {naming_consistency.CONVENTION_MIN_FILES} of its file names "
         "have one."
     )
     summary = naming_consistency.summarize((item.path, item.language) for item in source)
     if not summary.files:
-        return _signal("naming", None, "No first-party source files were found.", threshold)
+        reason = (
+            f"Only conventionally named source files were found ({summary.exempt:,})."
+            if summary.exempt
+            else "No first-party source files were found."
+        )
+        return _signal("naming", None, reason, threshold)
     share = summary.duplicate_share
     parts = [
         1.0 if share <= DUPLICATE_MET_SHARE else 0.5 if share <= DUPLICATE_PARTIAL_SHARE else 0.0
@@ -717,8 +723,8 @@ def analyze_ai_readiness(
         "limitations": [
             "Token counts are estimated as file bytes / 4, not with a model tokenizer.",
             (
-                "Generated, build-output and vendored files are excluded from size, layout and "
-                "test signals."
+                "Generated, build-output and vendored files are excluded from size, layout, "
+                "test and naming signals."
             ),
             (
                 "Guide quality checks look for commands and headings, not whether the "
