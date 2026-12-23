@@ -20,8 +20,8 @@ _CATEGORY_HELP = {
     "tests": "test folders (test, tests, __tests__, spec, e2e and language conventions)",
     "build": "build output, caches, installed dependencies and editor/OS/CI metadata "
     "(node_modules, .venv, dist, build, target, .idea, .github and similar)",
-    "vendored": "vendored and third-party folders (vendor, third_party, external, bundled "
-    "libraries, --vendored folders)",
+    "vendored": "vendored and third-party folders (vendor, third_party, external, "
+    "subfolders of a top-level deps, bundled libraries, --vendored folders)",
 }
 _CATEGORY_NOUN = {
     "tests": "test folders",
