@@ -232,6 +232,24 @@ def test_test_and_example_paths_are_marked():
     assert not is_test_or_example_path("src/latest/config.py")
 
 
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [
+        ("pkg/keys_test_data.go", True),
+        ("pkg/read_write_test_data.go", True),
+        ("conf/testdata.json", True),
+        ("conf/test-data.yml", True),
+        ("src/latest_data.py", False),
+        ("src/latest/config.py", False),
+        ("src/attest_database.py", False),
+    ],
+)
+def test_files_named_as_test_data_are_marked(path, expected):
+    assert is_test_or_example_path(path) is expected
+    matches = _scan(f"token = '{synthetic_secrets().github_token}'", path)
+    assert matches and all(match.live_looking is not expected for match in matches)
+
+
 def test_fingerprints_group_repeats_and_are_keyed_by_the_salt():
     token = synthetic_secrets().github_token
     first = _scan(f"a = '{token}'\nb = '{token}'")
