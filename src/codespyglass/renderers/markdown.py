@@ -262,7 +262,7 @@ def _composition_sections(structure: dict[str, Any]) -> list[str]:
         f"- All-file nonblank lines: {_prose(format_kloc(structure.get('loc')))}",
         f"- Classified source-code lines: {_prose(format_kloc(structure.get('source_loc')))}",
         "",
-        "Source-code LOC excludes configuration/data, dependency metadata, documentation, generated or third-party files, assets and unknowns. File purpose / format classification does not establish analyzer support or a quality grade.",
+        "Source-code LOC excludes configuration/data, localization catalogs, dependency metadata, documentation, generated or third-party files, assets and unknowns. File purpose / format classification does not establish analyzer support or a quality grade.",
         "",
         "### File purposes / origins",
         "",

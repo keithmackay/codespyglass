@@ -26,6 +26,8 @@ _VENDOR_DIRECTORIES = {
     "thirdparty",
     "3rdparty",
 }
+# Folders that serve prebuilt files; a ``*-bundle.js`` there is a shipped bundle.
+_STATIC_ASSET_DIRECTORIES = {"static", "public", "wwwroot"}
 # ``deps/`` is a common name for vendored upstream projects in C/C++ (Node.js,
 # Redis), Erlang and Elixir, but also a plausible first-party folder name. It
 # therefore counts only at the scan root and only for files inside a
@@ -151,6 +153,14 @@ def classify_source_origin(path: str) -> tuple[SourceOrigin, str | None]:
         return "generated", "Recognized .NET/NuGet/MSBuild output path or artifact name."
     if filename.endswith((".min.js", ".min.mjs", ".min.cjs")):
         return "generated", "Explicit minified JavaScript filename."
+    if re.search(r"\.bundle\.(?:js|mjs|cjs)$", filename) or (
+        re.search(r"-bundle\.(?:js|mjs|cjs)$", filename)
+        and any(part in _STATIC_ASSET_DIRECTORIES for part in directories)
+    ):
+        return (
+            "generated",
+            "Conventional bundled JavaScript filename (*.bundle.js, or *-bundle.js in a static, public or wwwroot folder).",
+        )
     if filename.endswith(
         (
             ".g.cs",
