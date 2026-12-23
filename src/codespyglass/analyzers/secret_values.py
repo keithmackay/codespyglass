@@ -207,6 +207,15 @@ _PATTERN_CHARACTERS = re.compile(r"[\[\]^\\{}|<>]")
 _PLACEHOLDER_PASSWORDS = frozenset(
     {"password", "passwd", "pass", "pwd", "secret", "username", "user", "token", "pw", "mypassword"}
 )
+_PLACEHOLDER_USERS = frozenset(
+    {"user", "username", "usr", "uname", "login", "myuser", "youruser", "name", "someone"}
+)
+# Host names that only ever stand in for a real one; ``my`` alone would match ``mysql``.
+_PLACEHOLDER_HOST = re.compile(
+    r"(?:(?:my|your)-?(?:proxy|host|server|domain|site|db|database|registry|repo)"
+    r"|proxy|proxyhost|proxy-host|host|hostname|server|servername|domain)"
+)
+_EXAMPLE_WORDING = re.compile(r"(?i)\b(?:for example|for instance|e\.g\.|eg:|such as|example:)")
 _DEFAULT_PASSWORDS = frozenset(
     {
         "admin", "airflow", "cassandra", "docker", "elastic", "grafana", "guest", "keycloak",
@@ -295,16 +304,22 @@ def is_development_default(name: str, value: str, path: str) -> bool:
     )
 
 
+def _host_name(host: str) -> str:
+    """The bare, folded host name of a connection address, without port or path."""
+    name = re.sub(r"^(?:tcp|lpc|np):", "", host.strip().casefold())
+    name = re.split(r"[/?,#]", name, maxsplit=1)[0]
+    if not name.startswith("["):
+        name = name.split(":", 1)[0]
+    return name
+
+
 def host_exposure(host: str, path: str) -> str:
     """What a connection address says about reach: ``local``, ``internal`` or ``public``.
 
     An inference from the name: a host with no dot is resolved only inside a compose project or
     a cluster. In a compose file it is that project's own service, so it counts as local.
     """
-    name = re.sub(r"^(?:tcp|lpc|np):", "", host.strip().casefold())
-    name = re.split(r"[/?,#]", name, maxsplit=1)[0]
-    if not name.startswith("["):
-        name = name.split(":", 1)[0]
+    name = _host_name(host)
     if _LOCAL_HOST.fullmatch(name) or name in {"", ".", "(local)", "(localdb)"}:
         return "local"
     if "." not in name:
@@ -322,3 +337,22 @@ def is_default_connection(user: str, password: str, exposure: str, path: str) ->
         return True
     stock = folded in _DEFAULT_PASSWORDS or (bool(user) and folded == user.casefold())
     return exposure != "public" and (stock or _is_development_path(path))
+
+
+def is_placeholder_url(user: str, password: str, host: str, line: str) -> bool:
+    """A textbook connection address such as ``http://user:pass@myproxy:3128`` (issue #220).
+
+    Help text and comments show the shape of a credential URL with stand-in words. It takes two
+    signs: a stand-in user and password, a stand-in password or user on a stand-in host, or
+    either of those beside example wording. A real-looking password needs a stand-in host and
+    example wording both, so ``e.g. http://alice:Xk3v9@db.corp.net`` stays a finding.
+    """
+    stand_in_password = password.casefold() in _PLACEHOLDER_PASSWORDS
+    stand_in_user = user.casefold() in _PLACEHOLDER_USERS
+    stand_in_host = _PLACEHOLDER_HOST.fullmatch(_host_name(host)) is not None
+    example = _EXAMPLE_WORDING.search(line) is not None
+    if stand_in_password and stand_in_user:
+        return True
+    if stand_in_host and (stand_in_password or stand_in_user):
+        return True
+    return example and (stand_in_password or stand_in_host)

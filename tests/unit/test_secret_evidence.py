@@ -168,7 +168,8 @@ def test_only_qualified_keys_are_secret_like_names():
         ("src/a.py", "app", "Rk3vQ9xLm2", "localhost", "development_default", "local"),
         ("src/a.py", "app", "Rk3vQ9xLm2", "127.0.0.2:5432", "development_default", "local"),
         ("ci.yml", "postgres", "postgres", "db", "development_default", "internal"),
-        ("src/a.py", "user", "password", "db.corp.net", "development_default", "public"),
+        ("src/a.py", "user", "password", "db.corp.net", "placeholder", "public"),
+        ("src/a.py", "admin", "password", "db.corp.net", "development_default", "public"),
         ("ci.yml", "app", "Rk3vQ9xLm2", "db", "credential", "internal"),
         ("src/a.py", "app", "Rk3vQ9xLm2", "10.1.2.3:5432", "credential", "internal"),
         ("src/a.py", "app", "Rk3vQ9xLm2", "db.corp.net", "credential", "public"),
@@ -182,6 +183,51 @@ def test_connection_passwords_are_judged_by_host_and_default(
     placeholder = "localhost" in host  # already a documented placeholder marker
     assert match.assessment == ("placeholder" if placeholder else assessment)
     assert (match.basis, match.exposure) == ("connection_password", exposure)
+
+
+_PROXY = _url("http", "user", "password", "myproxy:3128")
+
+
+@pytest.mark.parametrize(
+    ("path", "line"),
+    [
+        (
+            "packages/playwright-core/src/cli/program.ts",
+            (
+                ".option('--proxy-server <proxy>', 'specify proxy server, for example "
+                f'"http://myproxy:3128", "{_PROXY}" or "socks5://myproxy:8080"\')'
+            ),
+        ),
+        (
+            "packages/utils/network.ts",
+            (
+                "// Moves credentials from the proxy string, e.g. "
+                f'"{_url("http", "user", "pass", "myproxy:3128")}", into explicit fields.'
+            ),
+        ),
+        ("src/a.py", f'x = "{_url("https", "username", "s3cr3tPw", "myserver/repo")}"'),
+        ("src/a.py", f'# e.g. "{_url("socks5", "alice", "Rk3vQ9xLm2", "proxy:1080")}"'),
+        ("src/a.py", f'# for example "{_url("postgres", "app", "pwd", "db.corp.net/app")}"'),
+    ],
+)
+def test_textbook_connection_addresses_are_placeholders(path, line):
+    """Issue #220: stand-in users, passwords and hosts in help text and comments."""
+    (match,) = _scan(line, path)
+    assert match.assessment == "placeholder"
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        f'# e.g. "{_url("postgres", "alice", "Rk3vQ9xLm2", "db.corp.net/app")}"',
+        f'x = "{_url("postgres", "app", "Rk3vQ9xLm2", "proxy.corp.net/app")}"',
+        f'x = "{_url("mysql", "root", "Rk3vQ9xLm2", "mysql.corp.net/app")}"',
+        f'x = "{_url("https", "user", "Rk3vQ9xLm2", "db.corp.net/app")}"',
+    ],
+)
+def test_real_looking_connection_passwords_stay_credentials_beside_stand_ins(line):
+    (match,) = _scan(line, "src/a.py")
+    assert match.assessment == "credential"
 
 
 def test_key_value_connection_strings_use_the_server_and_user():

@@ -45,6 +45,7 @@ from codespyglass.analyzers.secret_values import (
     is_identifier,
     is_lock_file,
     is_pattern_or_grammar,
+    is_placeholder_url,
     is_random_value,
     is_secret_like_name,
     names_a_secret,
@@ -423,6 +424,10 @@ def scan_secret_lines(
                 judged = match.group(0) if rule.placeholder_scope == "match" else value
                 name = match.group("name") if "name" in rule.regex.groupindex else ""
                 placeholder = looks_like_placeholder(judged, rules.placeholder_markers)
+                if not placeholder and {"user", "host"} <= rule.regex.groupindex.keys():
+                    placeholder = is_placeholder_url(
+                        match.group("user") or "", value, match.group("host") or "", lines[position]
+                    )
                 reference = not placeholder and _names_not_holds_a_secret(
                     rule, (name or "").casefold(), value
                 )
