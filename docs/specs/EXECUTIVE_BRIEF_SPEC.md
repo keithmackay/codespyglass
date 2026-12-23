@@ -28,7 +28,7 @@ Every statement is labelled by basis: unlabelled is a measured count, **Inferred
 
 ## 3. Grading
 
-- Each area takes its worst graded signal. The overall grade is the average of graded areas, held to at most `grade.overall_max_above_weakest` levels (default 2) above the weakest graded area.
+- Each area takes its worst graded signal, raised one level (up to A) when it has at least `grade.credit_min_signals` graded signals (default 3) and at least `grade.credit_healthy_share` of them (default 0.6) are level 4 or 5. A credited area carries `credit` (`worst_grade`, `healthy_signals`, `graded_signals`) and a `credit_note` that the brief shows beside its headline. The overall grade is the average of graded areas, held to at most `grade.overall_max_above_weakest` levels (default 2) above the weakest graded area.
 - Signals from rated metrics use the metric's level-5 criterion as the A target. Signals inferred from Git, pull requests or the module map use a target written from the configured thresholds. An area with no evidence states what must be measured before it can be graded. The overall target lists the areas to raise.
 - `results.json` carries this under `insights.brief.areas[].to_reach_a` and `insights.brief.overall.to_reach_a` (`null` for an area at A).
 - The rating guide wording describes the overall grade as a heuristic.
@@ -60,7 +60,7 @@ Requirements:
 
 - No scanned-project code is executed. Git is read through argument-array subprocesses with time-outs and output limits.
 - Author e-mail addresses are used in memory only, to count accounts and concentration. No name, e-mail, login, branch name, tag name, commit subject, pull-request title or issue title is written to any report artifact.
-- `--llm-excerpts` without `--llm` is rejected. Without `--llm-excerpts` no source text is sent; the model receives relative file paths, module names, sizes, dependency edges, measured values and up to 200 recent commit subjects. Commit subjects are not source but may contain names or ticket text, and the documentation says so.
+- `--llm-excerpts` without `--llm` is rejected. Without `--llm-excerpts` no source text is sent; the model receives relative file paths, module names, sizes, dependency edges, measured values and up to 1,000 commit subjects from the last 90 days (or the newest 200 if that period has fewer than 10). Commit subjects are not source but may contain names or ticket text, and the documentation says so.
 - Excerpts come from a few dozen files with likely credentials and long opaque literals masked by pattern. Masking is best effort, not a guarantee, and the documentation says not to use excerpts on code that may not be shared with the provider.
 - The `claude` CLI runs with tools disabled, without user or project settings, from an empty directory. Replies are parsed as JSON, reduced to expected fields, length-limited and HTML-escaped. Replies are cached under `~/.cache/codespyglass/llm` (or `XDG_CACHE_HOME`) by prompt hash. In a nested scan the model runs once, on the overall report.
 - The stored `llm` block records `excerpts_sent`, a `data_transfer` sentence for the mode used and a `task_status` per task.

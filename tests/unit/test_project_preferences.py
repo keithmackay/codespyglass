@@ -199,14 +199,18 @@ def _arguments(root, output):
     ]
 
 
-def test_nested_noninteractive_scan_requires_choices_before_scanning(tmp_path, monkeypatch, capsys):
+def test_nested_noninteractive_scan_defaults_to_overall_aggregate_and_says_so(
+    tmp_path, monkeypatch, capsys
+):
     root, output, _, observed = _mock_nested_scan(tmp_path, monkeypatch)
-    assert main(_arguments(root, output)) == 2
-    assert "scan_kwargs" not in observed
+    assert main(_arguments(root, output)) == 0
+    assert observed["scan_kwargs"]["report_layout"] == "overall"
+    assert observed["scan_kwargs"]["activity_view"] == "aggregate"
     message = capsys.readouterr().err
     assert "Detected 1 nested project" in message
-    assert "--report-layout overall|subprojects|both" in message
-    assert "--activity-view separate|aggregate" in message
+    assert "using --report-layout overall" in message
+    assert "using --activity-view aggregate" in message
+    assert load_project_preferences(root) is None
 
 
 def test_nested_explicit_choices_are_forwarded_without_persisting(tmp_path, monkeypatch):
@@ -225,12 +229,21 @@ def test_nested_explicit_choices_are_forwarded_without_persisting(tmp_path, monk
     assert load_project_preferences(root) is None
 
 
-def test_nested_overall_requires_activity_choice_but_separate_reports_do_not(tmp_path, monkeypatch):
+def test_nested_unattended_activity_default_applies_only_to_overall_reports(
+    tmp_path, monkeypatch, capsys
+):
     root, output, _, observed = _mock_nested_scan(tmp_path, monkeypatch)
-    assert main(_arguments(root, output) + ["--report-layout", "overall"]) == 2
-    assert "scan_kwargs" not in observed
+    assert main(_arguments(root, output) + ["--report-layout", "overall"]) == 0
+    assert observed["scan_kwargs"]["activity_view"] == "aggregate"
+    message = capsys.readouterr().err
+    assert "using --report-layout" not in message
+    assert "using --activity-view aggregate" in message
+    assert main(_arguments(root, output) + ["--report-layout", "both"]) == 0
+    assert observed["scan_kwargs"]["activity_view"] == "aggregate"
+    capsys.readouterr()
     assert main(_arguments(root, output) + ["--report-layout", "subprojects"]) == 0
     assert observed["scan_kwargs"]["activity_view"] == "separate"
+    assert "using --activity-view" not in capsys.readouterr().err
 
 
 def test_interactive_choices_are_asked_and_remembered_for_the_project(

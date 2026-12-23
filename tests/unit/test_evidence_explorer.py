@@ -237,3 +237,30 @@ def test_inventory_helpers_keep_classification_unknowns_distinct_and_largest_fil
     ]
     assert actual["prototypeLabelType"] == "string"
     assert actual["unchanged"]
+
+
+def test_package_key_joins_go_versions_across_v_prefix_only_for_go():
+    # The license view adds a visibility-gap row per inventory version with no license
+    # record; go.mod "v1.2.3" must match OSV-Scanner's "Go" "1.2.3" (#137).
+    import re
+    import shutil
+    import subprocess
+
+    from codespyglass.renderers.evidence_explorer import _CONTROLLER
+
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node is optional; browser runtime checks cover package keys.")
+    line = re.search(r"const packageKey = .*?\};", _CONTROLLER)
+    assert line is not None
+    code = (
+        "const scalar=value=>value===null||value===undefined?'':String(value);\n"
+        + line.group(0)
+        + """\nconsole.log(JSON.stringify({
+          go:packageKey('go','example.com/mod','v1.2.3')===packageKey('Go','example.com/mod','1.2.3'),
+          npm:packageKey('npm','pkg','v1.2.3')===packageKey('npm','pkg','1.2.3'),
+          nonNumeric:packageKey('go','m','vfoo')===packageKey('go','m','foo')
+        }));"""
+    )
+    result = subprocess.run([node, "-e", code], capture_output=True, text=True, check=True)
+    assert json.loads(result.stdout) == {"go": True, "npm": False, "nonNumeric": False}

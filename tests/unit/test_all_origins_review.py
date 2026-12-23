@@ -534,7 +534,10 @@ def test_origin_filter_changes_the_view_not_the_data(scanned):
     html = render_secrets_crypto_html(
         results["secrets_crypto_review"], escape=str, finding_href=lambda rule: rule
     )
-    assert f"{results['secrets_crypto_review']['secrets']['counts']['total']} candidate(s)" in html
+    assert (
+        f"{results['secrets_crypto_review']['secrets']['counts']['total']} value(s), each counted once"
+        in html
+    )
 
 
 def test_capped_rows_keep_every_origin_and_say_so():

@@ -953,11 +953,14 @@ def build_module_graph(
         languages = Counter(str(row.get("language") or "unknown") for row in rows)
         authors: Counter[str] = Counter()
         churn = 0
+        periods: list[dict[str, Any]] = []
         for path in module_paths:
             stat = (file_stats or {}).get(path)
             if stat:
                 authors.update(stat.author_lines)
                 churn += stat.recent_commits
+                if stat.period and stat.period not in periods:
+                    periods.append(stat.period)
         degree = fan_in[module] + fan_out[module]
         modules.append(
             {
@@ -977,6 +980,7 @@ def build_module_graph(
                 )
                 or None,
                 "recent_commits": churn if file_stats is not None else None,
+                "change_periods": periods,
                 "author_accounts": len(authors) if file_stats is not None else None,
                 "top_author_share": round(authors.most_common(1)[0][1] / sum(authors.values()), 2)
                 if authors
