@@ -53,9 +53,9 @@ CUTS_PER_CYCLE = 3
 CYCLE_MEMBERS_SHOWN = 5
 IMPORT_CAVEAT = (
     "Heuristic from static resolution of module-level imports that name one file; "
-    "deferred imports (inside functions or classes, under TYPE_CHECKING, JS/TS type-only "
-    "or dynamic import()) are excluded, and dynamic loading, reflection and dependency "
-    "injection are not seen."
+    "deferred imports (Python imports inside functions or classes or under TYPE_CHECKING; "
+    "JS/TS type-only imports, dynamic import() and require() on an indented line) are "
+    "excluded, and dynamic loading, reflection and dependency injection are not seen."
 )
 
 AGENT_GUIDE_NAMES = frozenset(

@@ -28,6 +28,7 @@ from __future__ import annotations
 import ast
 import re
 import sys
+import warnings
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
@@ -60,6 +61,8 @@ _STDLIB = frozenset(sys.stdlib_module_names)
 _RUST_COMMENT = re.compile(r"/\*.*?\*/|//[^\n]*", re.DOTALL)
 _JS_NAMED = re.compile(r"^[;\s]*(?:import|export)\s*\{([^}]*)\}\s*from\b")
 _PARSE_ERRORS = (SyntaxError, ValueError, RecursionError, MemoryError)
+# Block comments and comment-only lines: an import written there loads nothing.
+_JS_COMMENT = re.compile(r"/\*.*?\*/|^[ \t]*//[^\n]*", re.DOTALL | re.MULTILINE)
 
 
 @dataclass
@@ -112,16 +115,22 @@ class _PythonRoots:
             str(PurePosixPath(path).parent) for path in self.files if path.endswith("/__init__.py")
         )
         roots = {"."}
+        marked: set[str] = set()
         for path in all_paths:
             pure = PurePosixPath(path)
             if pure.name in _PROJECT_MARKERS:
                 base = str(pure.parent)
-                roots.update({base, str(PurePosixPath(base, "src"))})
+                marked.update({base, str(PurePosixPath(base, "src"))})
+        roots.update(marked)
         for package in self.packages:
             top = PurePosixPath(package)
             while str(top.parent) in self.packages:
                 top = top.parent
-            roots.add(str(top.parent))
+            # Under a project marker, a folder without __init__.py is a namespace package,
+            # not a source root: rooting it would resolve `import logging` to a sibling
+            # logging.py (#144 review). Only unmarked trees take the folder above.
+            if not any(root in {str(p) for p in top.parents} for root in marked - {"."}):
+                roots.add(str(top.parent))
         self.roots = sorted(roots, key=lambda root: (-len(PurePosixPath(root).parts), root))
 
     def own_root(self, path: str) -> str:
@@ -206,6 +215,12 @@ def _js_type_only(statement: str) -> bool:
     return bool(bindings) and all(part.startswith("type ") for part in bindings)
 
 
+def _indented(text: str, offset: int) -> bool:
+    """The line holding ``offset`` starts with whitespace (inside a function or block)."""
+    start = text.rfind("\n", 0, offset) + 1
+    return text[start : start + 1] in {" ", "\t"}
+
+
 def _namespace_targets(
     resolver: _Resolver, path: str, text: str, family: str
 ) -> tuple[list[str], int]:
@@ -214,7 +229,11 @@ def _namespace_targets(
     package_level = 0
     for match in pattern.finditer(text):
         name = match.group(1).replace("\\", ".").rstrip(".")
-        if (family, name) in resolver.namespaces or match.group(1).endswith((".", "\\")):
+        if (
+            (family, name) in resolver.namespaces
+            or match.group(1).endswith((".", "\\"))
+            or name.endswith("._")
+        ):
             package_level += 1  # `import a.b.*`, `import a.b._` or a namespace alias
             continue
         # `a.b.Foo`, or `a.b.Foo.member` for a static or nested-member import.
@@ -267,7 +286,9 @@ def file_import_graph(
         targets: list[str] = []
         if suffix == ".py":
             try:
-                tree = ast.parse(text, filename="<source>")
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore")  # SyntaxWarning noise on stderr
+                    tree = ast.parse(text, filename="<source>")
             except _PARSE_ERRORS:
                 graph.unparsed += 1
                 continue
@@ -282,9 +303,12 @@ def file_import_graph(
         else:
             directory = str(PurePosixPath(path).parent)
             package = resolver._nearest(path, resolver.packages) or "."
-            for match in _JS_IMPORT.finditer(text):
+            code = _JS_COMMENT.sub(lambda m: " " * len(m.group(0)), text)
+            for match in _JS_IMPORT.finditer(code):
                 if match.group(3) is not None and "import" in match.group(0).split("(", 1)[0]:
                     continue  # dynamic import(): loaded later, not when the file loads
+                if match.group(3) is not None and _indented(code, match.start(3)):
+                    continue  # require() in a block: usually a lazy require, the CommonJS cycle fix
                 if match.group(1) is not None and _js_type_only(match.group(0)):
                     continue  # type-only: erased at compile time
                 spec = next(group for group in match.groups() if group)

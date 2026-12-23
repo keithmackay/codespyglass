@@ -331,3 +331,47 @@ def test_java_single_type_imports_resolve_and_wildcards_do_not(tmp_path):
     assert evidence["import_edges"] == 1
     assert evidence["package_level_imports"] == 1
     assert evidence["cycle_count"] == 0
+
+
+def test_a_namespace_folder_under_a_marker_is_not_a_source_root(tmp_path):
+    # Second review of #144: src/p/plugins has no __init__.py but holds a regular
+    # subpackage; rooting it made `import logging` hit the sibling logging.py.
+    _write(tmp_path, "pyproject.toml", "[project]\nname = 'p'\n")
+    _write(tmp_path, "src/p/__init__.py", "")
+    _write(tmp_path, "src/p/plugins/contrib/__init__.py", "")
+    _write(tmp_path, "src/p/plugins/x.py", "import logging\n")
+    _write(tmp_path, "src/p/plugins/logging.py", "import p.plugins.x\n")
+    evidence = _signal(tmp_path)["evidence"]
+    assert evidence["cycle_count"] == 0
+    assert evidence["import_edges"] == 1  # logging.py -> x.py is real
+
+
+def test_a_lazy_require_inside_a_function_is_not_a_cycle(tmp_path):
+    _write(tmp_path, "a.js", "const b = require('./b');\n")
+    _write(tmp_path, "b.js", "function g() {\n  const a = require('./a');\n  return a;\n}\n")
+    evidence = _signal(tmp_path)["evidence"]
+    assert evidence["cycle_count"] == 0 and evidence["import_edges"] == 1
+
+
+def test_top_level_require_cycle_is_still_found(tmp_path):
+    _write(tmp_path, "a.js", "const b = require('./b');\n")
+    _write(tmp_path, "b.js", "const a = require('./a');\n")
+    assert _signal(tmp_path)["evidence"]["cycle_count"] == 1
+
+
+def test_js_imports_in_comments_make_no_edge(tmp_path):
+    _write(
+        tmp_path,
+        "a.js",
+        "/*\nimport b from './b';\n*/\n// const c = require('./b');\nexport const a = 1;\n",
+    )
+    _write(tmp_path, "b.js", "import { a } from './a';\n")
+    evidence = _signal(tmp_path)["evidence"]
+    assert evidence["import_edges"] == 1 and evidence["cycle_count"] == 0
+
+
+def test_scala_underscore_wildcard_is_package_level(tmp_path):
+    _write(tmp_path, "src/a/A.scala", "package a\nimport b._\nclass A\n")
+    _write(tmp_path, "src/b/B.scala", "package b\nclass B\n")
+    evidence = _signal(tmp_path)["evidence"]
+    assert evidence["package_level_imports"] == 1 and evidence["import_edges"] == 0
