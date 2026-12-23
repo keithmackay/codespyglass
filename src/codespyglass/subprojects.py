@@ -17,6 +17,7 @@ from typing import Any, Literal
 from codespyglass.analyzers.inventory import FileInventory
 from codespyglass.discovery import IGNORED_DIRECTORIES, is_excluded_path
 from codespyglass.file_classification import (
+    TEST_PARTS,
     aggregate_file_categories,
     category_classifier_metadata,
     classify_file,
@@ -39,6 +40,28 @@ _MANIFESTS = {
 }
 _WORKSPACE_FOLDERS = {"apps", "applications", "packages", "services", "projects"}
 _APP_FOLDERS = {"frontend", "backend", "server", "client", "api", "web", "ui", "worker"}
+# A manifest under one of these folders belongs to tests, samples or tooling,
+# not to a separately reportable project. Nested Git repositories still count.
+_SUPPORT_FOLDERS = TEST_PARTS | {
+    "e2e",
+    "testing",
+    "testdata",
+    "fixtures",
+    "example",
+    "examples",
+    "sample",
+    "samples",
+    "scripts",
+}
+
+
+def _support_path(path: str) -> bool:
+    """Whether a folder is test, sample or tooling content (``packages/testing`` is not)."""
+    parts = [part.casefold() for part in PurePosixPath(path).parts]
+    return any(
+        part in _SUPPORT_FOLDERS and not (index and parts[index - 1] in _WORKSPACE_FOLDERS)
+        for index, part in enumerate(parts)
+    )
 
 
 @dataclass(frozen=True)
@@ -149,7 +172,11 @@ def discover_subprojects(
     # sibling package roots and conventional workspace folders can still expose
     # credible monorepo boundaries without interpreting package configuration.
     candidates = sorted(
-        (path for path in manifest_paths if not any(_inside(path, repo) for repo in git_paths)),
+        (
+            path
+            for path in manifest_paths
+            if not _support_path(path) and not any(_inside(path, repo) for repo in git_paths)
+        ),
         key=lambda path: (len(PurePosixPath(path).parts), path.casefold(), path),
     )
     topmost: list[str] = []

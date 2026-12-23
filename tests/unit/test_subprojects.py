@@ -93,6 +93,28 @@ def test_manifest_example_in_a_single_root_project_is_not_an_application(tmp_pat
     assert discover_subprojects(tmp_path).projects == []
 
 
+def test_test_example_and_script_manifests_are_not_nested_projects(tmp_path):
+    (tmp_path / ".git").mkdir()
+    _write(tmp_path, "package.json", "{}")
+    _write(tmp_path, "tests/fixtures/app/package.json", "{}")
+    _write(tmp_path, "website/public/examples/demo/package.json", "{}")
+    _write(tmp_path, "scripts/release/package.json", "{}")
+    _write(tmp_path, "tools/scripts/lint/package.json", "{}")
+    _write(tmp_path, "e2e/package.json", "{}")
+    assert discover_subprojects(tmp_path).projects == []
+
+    _write(tmp_path, "apps/web/package.json", "{}")
+    _write(tmp_path, "packages/testing/package.json", "{}")
+    _write(tmp_path, "packages/testing/tests/helper/package.json", "{}")
+    (tmp_path / "examples/vendored-repo/.git").mkdir(parents=True)
+    result = discover_subprojects(tmp_path)
+    assert [item.path for item in result.projects] == [
+        "apps/web",
+        "examples/vendored-repo",
+        "packages/testing",
+    ]
+
+
 def test_discovery_limits_are_explicit_and_output_exclusion_does_not_hide_ancestors(tmp_path):
     _write(tmp_path, "company/app/package.json", "{}")
     (tmp_path / "company/output/.git").mkdir(parents=True)
