@@ -60,7 +60,7 @@ def test_parse_errors_still_raise_and_are_not_cached(monkeypatch):
 
 
 def test_cache_is_bounded_by_source_size(monkeypatch):
-    monkeypatch.setattr(python_ast, "CACHE_SOURCE_BYTES", 40)
+    monkeypatch.setattr(python_ast, "CACHE_SOURCE_CHARS", 40)
     calls = _count_parses(monkeypatch)
     first = "value = 1  # padding padding\n"
     second = "other = 2  # padding padding\n"
@@ -69,3 +69,14 @@ def test_cache_is_bounded_by_source_size(monkeypatch):
     parse_python(second, "b.py")
     parse_python(first, "a.py")
     assert calls == ["a.py", "b.py", "a.py"]
+
+
+def test_scan_scoped_clears_the_cache_even_on_error():
+    @python_ast.scan_scoped
+    def scan():
+        parse_python("x = 1\n", "x.py")
+        raise RuntimeError("scan failed")
+
+    with pytest.raises(RuntimeError):
+        scan()
+    assert python_ast._cache == {}

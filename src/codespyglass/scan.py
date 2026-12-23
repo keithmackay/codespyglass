@@ -123,6 +123,7 @@ from codespyglass.optional_tools import (
     validate_tool_limits,
 )
 from codespyglass.priorities import build_priority_assessments, refresh_exposed_secrets
+from codespyglass.python_ast import scan_scoped
 from codespyglass.reachability_tools import relevant_reachability_tools
 from codespyglass.remediation import build_remediation_plan
 from codespyglass.renderers.csv import render_inventory_csv
@@ -480,6 +481,7 @@ def collect_inventory(
 
 
 @_with_declared_vendored
+@scan_scoped
 def write_scan(
     root: Path,
     output: Path,
