@@ -69,7 +69,7 @@ def test_offline_lookup_is_partial_and_an_empty_complete_one_needs_nothing(tmp_p
     _results, output = _scan(tmp_path, monkeypatch, [], vulnerability_mode="offline")
     assert "lookup was partial" in _section((output / "report.md").read_text())
     lines = upgrades_markdown([], _DONE)
-    assert "No package version has an open advisory match" in "\n".join(lines)
+    assert "matched no open advisory to any package version" in "\n".join(lines)
     assert not any(line.startswith("|") for line in lines)
     assert "(0)" in render_upgrades([], _DONE)
     assert "Unavailable" in "\n".join(upgrades_markdown([], []))
@@ -180,3 +180,74 @@ def test_long_tables_are_bounded_and_say_how_many_are_left_out(tmp_path):
     markdown = "\n".join(upgrades_markdown(records, _DONE))
     assert "| p199 \\(npm\\) |" in markdown and "| p200 \\(npm\\)" not in markdown
     assert "1 more package version(s) are not shown" in markdown
+
+
+def test_a_fix_inside_another_matched_range_is_not_the_target(tmp_path):
+    # Review of #154: A is fixed at 2.0.0, but B affects 2.0.0 up to 2.5.0.
+    row = _one(
+        tmp_path,
+        _advisory("GHSA-A", "demo", ("0", "fixed", "2.0.0")),
+        _advisory("GHSA-B", "demo", ("1.0.0", "fixed", "1.8.0"), ("2.0.0", "fixed", "2.5.0")),
+        version="1.5.0",
+    )
+    assert row["action"] == "upgrade" and row["target_version"] == "2.5.0"
+
+
+def test_a_reintroduced_open_range_means_replace_and_lists_no_unsafe_version(tmp_path):
+    # Each advisory has a fixed release, but B is re-introduced at 2.0.0 and never fixed.
+    row = _one(
+        tmp_path,
+        _advisory("GHSA-A", "demo", ("0", "fixed", "2.0.0")),
+        _advisory("GHSA-B", "demo", ("1.0.0", "fixed", "1.8.0"), ("2.0.0",)),
+        version="1.5.0",
+    )
+    assert row["action"] == "replace_or_remove"
+    assert row.get("published_fixed_versions") is None
+
+
+def test_published_fixed_versions_leave_out_older_and_still_affected_ones(tmp_path):
+    # A last_affected range gives no target; the list must not offer 1.0.0 (older than the
+    # installed version) or 3.0.0 (inside GHSA-B's range).
+    row = _one(
+        tmp_path,
+        _advisory("GHSA-A", "demo", ("0", "last_affected", "1.9.0"), ("0", "fixed", "1.0.0")),
+        _advisory("GHSA-B", "demo", ("2.5.0", "fixed", "3.5.0"), ("1.0.0", "fixed", "3.0.0")),
+        version="1.5.0",
+    )
+    assert row["action"] == "unknown"
+    assert "1.0.0" not in row["published_fixed_versions"]
+    assert "3.0.0" not in row["published_fixed_versions"]
+
+
+def test_a_minor_step_below_one_may_break(tmp_path):
+    row = _one(tmp_path, _advisory("GHSA-1", "demo", ("0", "fixed", "0.4.0")), version="0.3.1")
+    lines = "\n".join(
+        upgrades_markdown(
+            _records(
+                tmp_path / "zero",
+                _result(
+                    "package-lock.json",
+                    ("demo", "0.3.1", [_advisory("GHSA-1", "demo", ("0", "fixed", "0.4.0"))]),
+                ),
+            ),
+            _DONE,
+        )
+    )
+    assert row["bump_kind"] == "minor"
+    assert "Upgrade to 0.4.0 \\(minor bump, may break\\)" in lines
+
+
+def test_a_failed_lookup_with_rows_says_it_did_not_finish(tmp_path):
+    records = _records(
+        tmp_path,
+        _result(
+            "package-lock.json",
+            ("demo", "1.0.0", [_advisory("GHSA-1", "demo", ("0", "fixed", "1.1.0"))]),
+        ),
+    )
+    lines = "\n".join(
+        upgrades_markdown(records, [AnalyzerStatus("vulnerability_lookup", "failed")])
+    )
+    assert "did not finish" in lines and "offline" not in lines
+    empty = "\n".join(upgrades_markdown([], _DONE))
+    assert "lookup completed and matched no open advisory" in empty

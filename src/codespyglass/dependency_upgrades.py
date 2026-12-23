@@ -14,7 +14,13 @@ from collections import Counter
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any, Literal
 
-from codespyglass.advisory_fixes import bump_kind, fixed_release, version_key
+from codespyglass.advisory_fixes import (
+    UNREADABLE,
+    _contains,
+    bump_kind,
+    fixed_release,
+    version_key,
+)
 from codespyglass.analyzers.lock_graph import ecosystem_key, name_key
 
 if TYPE_CHECKING:
@@ -57,6 +63,10 @@ def _plan(items: Sequence[Vulnerability]) -> dict[str, Any]:
         }
     intervals = [interval for item in items for interval in item.affected_intervals]
     target, status = fixed_release(first.ecosystem, first.version, intervals)
+    if status != "fixed" and _fixes_lead_into_an_open_range(first, intervals):
+        # Each advisory has a fix, but every fix lands in a matched range the publisher
+        # left open, so no release clears them all (#154 review).
+        return {"action": "replace_or_remove", "target_version": None, "basis_advisories": ids}
     if status == "fixed" and target and all(item.fix_status == "fixed" for item in items):
         key = version_key(first.ecosystem, target)
         return {
@@ -71,11 +81,51 @@ def _plan(items: Sequence[Vulnerability]) -> dict[str, Any]:
         "target_version": None,
         "basis_advisories": sorted(item.advisory_id for item in items if item.fix_status != "fixed")
         or ids,
-        "published_fixed_versions": sorted(
-            {version for item in items for version in item.fixed_versions},
-            key=lambda value: (version_key(first.ecosystem, value) or ((), 0, ()), value),
-        ),
+        "published_fixed_versions": _candidates(items, intervals),
     }
+
+
+def _fixes_lead_into_an_open_range(first: Vulnerability, intervals: Sequence[Any]) -> bool:
+    """Following the fixes from the installed version reaches a range with no end.
+
+    Mirrors ``fixed_release``, which reports such a chain as unknown rather than none.
+    """
+    if UNREADABLE in intervals:
+        return False
+    target = first.version
+    for _step in range(len(intervals) + 1):
+        hits = [item for item in intervals if _contains(first.ecosystem, item, target)]
+        if not hits:
+            return False
+        if target != first.version and any(end is None for _start, end, _incl in hits):
+            return True
+        fixes = [end for _start, end, inclusive in hits if end is not None and not inclusive]
+        if len(fixes) != len(hits):
+            return False
+        target = max(fixes, key=lambda value: version_key(first.ecosystem, value) or ((), 0, ()))
+    return False
+
+
+def _candidates(items: Sequence[Vulnerability], intervals: Sequence[Any]) -> list[str]:
+    """Published fixed versions that are not known to be older or still affected.
+
+    A fixed version from another package line can sit below the installed one or inside
+    another matched range; listing it would invite an unsafe pick.
+    """
+    first = items[0]
+    installed = version_key(first.ecosystem, first.version)
+    published = {version for item in items for version in item.fixed_versions}
+    kept = []
+    for version in published:
+        key = version_key(first.ecosystem, version)
+        if installed is not None and key is not None and key <= installed:
+            continue
+        if any(_contains(first.ecosystem, interval, version) for interval in intervals):
+            continue
+        kept.append(version)
+    return sorted(
+        kept, key=lambda value: (version_key(first.ecosystem, value) or ((), 0, ()), value)
+    )
 
 
 def upgrade_rows(vulnerabilities: Sequence[Vulnerability]) -> list[dict[str, Any]]:
@@ -109,6 +159,7 @@ def upgrade_rows(vulnerabilities: Sequence[Vulnerability]) -> list[dict[str, Any
             next(i for i, name in enumerate(SEVERITIES) if row["severity_counts"].get(name)),
             -row["advisories"],
             row["package"].casefold(),
+            row["ecosystem"],
             row["installed_version"],
         )
     )

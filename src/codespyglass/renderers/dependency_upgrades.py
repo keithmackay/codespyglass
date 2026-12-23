@@ -6,6 +6,7 @@ from collections.abc import Mapping, Sequence
 from html import escape
 from typing import TYPE_CHECKING, Any
 
+from codespyglass.advisory_fixes import version_key
 from codespyglass.dependency_upgrades import lookup_state, upgrade_rows
 from codespyglass.renderers.advisory_fixes import relation_text
 from codespyglass.renderers.markdown_text import escape_markdown
@@ -32,24 +33,36 @@ _STATE = {
         "unknown age): this table covers only the advisories it returned, and other packages may still "
         "need upgrades."
     ),
+    "incomplete": (
+        "The vulnerability lookup did not finish: this table covers only the advisories it "
+        "returned before it stopped, and other packages may still need upgrades."
+    ),
     "unavailable": (
         "Unavailable: the vulnerability lookup did not run or did not finish, so this scan cannot "
         "say which dependencies need upgrades. It does not mean none do."
     ),
 }
-_EMPTY = "No package version has an open advisory match, so no upgrade is needed for them."
+_EMPTY = (
+    "The vulnerability lookup completed and matched no open advisory to any package version, "
+    "so no upgrade is needed for known advisories."
+)
 
 
 def _more(count: int) -> str:
     return (
-        f"{count:,} more package version(s) are not shown; every advisory match is in "
-        "results.json (vulnerabilities)."
+        f"{count:,} more package version(s) are not shown; every advisory match is listed in "
+        "evidence.html and in results.json (vulnerabilities), from which this table is derived."
     )
 
 
 def _advisories(row: Mapping[str, Any]) -> str:
     counts = row["severity_counts"]
     return f"{row['advisories']}: " + ", ".join(f"{n} {name}" for name, n in counts.items())
+
+
+def _below_one(row: Mapping[str, Any]) -> bool:
+    key = version_key(str(row["ecosystem"]), str(row["installed_version"]))
+    return key is not None and (key[0] or (0,))[0] == 0
 
 
 def _action(row: Mapping[str, Any]) -> tuple[str, str]:
@@ -59,7 +72,8 @@ def _action(row: Mapping[str, Any]) -> tuple[str, str]:
     ids += f" and {more} more" if more > 0 else ""
     if row["action"] == "upgrade":
         notes = [f"{row['bump_kind']} bump"] if row.get("bump_kind") else []
-        if row.get("bump_kind") == "major":
+        if row.get("bump_kind") == "major" or (row.get("bump_kind") == "minor" and _below_one(row)):
+            # Below 1.0 a minor step may break, as in the Ready to apply table.
             notes.append("may break")
         if row.get("prerelease"):
             notes.append("pre-release")
@@ -73,7 +87,10 @@ def _action(row: Mapping[str, Any]) -> tuple[str, str]:
     if row["action"] == "replace_or_remove":
         return (
             "Replace or remove: no fixed release",
-            f"Advisory data: the affected range of {ids} has no fixed release",
+            (
+                "Advisory data: no release above the installed version is outside the "
+                f"affected ranges of {ids}; at least one range has no fixed release"
+            ),
         )
     published = ", ".join(row.get("published_fixed_versions") or [])
     return (
@@ -106,7 +123,9 @@ def _state(
     rows, state = upgrade_rows(vulnerabilities), lookup_state(analyzers)
     if state == "completed":
         return rows, [] if rows else [_EMPTY]
-    return rows, [_STATE["partial" if rows or state == "partial" else "unavailable"]]
+    if state == "partial":
+        return rows, [_STATE["partial"]]
+    return rows, [_STATE["incomplete" if rows else "unavailable"]]
 
 
 def upgrades_markdown(
