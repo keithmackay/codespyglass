@@ -1433,7 +1433,7 @@ def build_brief(
             "basis": "Heuristic roll-up: each area takes its worst graded signal, raised one "
             f"step (up to {GRADES[5]}) when it has at least {credit_signals} graded "
             f"signal{'' if credit_signals == 1 else 's'} and at least "
-            f"{round(credit_share * 100)}% of them are {GRADES[4]} or better. The overall "
+            f"{_share(credit_share)} of them are {GRADES[4]} or better. The overall "
             "grade is the average of graded areas, held to within "
             f"{spread} step{'' if spread == 1 else 's'} of the weakest. "
             "Unmeasured areas are excluded, not assumed healthy.",

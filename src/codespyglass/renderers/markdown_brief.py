@@ -204,7 +204,7 @@ def render_markdown_brief(
     for area in areas:
         lines.append(
             f"| {_text(area.get('title'))} | {_table_grade(area)} | {_text(area.get('headline'))}"
-            + (f". {_credit_note(area)}" if _credit_note(area) else "")
+            + (f" — {_credit_note(area)}" if _credit_note(area) else "")
             + " |"
         )
     lines.append("")

@@ -409,7 +409,7 @@ def test_credited_area_says_it_is_above_its_worst_signal_everywhere_it_is_shown(
 
     markdown = "\n".join(render_markdown_brief({"brief": brief}, {}))
     md_note = note.replace("(C)", "\\(C\\)")
-    assert f"| Security | B | Secrets in code and history. {md_note} |" in markdown
+    assert f"| Security | B | Secrets in code and history — {md_note} |" in markdown
     assert f"#### Security (now B)\n\n{md_note}" in markdown
     assert "raised one step \\(up to A\\)" in markdown
     assert f'<span class="score-limit">{note}</span>' in render_brief({"brief": brief})
@@ -425,9 +425,25 @@ def test_uncredited_area_has_no_credit_note_and_basis_follows_thresholds(tmp_pat
     assert "One step above" not in markdown
 
     path = _write(
-        tmp_path, json.dumps({"grade.credit_min_signals": 1, "grade.credit_healthy_share": 0.5})
+        tmp_path, json.dumps({"grade.credit_min_signals": 1, "grade.credit_healthy_share": 0.475})
     )
     brief = build_brief(CREDITED_SECURITY[:2], hosted=HOSTED, thresholds=load_thresholds(path))
-    assert "at least 1 graded signal and at least 50%" in brief["overall"]["basis"]
+    assert "at least 1 graded signal and at least 47.5% of them" in brief["overall"]["basis"]
     security = next(a for a in brief["areas"] if a["id"] == "security")
     assert security["grade"] == "B" and security["credit"]["healthy_signals"] == 1
+
+
+def test_credit_note_is_absent_for_a_grade_areas_and_hidden_grade_tiles():
+    healthy = [_priority(f"security.{key}", 5, key) for key in ("a", "b", "c")]
+    security = next(
+        a for a in build_brief(healthy, hosted=HOSTED)["areas"] if a["id"] == "security"
+    )
+    assert security["grade"] == "A" and "credit_note" not in security
+
+    brief = build_brief(CREDITED_SECURITY, hosted=HOSTED)
+    for area in brief["areas"]:
+        if area["id"] == "security":
+            area["show_grade"] = False  # as for the ungraded-tile areas
+    assert next(a for a in brief["areas"] if a["id"] == "security")["credit_note"]
+    assert "One step above" not in "\n".join(render_markdown_brief({"brief": brief}, {}))
+    assert "One step above" not in render_brief({"brief": brief})
