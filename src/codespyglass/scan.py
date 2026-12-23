@@ -1907,7 +1907,9 @@ def write_scan(
         from codespyglass.optional_tools import run_optional_tools
         from codespyglass.sonarqube_own_checks import states_from_analyses
 
-        own_states = states_from_analyses(language_results)
+        # None, not an empty map, when the language checks were not requested or
+        # failed: the section then says nothing was compared rather than "not examined".
+        own_states = None if language_error is not None else states_from_analyses(language_results)
         external_runs, external_error, external_failure = run_selected(
             "external_tools",
             lambda: _folder_scoped(

@@ -89,7 +89,7 @@ def test_summary_counts_every_skipped_file():
     )
     assert own.summary(block) == (
         "Of the 3 files SonarQube did not analyse, CodeSpyglass's own checks parsed 1, "
-        "partly parsed 1 and did not examine 1."
+        "partly parsed 1, read but did not parse 0 and did not examine 1."
     )
 
 

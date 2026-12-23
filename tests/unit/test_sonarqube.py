@@ -728,7 +728,7 @@ def test_skipped_files_say_what_codespyglass_own_checks_examined(tmp_path, fake,
     assert "Python" not in rows  # SonarQube analysed it
     assert (
         "Of the 6 files SonarQube did not analyse, CodeSpyglass's own checks parsed 2, "
-        "partly parsed 1 and did not examine 2."
+        "partly parsed 1, read but did not parse 1 and did not examine 2."
     ) in block["reason"]
     assert "echo hi" not in json.dumps(record)  # paths and counts only
     html = render_sonarqube_html(block, escape=lambda value: str(value))
@@ -1088,6 +1088,18 @@ def test_scan_passes_its_own_parse_results_to_sonarqube(tmp_path, monkeypatch):
         external_tools=("sonarqube",),
     )
     assert seen["own_states"] == {"main.py": "parsed"}
+    # With the language checks not requested there is nothing to compare: the
+    # section must not call every skipped file "not examined".
+    seen.clear()
+    write_scan(
+        root,
+        tmp_path / "extras-only",
+        vulnerability_mode=None,
+        include_package_licenses=False,
+        external_tools=("sonarqube",),
+        report_sections=("extras",),
+    )
+    assert seen["own_states"] is None
 
 
 def test_default_scan_never_runs_sonarqube(tmp_path, monkeypatch):

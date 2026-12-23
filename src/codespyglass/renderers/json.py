@@ -180,7 +180,7 @@ def render_results(
         ],
     }
     if (sonarqube := sonarqube_block(external_tool_runs)) is not None:
-        payload["sonarqube_contract_version"] = sonarqube.get("contract_version", "1.0")
+        payload["sonarqube_contract_version"] = sonarqube.get("contract_version", "1.1")
         payload["sonarqube"] = sonarqube
     if run_contact is not None:
         payload["run_contact"] = run_contact_to_dict(run_contact)

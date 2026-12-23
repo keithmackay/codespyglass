@@ -23,8 +23,9 @@ LABELS = {
 BASIS = (
     "How CodeSpyglass's own language checks treated the files SonarQube did not analyse. "
     "Those checks (complexity metrics and a few security checks) are much lighter than "
-    "SonarQube's rules. Partly parsed files had small regions the parser could not read; "
-    "read-but-not-parsed files were malformed, unsupported, too slow to parse, or SQL "
+    "SonarQube's rules. Partly parsed files had small regions the parser could not read. "
+    "Files read but not parsed were malformed or unsupported, valid source the checks do "
+    "not measure (such as an unrendered template), too large or too slow to parse, or SQL "
     "without a selected dialect."
 )
 
@@ -98,8 +99,10 @@ def summary(block: Mapping[str, Any]) -> str | None:
         return None
     parsed = sum(int(row.get("parsed") or 0) for row in rows)
     partly = sum(int(row.get("partly_parsed") or 0) for row in rows)
+    unparsed = sum(int(row.get("not_parsed") or 0) for row in rows)
     unexamined = sum(int(row.get("not_examined") or 0) for row in rows)
     return (
         f"Of the {total:,} files SonarQube did not analyse, CodeSpyglass's own checks "
-        f"parsed {parsed:,}, partly parsed {partly:,} and did not examine {unexamined:,}."
+        f"parsed {parsed:,}, partly parsed {partly:,}, read but did not parse {unparsed:,} "
+        f"and did not examine {unexamined:,}."
     )
