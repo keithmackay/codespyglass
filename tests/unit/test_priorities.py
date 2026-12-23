@@ -644,3 +644,16 @@ def test_test_only_scope_says_so():
         language_analysis=[_source(path="tests/a.test.js", score=50)],
     )
     assert row.level is None and "Only test files (1)" in row.summary
+
+
+def test_function_length_summary_and_examples_keep_exact_counts_when_displayed():
+    """#173: the report's line-count rounding must not turn 243 lines into <1k."""
+    from codespyglass.renderers.line_units import format_line_prose
+
+    row = _row("maintainability.function_length", language_analysis=[_source(lines=243)])
+    assert format_line_prose(row.summary) == (
+        "The longest function spans 243 lines; 1 of 1 measured functions exceed 50."
+    )
+    assert format_line_prose(row.examples[0].detail) == (
+        "243 physical lines; review target is 50 or fewer."
+    )

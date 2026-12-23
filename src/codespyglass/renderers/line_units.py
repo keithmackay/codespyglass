@@ -7,8 +7,7 @@ import re
 
 LINE_UNITS_NOTE = (
     "Line counts use rounded thousands (k); positive counts below one thousand "
-    "show <1k. Single-function lengths are exact. Exact measurements remain in the "
-    "data files."
+    "show <1k. Exact measurements remain in the data files."
 )
 
 

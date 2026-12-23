@@ -140,3 +140,11 @@ def test_longest_function_columns_show_exact_lengths():
     assert "scalar(r.function_length_max)" in page
     assert "formatKloc(r.function_length_max)" not in page
     assert "'function_length_max','lines'" not in page
+
+
+def test_evidence_explorer_function_table_shows_exact_lengths():
+    from codespyglass.renderers.evidence_explorer import render_evidence_explorer
+
+    page = render_evidence_explorer("{}")
+    assert "['Length (lines)',r => scalar(r.physical_lines)]" in page
+    assert "formatKloc(r.physical_lines)" not in page
