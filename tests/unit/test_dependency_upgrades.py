@@ -1,0 +1,182 @@
+"""The Dependency upgrade plan: one action per vulnerable package version."""
+
+import pytest
+
+from codespyglass.dependency_upgrades import upgrade_rows
+from codespyglass.models import AnalyzerStatus
+from codespyglass.renderers.dependency_upgrades import render_upgrades, upgrades_markdown
+from tests.unit.test_advisory_fixes import _advisory, _lock, _records, _result, _scan
+
+_DONE = [AnalyzerStatus("vulnerability_lookup", "completed")]
+
+
+def _section(text):
+    start = text.index("### Dependency upgrade plan")
+    return text[start : text.index("\n## ", start)]
+
+
+def _one(tmp_path, *advisories, version="1.2.0", ecosystem="npm", name="demo"):
+    records = _records(
+        tmp_path, _result("package-lock.json", (name, version, advisories), ecosystem=ecosystem)
+    )
+    (row,) = upgrade_rows(records)
+    return row
+
+
+def test_report_rows_take_the_highest_fix_and_say_replace_when_none_exists(tmp_path, monkeypatch):
+    root = tmp_path / "repo"
+    _lock(root, {"many": "1.2.0", "stuck": "2.0.0"})
+    records = _records(
+        root,
+        _result(
+            "package-lock.json",
+            (
+                "many",
+                "1.2.0",
+                [
+                    _advisory("GHSA-1", "many", ("0", "fixed", "1.2.5")),
+                    _advisory("GHSA-2", "many", ("0", "fixed", "1.10.0"), severity="CRITICAL"),
+                    _advisory("GHSA-3", "many", ("0", "fixed", "1.9.0")),
+                ],
+            ),
+            ("stuck", "2.0.0", [_advisory("GHSA-4", "stuck", ("0",))]),
+        ),
+    )
+    _results, output = _scan(tmp_path, monkeypatch, records)
+    markdown = _section((output / "report.md").read_text())
+    lines = [line.replace("\\", "") for line in markdown.splitlines() if "\\(npm\\) |" in line]
+    assert len(lines) == 2 and "many" in lines[0]  # critical first
+    assert "| 3: 1 critical, 2 high |" in lines[0]
+    assert "Upgrade to 1.10.0 (minor bump)" in lines[0]
+    assert "GHSA-1, GHSA-2, GHSA-3" in lines[0]
+    assert "Replace or remove: no fixed release" in lines[1]
+    html = (output / "report.html").read_text()
+    assert 'id="dependency-upgrade-plan"' in html and "Upgrade to 1.10.0 (minor bump)" in html
+
+
+def test_lookups_off_say_unavailable_not_nothing_to_upgrade(tmp_path, monkeypatch):
+    _lock(tmp_path / "repo", {"demo": "1.0.0"})
+    _results, output = _scan(tmp_path, monkeypatch, [], vulnerability_mode=None)
+    for name in ("report.md", "report.html"):
+        text = (output / name).read_text()
+        assert "Dependency upgrade plan" in text
+        assert "Unavailable: the vulnerability lookup did not run" in text
+        assert "no upgrade is needed" not in text
+
+
+def test_offline_lookup_is_partial_and_an_empty_complete_one_needs_nothing(tmp_path, monkeypatch):
+    _lock(tmp_path / "repo", {"demo": "1.0.0"})
+    _results, output = _scan(tmp_path, monkeypatch, [], vulnerability_mode="offline")
+    assert "lookup was partial" in _section((output / "report.md").read_text())
+    lines = upgrades_markdown([], _DONE)
+    assert "No package version has an open advisory match" in "\n".join(lines)
+    assert not any(line.startswith("|") for line in lines)
+    assert "(0)" in render_upgrades([], _DONE)
+    assert "Unavailable" in "\n".join(upgrades_markdown([], []))
+
+
+def test_cells_are_escaped(tmp_path):
+    records = _records(
+        tmp_path,
+        _result(
+            "we|b/<x>/package-lock.json",
+            ("a|b<img>", "1.0.0", [_advisory("GHSA-1", "a|b<img>", ("0", "fixed", "1.0.1"))]),
+        ),
+    )
+    markdown = "\n".join(upgrades_markdown(records, _DONE))
+    (row,) = [line for line in markdown.splitlines() if "\\(npm\\) |" in line]
+    assert "a\\|b" in row and "we\\|b" in row and "<img>" not in row
+    assert row.count(" | ") == 6  # seven cells, no extra column from the pipes
+    html = render_upgrades(records, _DONE)
+    assert "<img>" not in html and "&lt;img&gt;" in html
+
+
+def test_major_and_prerelease_targets_are_flagged(tmp_path):
+    records = _records(
+        tmp_path,
+        _result(
+            "package-lock.json",
+            ("demo", "1.2.0", [_advisory("GHSA-1", "demo", ("0", "fixed", "2.0.0"))]),
+        ),
+    )
+    (major,) = upgrade_rows(records)
+    assert (major["target_version"], major["bump_kind"]) == ("2.0.0", "major")
+    assert "Upgrade to 2.0.0 (major bump, may break)" in upgrades_markdown(records, _DONE)[
+        -2
+    ].replace("\\", "")
+    early = _one(
+        tmp_path,
+        _advisory("GHSA-1", "demo", ("0", "fixed", "1.3.0-rc.1")),
+        _advisory("GHSA-2", "demo", ("0", "fixed", "1.3.0-beta.2")),
+    )
+    assert (early["target_version"], early["prerelease"]) == ("1.3.0-rc.1", True)
+
+
+@pytest.mark.parametrize(
+    ("ecosystem", "version", "fixes", "expected"),
+    [
+        ("npm", "1.2.0", ["1.9.0", "1.10.0"], "1.10.0"),
+        ("npm", "1.2.0", ["2.0.0-rc.1", "2.0.0"], "2.0.0"),
+        ("PyPI", "1.0", ["1.0.1rc1", "1.0.1"], "1.0.1"),
+        ("PyPI", "1.0", ["1.0.post1", "1.0.0.1"], "1.0.0.1"),
+        ("Maven", "1.0", ["1.1-beta", "1.1"], "1.1"),
+    ],
+)
+def test_the_target_uses_the_ecosystem_order(tmp_path, ecosystem, version, fixes, expected):
+    advisories = [
+        _advisory(f"GHSA-{i}", "demo", ("0", "fixed", fix), ecosystem=ecosystem, kind="ECOSYSTEM")
+        for i, fix in enumerate(fixes)
+    ]
+    row = _one(tmp_path, *advisories, version=version, ecosystem=ecosystem)
+    assert (row["action"], row["target_version"]) == ("upgrade", expected)
+
+
+def test_unknown_fixes_and_malware_are_not_called_replace(tmp_path):
+    unknown = _one(
+        tmp_path,
+        _advisory("GHSA-1", "demo", ("0", "fixed", "1.3.0")),
+        _advisory("GHSA-2", "demo", ("0", "last_affected", "1.2.0")),
+    )
+    assert unknown["action"] == "unknown" and unknown["basis_advisories"] == ["GHSA-2"]
+    assert unknown["published_fixed_versions"] == ["1.3.0"]
+    malware = _one(tmp_path, _advisory("MAL-2024-1", "demo", ("0",)))
+    assert malware["action"] == "remove"
+    rows = [
+        upgrades_markdown(_records(tmp_path, _result("l", ("demo", "1.2.0", [a]))), _DONE)
+        for a in (
+            _advisory("GHSA-2", "demo", ("0", "last_affected", "1.2.0")),
+            _advisory("MAL-2024-1", "demo", ("0",)),
+        )
+    ]
+    assert "No fixed version known" in rows[0][-2] and "Replace" not in rows[0][-2]
+    assert "Remove: reported as a malicious package" in rows[1][-2]
+
+
+def test_one_row_per_package_version_across_lockfiles(tmp_path):
+    advisory = _advisory("GHSA-1", "demo", ("0", "fixed", "1.2.1"))
+    records = _records(
+        tmp_path,
+        _result("a/package-lock.json", ("demo", "1.2.0", [advisory])),
+        _result(
+            "b/package-lock.json", ("demo", "1.2.0", [advisory]), ("demo", "1.1.0", [advisory])
+        ),
+    )
+    rows = upgrade_rows(records)
+    assert [(row["installed_version"], row["lockfiles"]) for row in rows] == [
+        ("1.1.0", ["b/package-lock.json"]),
+        ("1.2.0", ["a/package-lock.json", "b/package-lock.json"]),
+    ]
+
+
+def test_long_tables_are_bounded_and_say_how_many_are_left_out(tmp_path):
+    packages = [
+        (f"p{i:03}", "1.0.0", [_advisory(f"GHSA-{i}", f"p{i:03}", ("0", "fixed", "1.0.1"))])
+        for i in range(201)
+    ]
+    records = _records(tmp_path, _result("package-lock.json", *packages))
+    html = render_upgrades(records, _DONE)
+    assert "p099" in html and "p100" not in html
+    assert "101 more package version(s) are not shown" in html
+    markdown = "\n".join(upgrades_markdown(records, _DONE))
+    assert "| p199 \\(npm\\) |" in markdown and "| p200 \\(npm\\)" not in markdown
+    assert "1 more package version(s) are not shown" in markdown
