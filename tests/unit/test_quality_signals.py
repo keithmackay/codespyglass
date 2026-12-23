@@ -14,6 +14,24 @@ def test_repository_analysis_reports_todo_and_large_file_without_content(tmp_pat
     assert "fix this" not in todo.summary
 
 
+def test_repository_todo_scan_skips_binary_files_but_still_sizes_them(tmp_path):
+    (tmp_path / "logo.png").write_bytes(b"\x89PNG\r\n\x1a\n\x00\x00TODO\nFIXME\x00" * 4)
+    (tmp_path / "tool.exe").write_bytes(b"MZ\x00\x00\nTODO later\n")
+    (tmp_path / "notes.md").write_text("- TODO write docs\n", encoding="utf-8")
+    findings = analyze_repository(tmp_path, large_file_threshold=40)
+    todo = next(item for item in findings if item.id == "REPO-TODO-001")
+    assert [item.path for item in todo.evidence] == ["notes.md"]
+    assert todo.summary == "Found 1 TODO/FIXME marker(s) across 1 file(s)."
+    large = next(item for item in findings if item.id == "REPO-LARGEFILE-001")
+    assert [item.path for item in large.evidence] == ["logo.png"]
+
+
+def test_repository_reports_no_todo_finding_when_only_binaries_match(tmp_path):
+    (tmp_path / "font.woff").write_bytes(b"wOFF\x00\x01TODO\x00")
+    findings = analyze_repository(tmp_path)
+    assert all(item.id != "REPO-TODO-001" for item in findings)
+
+
 def test_repository_secret_filename_finding_never_contains_contents(tmp_path):
     secret = tmp_path / ".env"
     secret.write_text("API_TOKEN=secret-value", encoding="utf-8")
