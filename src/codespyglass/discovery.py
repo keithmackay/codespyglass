@@ -172,8 +172,10 @@ LANGUAGE_EXTENSIONS = {
 }
 # Source extensions named in inventory and composition but with no reviewed language
 # pack: they are recognised, never parsed or measured (see ``has_language_pack``). Names
-# match the file-format names in ``file_classification``. Ambiguous extensions (``.m``
-# MATLAB/Objective-C, ``.pl`` Perl/Prolog, ``.ml``, ``.sc``) and extensions an
+# match the file-format names in ``file_classification``. Extensions shared by two common
+# languages (``.m`` MATLAB/Objective-C, ``.pl`` Perl/Prolog, ``.ml``, ``.sc``) stay out.
+# ``.fs`` (F#; also GLSL fragment shaders), ``.vb`` (Visual Basic; also VBScript) and
+# ``.r`` (R) take the name ``file_classification`` already gives them. Extensions an
 # infrastructure pack detects by path or content (``.tf``, ``.bicep``) stay out.
 RECOGNIZED_UNANALYZED_LANGUAGES = {
     ".dart": "Dart",
@@ -303,12 +305,17 @@ def detect_language(filename: str | Path) -> str:
     return LANGUAGE_EXTENSIONS.get(Path(filename).suffix.lower(), "unknown")
 
 
-def has_language_pack(filename: str | Path) -> bool:
+def has_language_pack(filename: str | Path, c_header_language: str | None = None) -> bool:
     """Whether a reviewed extension-detected language pack parses this file name.
 
-    Infrastructure packs detected by path or content are not counted here.
+    ``.h`` headers are parsed when the scan selected a header language (``c`` or
+    ``cpp``), matching the language runner. Infrastructure packs detected by path or
+    content are not counted here.
     """
-    return language_for_suffix(Path(filename).suffix) is not None
+    suffix = Path(filename).suffix
+    if suffix.lower() == ".h" and c_header_language in {"c", "cpp"}:
+        return True
+    return language_for_suffix(suffix) is not None
 
 
 def discover_files(

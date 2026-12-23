@@ -93,4 +93,21 @@ def test_markdown_inventory_reports_unanalyzed_languages_honestly():
 
 def test_html_inventory_names_unanalyzed_languages():
     report = render_html_report("demo", _items())
-    assert "Recognized but not analyzed (no language pack): C/C++, Dart." in report
+    assert "Recognized with no language pack: C/C++, Dart." in report
+
+
+@pytest.mark.parametrize("header", ["c", "cpp"])
+def test_selected_header_language_reports_headers_as_analyzed(header):
+    # Review of #204: --c-header-language routes .h headers to the C or C++ pack, so
+    # the inventory must not call them unanalyzed.
+    from codespyglass.models import ScanScope
+
+    scope = ScanScope(c_header_language=header)
+    report = render_report("demo", _items(), scope=scope)
+    rows = {
+        line.split("|")[1].strip(): line for line in report.splitlines() if line.startswith("| ")
+    }
+    assert rows["C/C++"].rstrip().endswith("| language pack |")
+    assert "not analyzed (no language pack)" in rows["Dart"]
+    html = render_html_report("demo", _items(), scope=scope)
+    assert "Recognized with no language pack: Dart." in html

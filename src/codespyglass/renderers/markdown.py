@@ -52,11 +52,13 @@ from codespyglass.sql_dialect_inference import scope_dialect_text
 from codespyglass.subprojects import build_project_composition
 
 
-def _pack_analysis(language: str, items: Sequence[FileInventory]) -> str:
+def _pack_analysis(
+    language: str, items: Sequence[FileInventory], c_header_language: str | None = None
+) -> str:
     """Whether a reviewed extension-detected pack parses this inventory language's files."""
     if language == "unknown":
         return "not applicable (unrecognized)"
-    covered = sum(has_language_pack(item.path) for item in items)
+    covered = sum(has_language_pack(item.path, c_header_language) for item in items)
     if covered == len(items):
         return "language pack"
     if covered == 0:
@@ -943,7 +945,7 @@ def render_report(
         language_loc = sum(item.loc for item in language_items)
         lines.append(
             f"| {_table_cell(language)} | {count} | {_table_cell(format_kloc(language_loc))} "
-            f"| {_pack_analysis(language, language_items)} |"
+            f"| {_pack_analysis(language, language_items, scan_scope.c_header_language)} |"
         )
     if language_analysis:
         lines.extend(

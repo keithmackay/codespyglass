@@ -936,15 +936,18 @@ def render_html_report(
         {
             item.language
             for item in items
-            if item.language != "unknown" and not has_language_pack(item.path)
+            if item.language != "unknown"
+            and not has_language_pack(item.path, scan_scope.c_header_language)
         },
         key=str.casefold,
     )
     if unanalyzed:
         out.append(
-            '<p class="muted">Recognized but not analyzed (no language pack): '
+            '<p class="muted">Recognized with no language pack: '
             + _e(", ".join(unanalyzed))
-            + ". Their files and nonblank lines are counted; complexity and source-security rules do not run on them.</p>"
+            + ". Their files and nonblank lines are counted, and no language-pack complexity or "
+            "source-security rules run on them. Secret, crypto and front-end checks still read "
+            "the files they cover.</p>"
         )
     out.append("</div>")
     if language_analysis:
