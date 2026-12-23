@@ -778,3 +778,26 @@ def test_ut_folders_are_test_folders_and_docs_spec_folders_are_not(tmp_path):
     for path in ("src/output_dir", "doc/specs", "docs/api/specs"):
         assert states[path] == (True, None), path
     assert is_test_folder_name("ut_host") and not is_test_folder_name("output")
+
+
+def test_only_subfolders_of_a_top_level_deps_folder_are_vendored(tmp_path):
+    # nodejs/node layout (issue #208); deps/ itself and deeper deps/ folders stay checked.
+    root = tmp_path / "p"
+    for relative in (
+        "deps/common.gypi",
+        "deps/openssl/crypto/aes.c",
+        "deps/v8/src/api.cc",
+        "Deps/Sqlite/sqlite3.c",
+        "src/deps/resolver/walk.py",
+        "src/deps.py",
+    ):
+        _write(root, relative)
+    selection = build_folder_selection(root)
+    states = _states(selection)
+    assert states["deps"] == (True, None)
+    for path in ("deps/openssl", "deps/v8", "Deps/Sqlite"):
+        assert states[path] == (False, "vendored"), path
+        assert "heuristic" in (selection.states[path].reason or "")
+    assert states["deps/openssl/crypto"][0] is False
+    assert states["src/deps"] == (True, None)
+    assert states["src/deps/resolver"] == (True, None)

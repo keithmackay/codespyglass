@@ -26,7 +26,10 @@ from codespyglass.priorities import (
     PriorityAssessment,
     build_priority_assessments,
 )
+from codespyglass.renderers.advisory_exceptions import accepted_count, exceptions_markdown
+from codespyglass.renderers.advisory_fixes import fix_text, ready_markdown, relation_text
 from codespyglass.renderers.ai_attribution import render_ai_attribution_markdown
+from codespyglass.renderers.ai_readiness import render_ai_readiness_markdown
 from codespyglass.renderers.composition_formats import (
     FORMAT_GROUPING_DESCRIPTION,
     group_composition_formats,
@@ -37,9 +40,11 @@ from codespyglass.renderers.line_units import LINE_UNITS_NOTE, format_kloc, form
 from codespyglass.renderers.markdown_brief import render_markdown_brief
 from codespyglass.renderers.markdown_text import escape_markdown, inline_code
 from codespyglass.renderers.origin_labels import origin_text
+from codespyglass.renderers.origin_trees import render_vendored_trees_markdown
 from codespyglass.renderers.priority_dashboard import priority_anchor
 from codespyglass.renderers.secrets_crypto import render_secrets_crypto_markdown
 from codespyglass.renderers.sonarqube import render_sonarqube_markdown, sonarqube_block
+from codespyglass.renderers.vendored_candidates import render_vendored_candidates_markdown
 from codespyglass.renderers.work_estimate import work_estimate_markdown
 from codespyglass.run_contact import RunContact, mailto_href
 from codespyglass.sql_dialect_inference import scope_dialect_text
@@ -456,7 +461,7 @@ def _responsible_lines(usage: Mapping[str, Any] | None) -> list[str]:
         + EVIDENCE_ANCHOR
         + "). An import shows use, not that the vulnerable code is called.",
         "",
-        "| Direct dependency | Project | Kind | Critical | High | Medium | Low | Unclassified | Matches | Imported by (production / test / tooling) |",
+        "| Direct dependency | Project | Kind | Critical | High | Medium | Low | Unrated | Matches | Imported by (production / test / tooling) |",
         "|---|---|---|---:|---:|---:|---:|---:|---:|---|",
     ]
     for row in rows[:MAX_MARKDOWN_RESPONSIBLE]:
@@ -569,6 +574,7 @@ def render_report(
     findings: Sequence[Finding] = (),
     dependencies: Sequence[Dependency] = (),
     vulnerabilities: Sequence[Vulnerability] = (),
+    advisory_exceptions: Mapping[str, Any] | None = None,
     analyzers: Sequence[AnalyzerStatus] = (),
     package_licenses: Sequence[PackageLicense] = (),
     declared_package_licenses: Sequence[DeclaredPackageLicense] = (),
@@ -586,6 +592,8 @@ def render_report(
     work_mix_estimate: Mapping[str, Any] | None = None,
     insights: Mapping[str, Any] | None = None,
     secrets_crypto: Mapping[str, Any] | None = None,
+    vendored_candidates: Sequence[Mapping[str, Any]] = (),
+    ai_readiness: Mapping[str, Any] | None = None,
     folder_selection: Mapping[str, Any] | None = None,
     ai_attribution: Mapping[str, Any] | None = None,
 ) -> str:
@@ -640,7 +648,11 @@ def render_report(
     }
     lines.extend(render_markdown_brief(insights, local_anchors))
     lines.extend(_composition_sections(project_structure))
-    if any(str(row.severity).upper() == "CRITICAL" for row in vulnerabilities):
+    # Same rule as build_remediation_plan: fixture and archived criticals get no plan page.
+    if any(
+        str(row.severity).upper() == "CRITICAL" and not row.non_production
+        for row in vulnerabilities
+    ):
         lines.extend(
             [
                 "",
@@ -888,8 +900,14 @@ def render_report(
                 f"| {_table_cell(layer)} | {values['files']} | {_table_cell(format_kloc(values['loc']))} |"
             )
     lines.extend(
+        render_vendored_candidates_markdown(
+            vendored_candidates, scan_scope.folder_decisions, cell=_table_cell
+        )
+    )
+    lines.extend(
         render_secrets_crypto_markdown(secrets_crypto, cell=_table_cell, code=_inline_code)
     )
+    lines.extend(render_ai_readiness_markdown(ai_readiness, cell=_table_cell))
     lines.extend(["", "## Findings", ""])
     if findings:
         lines.extend(
@@ -906,6 +924,11 @@ def render_report(
         lines.extend(_finding_lines(findings, MAX_MARKDOWN_EXAMPLES))
     else:
         lines.append("No findings were produced by the enabled analyzers.")
+    lines.extend(
+        render_vendored_trees_markdown(
+            (project_structure or {}).get("vendored_trees"), cell=_table_cell
+        )
+    )
     lines.extend(["", "## Dependency inventory", ""])
     if dependencies:
         lines.extend(["| Ecosystem | Packages |", "|---|---:|"])
@@ -935,16 +958,34 @@ def render_report(
                 "",
             ]
         )
+    non_production_count = sum(item.non_production for item in vulnerabilities)
+    if non_production_count:
+        lines.extend(
+            [
+                (
+                    f"{non_production_count:,} match(es) come from lockfiles in test-fixture or "
+                    "archived folders (`fixtures/`, `testdata/`, `archived/` and similar names; a "
+                    "folder-name heuristic). They are listed last and marked, but do not count "
+                    "toward the Dependencies grade."
+                ),
+                "",
+            ]
+        )
     if vulnerabilities:
         lines.extend(
             [
-                "| Advisory | CVE overview | Package | Version | What is wrong | Affected range(s) | Severity | Fixed version(s) | Advisory updated | Source |",
+                "| Advisory | CVE overview | Package | Version | What is wrong | Affected range(s) | Severity | Fixed release | Advisory updated | Source |",
                 "|---|---|---|---|---|---|---|---|---|---|",
             ]
         )
         # Vendored-copy advisories follow the team's own, as in report.html.
         ordered_vulnerabilities = sorted(
-            vulnerabilities, key=lambda value: (value.vendored, vulnerability_sort_key(value))
+            vulnerabilities,
+            key=lambda value: (
+                value.non_production,
+                value.vendored,
+                vulnerability_sort_key(value),
+            ),
         )
         for item in ordered_vulnerabilities[:MAX_MARKDOWN_TABLE_ROWS]:
             advisory = (
@@ -956,11 +997,15 @@ def render_report(
                 "; ".join(f"[{overview.id}]({overview.url})" for overview in item.cve_overviews)
                 or "No CVE ID supplied; review the advisory."
             )
-            fixed = _table_cell(", ".join(item.fixed_versions) or "Not provided")
+            fixed = _table_cell(
+                fix_text(item.fix_status, item.fixed_version, item.bump_kind, item.fixed_versions)
+                + f"; {relation_text(item.direct)}"
+            )
             affected = _table_cell("; ".join(item.affected_ranges) or "Not provided")
             source = _table_cell(
                 (item.source_path or "Not provided")
                 + (" (in vendored code)" if item.vendored else "")
+                + (f" ({item.origin}, not graded)" if item.non_production else "")
                 + (
                     f"; origin: {origin_text(item.code_origin, item.code_origin_reason)}"
                     if item.source_path and item.code_origin != "team"
@@ -986,11 +1031,15 @@ def render_report(
                     "",
                 ]
             )
+        lines.extend(ready_markdown(dependency_usage))
         lines.extend(_responsible_lines(dependency_usage))
     else:
         lines.append(
             "No vulnerability results are available; see analyzer status for whether scanning was disabled or incomplete."
+            if not accepted_count(advisory_exceptions)
+            else "No open advisory matches; every match is accepted (recorded)."
         )
+    lines.extend(exceptions_markdown(advisory_exceptions))
     lines.extend(["", "## Analyzer status", "", "| Analyzer | Status | Details |", "|---|---|---|"])
     for analyzer in analyzers:
         detail = _table_cell(analyzer.message or "")

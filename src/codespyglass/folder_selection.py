@@ -7,8 +7,8 @@ or unchecked with a stated reason. Three families are unchecked by default:
 * ``build``: the issue #119 candidate list (caches, installed dependencies, build
   output, editor, operating-system and CI metadata; see ``candidate_exclusions``);
 * ``vendored``: vendored and third-party folders (``vendor``, ``third_party``,
-  ``external``, bundled libraries, ``--vendored`` declarations and folders that carry
-  vendoring metadata such as an ``UPSTREAM`` file);
+  ``external``, subfolders of a top-level ``deps``, bundled libraries, ``--vendored``
+  declarations and folders that carry vendoring metadata such as an ``UPSTREAM`` file);
 * ``tests``: test folders, judged with the shared test-path classification.
 
 Hidden folders that are not on the #119 list follow ``--include-hidden`` as before.
@@ -176,6 +176,14 @@ def folder_rule(
     lowered = name.casefold()
     if lowered in _VENDORED_NAMES:
         return FolderRule("vendored", "Conventional vendored or third-party folder name.")
+    if len(parts) == 2 and parts[0].casefold() == "deps":
+        # Same heuristic as the file classification (source_origin.ROOT_DEPS_REASON):
+        # only the subfolders of a top-level deps/ folder, never deps/ itself.
+        return FolderRule(
+            "vendored",
+            "Subfolder of a top-level deps/ folder, a common vendored-dependency layout "
+            "(folder-name heuristic).",
+        )
     if len(parts) > 1 and (parts[-2].casefold(), lowered) in _VENDORED_PAIRS:
         return FolderRule("vendored", "Bundled front-end library folder.")
     if vendored_patterns and matches_glob_subtree(relative_path, vendored_patterns):
@@ -1083,12 +1091,18 @@ def _count_text(node: FolderNode) -> str:
 
 
 def tree_rows(
-    selection: FolderSelection, expanded: set[str] | None = None, *, max_rows: int = 400
+    selection: FolderSelection,
+    expanded: set[str] | None = None,
+    *,
+    max_rows: int = 400,
+    notes: Mapping[str, str] | None = None,
 ) -> tuple[list[tuple[str, str]], int]:
     """Visible (path, text) rows for a tree; children show only for expanded folders.
 
     ``expanded=None`` shows every folder except the contents of unchecked folders, which
-    follow their parent. Returns the rows and how many folders were not shown.
+    follow their parent. ``notes`` adds a remark to a folder's row (the guided flow's
+    possible-upstream-copy suggestions). Returns the rows and how many folders were not
+    shown.
     """
     rows: list[tuple[str, str]] = []
     hidden = 0
@@ -1122,6 +1136,8 @@ def tree_rows(
                 )
             elif state.user_changed:
                 note = f"  -- checked ({_decision_text(state)})"
+            if notes and child in notes:
+                note += f"  -- {notes[child]}"
             indent = "  " * (child_node.depth - 1)
             more = "" if show_children or not child_node.children else " (+)"
             rows.append(

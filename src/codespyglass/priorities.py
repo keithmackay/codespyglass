@@ -14,6 +14,7 @@ from pathlib import PurePosixPath
 from typing import Any
 
 from codespyglass.advisories import cve_ids
+from codespyglass.advisory_fixes import lacks_fix
 from codespyglass.advisory_severity import display_bucket
 from codespyglass.analyzers.dependencies import Dependency
 from codespyglass.analyzers.inventory import FileInventory
@@ -21,7 +22,7 @@ from codespyglass.analyzers.osv_scanner import PackageLicense, Vulnerability
 from codespyglass.analyzers.package_licenses import DeclaredPackageLicense
 from codespyglass.analyzers.secret_corroboration import comparison_text
 from codespyglass.analyzers.secrets_crypto import secret_assessment, secret_basis
-from codespyglass.file_classification import counts_as_team_code
+from codespyglass.file_classification import counts_as_team_code, is_test_path
 
 # Code copied from upstream or produced by a generator (see the cryptography grading rule).
 UPSTREAM_ORIGINS = frozenset({"vendored", "generated"})
@@ -39,7 +40,11 @@ PRIORITY_LABELS = {
     5: "Best practice",
 }
 PRIORITY_COLORS = {1: "red", 2: "orange", 3: "yellow", 4: "light-green", 5: "dark-green"}
-_SEVERITY = {"critical": 1, "high": 2, "medium": 3, "low": 4, "unknown": 3}
+# Priority level per advisory severity. An unrated advisory may be critical, so it holds
+# the level a high match would get until it is rated.
+_SEVERITY = {"critical": 1, "high": 2, "medium": 3, "low": 4, "unknown": 2}
+# Worst first among records of one vulnerability: any rating beats a missing one.
+_RATED_FIRST = ("critical", "high", "medium", "low", "unknown")
 _UNAVAILABLE_LICENSES = {"", "unknown", "noassertion", "none", "not specified"}
 _VALIDATED_KINDS = {"validated_security_issue", "confirmed_security_issue"}
 _REVIEWED_KINDS = _VALIDATED_KINDS | {"reviewed_security_issue"}
@@ -121,8 +126,8 @@ def _criteria(*descriptions: str) -> list[PriorityCriterion]:
 RUBRICS = {
     "dependencies.known_advisories": _criteria(
         "At least one published critical-severity advisory matches an inventoried package version.",
-        "No critical match; at least one published high-severity advisory matches.",
-        "No critical/high match; a medium/moderate or unknown-severity advisory matches.",
+        "No critical match; at least one published high-severity or unrated advisory matches.",
+        "No critical/high or unrated match; a medium/moderate-severity advisory matches.",
         "Only low-severity advisory matches remain.",
         "The advisory lookup completed and returned no matches for the inventoried scope.",
     ),
@@ -233,6 +238,16 @@ RUBRICS = {
     ),
 }
 
+# Rules that adjust a criterion's level, printed with it in docs/GRADING_CRITERIA.md.
+RUBRIC_NOTES = {
+    "dependencies.known_advisories": (
+        "A match whose advisory names no fixed release counts one level less severe than its "
+        "severity (a critical one as high, down to low), so fixable matches left unfixed weigh "
+        "more. Malicious packages, matches with no severity and matches whose fix could not be "
+        "identified keep their full weight."
+    ),
+}
+
 
 def _status(analyzers: Sequence[AnalyzerStatus], name: str) -> str | None:
     return next((item.status for item in analyzers if item.name == name), None)
@@ -321,6 +336,11 @@ def _severity(value: str | None) -> str:
     return display_bucket(value)
 
 
+def _group_severity(group: Sequence[Vulnerability]) -> str:
+    """The worst rating any record of one vulnerability carries, or ``unknown``."""
+    return min((_severity(item.severity) for item in group), key=_RATED_FIRST.index)
+
+
 def _package_key(ecosystem: str, name: str, version: str) -> tuple[str, str, str]:
     system = ecosystem.casefold()
     if system == "nuget":
@@ -364,7 +384,7 @@ def _advisory_groups(vulnerabilities: Sequence[Vulnerability]) -> list[list[Vuln
         sorted(
             group,
             key=lambda item: (
-                _SEVERITY[_severity(item.severity)],
+                _RATED_FIRST.index(_severity(item.severity)),
                 item.advisory_id,
                 item.source_path or "",
                 item.package,
@@ -376,12 +396,66 @@ def _advisory_groups(vulnerabilities: Sequence[Vulnerability]) -> list[list[Vuln
     return sorted(
         ordered_groups,
         key=lambda group: (
-            min(_SEVERITY[_severity(item.severity)] for item in group),
+            _SEVERITY[_group_severity(group)],
+            _group_severity(group) == "unknown",
             group[0].package.casefold(),
             group[0].version,
             group[0].advisory_id,
         ),
     )
+
+
+_NON_PRODUCTION_WHERE = {
+    "fixture": "In a test-fixture lockfile (folder-name heuristic; not graded).",
+    "archived": "In an archived lockfile (folder-name heuristic; not graded).",
+}
+
+
+def _non_production_note(groups: list[list[Vulnerability]]) -> str:
+    if not groups:
+        return ""
+    counts = Counter(
+        min((_severity(item.severity) for item in group), key=lambda value: _SEVERITY[value])
+        for group in groups
+    )
+    return (
+        f" A further {len(groups)} match(es) ({counts['critical']} critical, {counts['high']} high) "
+        "appear only in test-fixture or archived lockfiles (tests/fixtures/, testdata/, archived/ "
+        "and similar folder names, a path heuristic); they are listed but do not count toward "
+        "this level."
+    )
+
+
+# Inventory records OSV-Scanner cannot match: it skips versionless MSBuild references (their
+# version is in Directory.Packages.props), reads no vcpkg.json, and needs an exact version.
+_UNSCANNED_ECOSYSTEMS = frozenset({"vcpkg"})
+_UNSCANNED_VERSIONS = frozenset({"unresolved", "unpinned"})
+
+
+def _advisory_scan_gaps(dependencies: Sequence[Dependency]) -> list[Dependency]:
+    """First-party records the advisory scan could not check and no lockfile record covers."""
+    locked = {
+        (item.ecosystem.casefold(), item.name.casefold())
+        for item in dependencies
+        if item.version_kind == "resolved"
+    }
+    return [
+        item
+        for item in dependencies
+        if item.origin != "vendored"
+        and (item.ecosystem.casefold(), item.name.casefold()) not in locked
+        and (
+            item.ecosystem.casefold() in _UNSCANNED_ECOSYSTEMS
+            or item.version in _UNSCANNED_VERSIONS
+            or (
+                item.ecosystem.casefold() == "nuget"
+                and any(
+                    PurePosixPath(path).name.casefold() == "directory.packages.props"
+                    for path in (item.source_path, *item.source_paths)
+                )
+            )
+        )
+    ]
 
 
 def _dependencies(
@@ -391,28 +465,38 @@ def _dependencies(
 ) -> PriorityAssessment:
     all_groups = _advisory_groups(vulnerabilities)
     # A group is first-party when any of its matches comes from a first-party lockfile;
-    # groups found only in vendored lockfiles are counted too and labelled apart.
-    first_party = [group for group in all_groups if not all(item.vendored for item in group)]
-    vendored = [group for group in all_groups if all(item.vendored for item in group)]
+    # groups found only in vendored lockfiles are counted too and labelled apart. Groups
+    # found only in test-fixture or archived lockfiles (a folder-name heuristic) are
+    # listed last but left out of the level: they are not the project's live dependencies.
+    non_production = [group for group in all_groups if all(item.non_production for item in group)]
+    graded = [group for group in all_groups if not all(item.non_production for item in group)]
+    first_party = [
+        group for group in graded if not all(item.vendored or item.non_production for item in group)
+    ]
+    vendored = [
+        group for group in graded if all(item.vendored or item.non_production for item in group)
+    ]
     groups = first_party + vendored
+    listed = groups + non_production
     status = _status(analyzers, "vulnerability_lookup")
     complete = status == "completed" and _status(analyzers, "dependency_inventory") == "completed"
 
     def severity_counts(selected: list[list[Vulnerability]]) -> Counter[str]:
-        return Counter(
-            min((_severity(item.severity) for item in group), key=lambda value: _SEVERITY[value])
-            for group in selected
-        )
+        return Counter(_group_severity(group) for group in selected)
 
     severities = severity_counts(groups)
-    refs = sorted({f"advisory:{item.advisory_id}" for group in groups for item in group})
+    refs = sorted({f"advisory:{item.advisory_id}" for group in listed for item in group})
     if status is not None:
         refs.append("analyzer:vulnerability_lookup")
     examples = []
-    for group in groups[:10]:
+    for group in listed[:10]:
         item = min(
             group,
-            key=lambda value: (value.vendored, _SEVERITY[_severity(value.severity)]),
+            key=lambda value: (
+                value.non_production,
+                value.vendored,
+                _RATED_FIRST.index(_severity(value.severity)),
+            ),
         )
         fixes = sorted({version for match in group for version in match.fixed_versions})
         fix_text = (
@@ -429,18 +513,34 @@ def _dependencies(
             if identifiers
             else "No CVE ID was supplied; review the advisory. "
         )
-        where = " In vendored code." if item.vendored else ""
+        # One vulnerability has one rating, even when this record of it carries none.
+        rating = _group_severity(group)
+        rating = "unrated" if rating == "unknown" else rating
+        where = (
+            f" {_NON_PRODUCTION_WHERE[item.origin]}"
+            if item.non_production
+            else " In vendored code."
+            if item.vendored
+            else ""
+        )
         examples.append(
             PriorityExample(
                 _path(item.source_path),
                 None,
-                f"{item.package} {item.version}: {_severity(item.severity)} advisory match.{where} "
+                f"{item.package} {item.version}: {rating} advisory match.{where} "
                 f"{identifier_text}{fix_text}",
                 f"advisory:{item.advisory_id}",
             )
         )
     if groups:
-        level = min(_SEVERITY[value] for value in severities)
+        unfixable = [
+            lacks_fix(group) and "unknown" not in severity_counts([group]) for group in groups
+        ]
+        level = min(
+            min(4, _SEVERITY[value] + no_fix)
+            for group, no_fix in zip(groups, unfixable, strict=True)
+            for value in severity_counts([group])
+        )
         versions = {
             _package_key(item.ecosystem, item.package, item.version)
             for group in groups
@@ -449,31 +549,69 @@ def _dependencies(
         summary = (
             f"{len(groups)} distinct package-version/advisory matches affect {len(versions)} package versions: "
             f"{severities['critical']} critical, {severities['high']} high, "
-            f"{severities['medium'] + severities['unknown']} medium or unclassified, {severities['low']} low."
+            f"{severities['medium']} medium, {severities['low']} low, {severities['unknown']} unrated."
         )
         action = "Update the affected packages to suitable supported fixed releases. Start with critical/high matches; check reachability, and remove or isolate a dependency when a fix is unavailable."
+        if severities["unknown"]:
+            summary += (
+                " An unrated advisory has no published severity, could be critical, and is "
+                "graded like a high match until it is rated."
+            )
+            action += " Look up the severity of each unrated match."
         if vendored:
 
             def split(selected: list[list[Vulnerability]]) -> str:
                 counts = severity_counts(selected)
-                return f"{len(selected)} ({counts['critical']} critical, {counts['high']} high)"
+                unrated = f", {counts['unknown']} unrated" if counts["unknown"] else ""
+                return (
+                    f"{len(selected)} ({counts['critical']} critical, "
+                    f"{counts['high']} high{unrated})"
+                )
 
             summary += (
                 f" By origin: {split(first_party)} in first-party dependencies and "
                 f"{split(vendored)} only in vendored code (--vendored or conventional third-party folders)."
             )
             action += " For matches in vendored code, update the vendored copy from a fixed upstream release."
+        if any(unfixable):
+            summary += (
+                f" {sum(unfixable)} match(es) have no fixed release and are graded one level less "
+                "severe than their severity."
+            )
+        summary += _non_production_note(non_production)
+    elif complete and (unchecked := _advisory_scan_gaps(dependencies)):
+        versions = {_package_key(item.ecosystem, item.name, item.version) for item in unchecked}
+        level = 3
+        summary = (
+            "The completed advisory lookup found no known matches, but "
+            f"{len(versions)} inventoried package versions were not checked: OSV-Scanner does not "
+            "read versions set by NuGet Central Package Management (Directory.Packages.props), "
+            "vcpkg.json ports, or references with no resolvable version."
+        )
+        action = "Check these dependencies another way (for example a restored packages.lock.json or an SBOM scan) before treating the dependency tree as clean."
+        examples = [
+            PriorityExample(
+                _path(item.source_path),
+                None,
+                f"{item.name} {item.version} ({item.ecosystem}): not covered by the advisory lookup.",
+                "analyzer:dependency_inventory",
+            )
+            for item in unchecked[:10]
+        ]
     elif complete:
         level, summary = (
             5,
-            "The completed advisory lookup found no known matches in the inventoried dependency scope.",
+            "The completed advisory lookup found no known matches in the inventoried dependency scope"
+            + (" outside test-fixture and archived lockfiles." if non_production else "."),
         )
+        summary += _non_production_note(non_production)
         action = "Keep dependency updates and advisory checks running; a clean lookup does not rule out unknown or unreachable-code questions."
     else:
         level, summary = (
             None,
             "A complete dependency advisory result is unavailable. No clean security conclusion is assigned.",
         )
+        summary += _non_production_note(non_production)
         action = "Run an online advisory check against supported lockfiles and resolve any inventory or scanner failures."
     return _assessment(
         "dependencies.known_advisories",
@@ -527,11 +665,15 @@ _CALLABLES = (
 def _callables(
     sources: Sequence[SourceAnalysis], findings: Sequence[Finding]
 ) -> list[PriorityAssessment]:
-    eligible = [
+    project = [
         source
         for source in _project_sources(sources)
         if source.metric_profile == "syntax-decisions-v1"
     ]
+    # Test suites are long, branchy and nested by design (table-driven cases, describe blocks):
+    # their functions stay in the function evidence but do not grade production code health.
+    eligible = [source for source in project if not is_test_path(source.path)]
+    tests_excluded = len(project) - len(eligible)
     excluded = len(sources) - len(_project_sources(sources))
     output = []
     for metric_id, title, raw_id, attribute, thresholds, review_limit, unit in _CALLABLES:
@@ -608,7 +750,12 @@ def _callables(
             )
         else:
             level = None
-            summary = "No applicable project-function measurement is available for this check."
+            summary = (
+                f"Only test files ({tests_excluded:,}) have function measurements; test suites "
+                "do not grade production code health."
+                if tests_excluded and not eligible
+                else "No applicable project-function measurement is available for this check."
+            )
             action = "Check language support, parser results and source scope. Files with no executable functions do not need a function-risk grade."
         output.append(
             _assessment(
@@ -619,7 +766,13 @@ def _callables(
                 action,
                 sorted(set(refs)),
                 f"{measured}/{applicable} applicable project-source files; {len(values)} function measurements. "
-                f"{excluded} generated/vendor/unknown-origin file(s) excluded from project-function priorities.",
+                f"{excluded} generated/vendor/unknown-origin file(s) excluded from project-function priorities."
+                + (
+                    f" {tests_excluded} test file(s) are not graded here (test-suite size and "
+                    "branching are not production-code health)."
+                    if tests_excluded
+                    else ""
+                ),
                 confidence="medium" if values else "unknown",
                 examples=examples,
             )
@@ -787,7 +940,9 @@ def _licenses(
         PriorityExample(
             _path(versions[key].source_path),
             None,
-            f"{versions[key].name} {versions[key].version}: no usable license identifier was supplied.",
+            f"{versions[key].name} (unpinned): no exact version to look up a license for."
+            if versions[key].version_kind == "unpinned"
+            else f"{versions[key].name} {versions[key].version}: no usable license identifier was supplied.",
         )
         for key in missing[:10]
     ]

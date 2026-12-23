@@ -53,7 +53,7 @@ def analyze_tests_docs(
     include_documentation: bool = True,
 ) -> tuple[list[Finding], Literal["completed", "partial"]]:
     findings: list[Finding] = []
-    # Tests, documents and coverage reports inside generated or vendored folders are not the team's.
+    # Tests, documents and coverage reports inside generated, vendored or test-fixture folders are not the team's.
     entries, _ = team_code_entries(
         discover_files(root, excludes=excludes, include_hidden=True, exclude_paths=exclude_paths)
     )

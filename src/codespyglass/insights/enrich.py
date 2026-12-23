@@ -10,7 +10,7 @@ from typing import Any
 
 from codespyglass.analyzers.secret_corroboration import corroborate, host_source
 from codespyglass.analyzers.secrets_crypto import secret_coverage_gaps
-from codespyglass.file_classification import counts_as_team_code
+from codespyglass.file_classification import counts_as_team_code, is_test_path
 from codespyglass.insights import llm
 from codespyglass.insights.brief import build_brief
 from codespyglass.insights.delivery import (
@@ -25,6 +25,7 @@ from codespyglass.insights.dependency_usage import (
     usage_facts,
     usage_statement,
 )
+from codespyglass.insights.examined import Clones, build_examined, tag_partial_grades
 from codespyglass.insights.github_signals import ALL_GROUPS as HOSTED_SIGNAL_GROUPS
 from codespyglass.insights.hosted import (
     DEFAULT_MAX_REQUESTS,
@@ -102,7 +103,9 @@ def _hotspots(
             "score": stat.recent_commits * metrics[path],
         }
         for path, stat in stats.items()
-        if stat.recent_commits >= min_commits and metrics.get(path, 0) >= min_score
+        if stat.recent_commits >= min_commits
+        and metrics.get(path, 0) >= min_score
+        and not is_test_path(path)  # an often-edited test suite is not a production hotspot
     ]
     return sorted(rows, key=lambda row: (-row["score"], row["path"]))[:12]
 
@@ -227,6 +230,7 @@ def build_insights(
     until: str | None = None,
     llm_provider: llm.LlmProvider | None = None,
     llm_cache_dir: Path | None = None,
+    clones: Clones = (),
 ) -> dict[str, Any]:
     """Build the insight block stored under `insights` in results.json."""
     files: list[Mapping[str, Any]] = list(payload.get("files") or [])
@@ -311,6 +315,12 @@ def build_insights(
         ],
     )
     _annotate_advisory_action(brief, usage)
+    examined = build_examined(
+        payload,
+        {"delivery": collection.report, "hosted": hosted, "module_graph": graph},
+        clones,
+    )
+    tag_partial_grades(brief, examined)
     model = llm.not_requested()
     provider = llm_provider or (
         llm.create_provider(options.llm_provider, options.llm_model)
@@ -363,6 +373,7 @@ def build_insights(
         "version": CONTRACT_VERSION,
         "status": "completed",
         "brief": brief,
+        "examined": examined,
         "delivery": collection.report,
         "hosted": hosted,
         "module_graph": graph,

@@ -205,3 +205,18 @@ def test_team_tiles_are_always_open_with_no_toggle():
     for text in ("Review flow", "2 days", "Median.", "Hotspots", "3 files", "Most changed."):
         assert text in section
     assert "Open a tile" not in section
+
+
+def test_often_edited_test_suites_are_not_churn_hotspots():
+    """#153: tests/hooks/hooks.test.js (149 changes, score 273) is not a production hotspot."""
+    from codespyglass.insights.delivery import FileStat
+    from codespyglass.insights.enrich import _hotspots
+    from codespyglass.insights.thresholds import default_thresholds
+
+    stats = {
+        "tests/hooks/hooks.test.js": FileStat(commits=149, recent_commits=149),
+        "src/hooks/run.js": FileStat(commits=40, recent_commits=40),
+    }
+    metrics = {"tests/hooks/hooks.test.js": 273, "src/hooks/run.js": 60}
+    rows = _hotspots(metrics, stats, default_thresholds())
+    assert [row["path"] for row in rows] == ["src/hooks/run.js"]

@@ -181,7 +181,7 @@ _MARKUP = """
 <label for="evx-section">Evidence section<select id="evx-section"></select></label>
 <label for="evx-project" id="evx-project-label">Project / application scope<select id="evx-project"><option value="">Whole scan / all projects</option></select></label>
 <label for="evx-search">Search all fields<input id="evx-search" type="search" placeholder="Package, CVE, path, rule, or other text"></label>
-<label for="evx-severity" id="evx-severity-label">Advisory / finding severity<select id="evx-severity"><option value="">All severities</option><option value="critical">Critical</option><option value="high">High</option><option value="medium">Medium / moderate</option><option value="low">Low</option><option value="unknown">Unclassified</option></select></label>
+<label for="evx-severity" id="evx-severity-label">Advisory / finding severity<select id="evx-severity"><option value="">All severities</option><option value="critical">Critical</option><option value="high">High</option><option value="medium">Medium / moderate</option><option value="low">Low</option><option value="unknown">Unrated</option></select></label>
 <label for="evx-status" id="evx-status-label">Result status<select id="evx-status"><option value="">All results</option><option value="completed">Completed</option><option value="partial">Partial</option><option value="failed">Failed</option><option value="skipped">Skipped</option><option value="unsupported">Unsupported</option><option value="not_applicable">Not applicable</option></select></label>
 <label for="evx-language" id="evx-language-label">Language<select id="evx-language"><option value="">All languages</option></select></label>
 <label for="evx-category" id="evx-category-label">File purpose / origin<select id="evx-category"><option value="">All file purposes</option></select></label>
@@ -210,7 +210,7 @@ _PROJECT_FILTERS = r"""
 """
 
 _INVENTORY_HELPERS = r"""
-  const inventoryCategoryNames = {source_code:'Source code',configuration_data:'Configuration and data',dependency_metadata:'Dependency and project metadata',documentation:'Documentation',generated_build:'Generated and build artifacts',third_party:'Third-party and vendored files',assets_binary:'Assets and binaries',unknown:'Unrecognized files',classification_unavailable:'Classification not supplied'};
+  const inventoryCategoryNames = {source_code:'Source code',configuration_data:'Configuration and data',dependency_metadata:'Dependency and project metadata',documentation:'Documentation',generated_build:'Generated and build artifacts',third_party:'Third-party and vendored files',test_fixture:'Test fixture data',assets_binary:'Assets and binaries',unknown:'Unrecognized files',classification_unavailable:'Classification not supplied'};
   const inventoryCategory = record => typeof record.file_category === 'string' && record.file_category ? record.file_category : 'classification_unavailable';
   const inventoryCategoryLabel = record => typeof record.file_category_label === 'string' && record.file_category_label ? record.file_category_label : Object.hasOwn(inventoryCategoryNames,inventoryCategory(record)) ? inventoryCategoryNames[inventoryCategory(record)] : humanize(inventoryCategory(record));
   const inventoryFormat = record => typeof record.file_format === 'string' && record.file_format ? record.file_format : typeof record.language === 'string' && record.language !== 'unknown' ? record.language : 'Format not supplied';
@@ -273,7 +273,7 @@ _CONTROLLER = r"""
   const text = (tag, value, className) => { const node = document.createElement(tag); node.textContent = scalar(value); if (className) node.className = className; return node; };
   const button = (label, action) => { const node = text('button', label); node.type = 'button'; node.addEventListener('click', action); return node; };
   /*NEARBY_HELPERS*/
-  const severity = value => { const normalized = scalar(value || '').trim().toLowerCase(); return normalized === 'moderate' ? 'medium' : Object.hasOwn(severityRank, normalized) ? normalized : 'unknown'; };
+  const severity = value => { const normalized = scalar(value || '').trim().toLowerCase(); return normalized === 'moderate' ? 'medium' : normalized === 'none' ? 'low' : Object.hasOwn(severityRank, normalized) ? normalized : 'unknown'; };
   const origin = record => ['project','generated','vendor'].includes(record.source_origin) ? record.source_origin : 'unknown';
   const findingOrigins = {team:'project',vendored:'vendor',generated:'generated',unknown:'unknown'};
   const originNames = {project:'Team code',vendor:'Vendored',generated:'Generated',unknown:'Unknown origin'};
@@ -432,7 +432,7 @@ _CONTROLLER = r"""
       case 'declarations': return [['Package / version',r => scalar(r.package) + ' @ ' + scalar(r.version)],['Declared license',r => r.license],['Source manifest',r => r.source_path]];
       case 'source': return [['File',r => r.path],['Language',r => r.language],['Result',r => r.status],['Origin',r => origin(r)],['Reason / coverage',r => r.reason || 'Open details for supported metrics and rules.']];
       case 'inventory': return [['File',r => r.path],['Language / format',inventoryFormat],['File purpose / origin',inventoryCategoryLabel],['Nonblank lines',r => formatKloc(r.loc)],['Bytes',r => r.bytes]];
-      case 'dependencies': return [['Package / version',r => scalar(r.name) + ' @ ' + scalar(r.version)],['Ecosystem',r => r.ecosystem],['Version evidence',r => r.version_kind],['Source manifest',r => join(r.source_paths && r.source_paths.length ? r.source_paths : r.source_path)]];
+      case 'dependencies': return [['Package / version',r => scalar(r.name) + (r.version ? ' @ ' + scalar(r.version) : ' (no exact version)')],['Ecosystem',r => r.ecosystem],['Version evidence',r => r.version_kind],['Source manifest',r => join(r.source_paths && r.source_paths.length ? r.source_paths : r.source_path)]];
       case 'analyzers': return [['Check',r => r.name],['Result',r => r.status],['Explanation',r => r.message]];
       case 'findings': return [['Finding',r => r.title],['Identifier',r => r.id],['Area',r => r.category],['What was found',r => r.summary],['Evidence records',r => controls.project.value ? arr(r.evidence).filter(item => obj(item) && recordMatchesProject(item,'evidence',controls.project.value)).length + '/' + arr(r.evidence).length + ' entries in scope' : arr(r.evidence).length]];
       case 'layers': return [['File',r => r.path],['Suggested layer',r => r.layer],['Confidence',r => r.confidence],['Basis',r => r.basis]];
@@ -440,7 +440,7 @@ _CONTROLLER = r"""
     }
   };
   const cellContent = (cell,value) => {
-    if (obj(value) && value.severity) { cell.append(text('span',value.severity === 'unknown' ? 'Unclassified' : humanize(value.severity),'evx-severity evx-severity-' + value.severity)); return; }
+    if (obj(value) && value.severity) { cell.append(text('span',value.severity === 'unknown' ? 'Unrated' : humanize(value.severity),'evx-severity evx-severity-' + value.severity)); return; }
     if (obj(value) && value.advisory) { const record = value.advisory, ids = cves(record); if (!ids.length) cell.append(text('p','No CVE supplied','evx-value-muted')); for (const id of ids) { const line = document.createElement('p'); line.append(overviewLink(id)); cell.append(line); } if (record.advisory_id && !ids.includes(record.advisory_id)) { const line = document.createElement('p'); line.append(overviewLink(record.advisory_id)); cell.append(line); } return; }
     const content = scalar(value); if (content.length <= 240) cell.append(document.createTextNode(content)); else { cell.append(document.createTextNode(content.slice(0,237) + '…')); cell.append(text('span',' Open details for the full text.','evx-small')); }
   };

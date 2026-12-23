@@ -31,7 +31,7 @@ from typing import Any, NoReturn, Protocol
 
 from codespyglass.composition_graph import _read_source
 from codespyglass.env_file import credential
-from codespyglass.file_classification import counts_as_team_code
+from codespyglass.file_classification import counts_as_team_code, is_test_path
 from codespyglass.network_tls import client_tls_context, tls_failure_message
 
 CONTRACT_VERSION = "1.0"
@@ -569,7 +569,7 @@ def _hotspots(session: _Session, analysis: Sequence[Mapping[str, Any]]) -> list[
     functions = [
         (int(function.get("cyclomatic") or 0), str(row["path"]), function)
         for row in analysis
-        if _team_row(row)
+        if _team_row(row) and not is_test_path(str(row.get("path") or ""))
         for function in row.get("functions") or []
         if isinstance(function, dict) and isinstance(function.get("line"), int)
     ]

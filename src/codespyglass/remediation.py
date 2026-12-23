@@ -314,6 +314,8 @@ def build_remediation_plan(payload: Mapping[str, Any]) -> dict[str, Any] | None:
         row
         for row in payload.get("vulnerabilities", [])
         if str(row.get("severity", "")).upper() == "CRITICAL"
+        # Test-fixture and archived lockfiles are listed in the report, not planned for.
+        and row.get("origin") not in {"fixture", "archived"}
     ]
     if not critical:
         return None

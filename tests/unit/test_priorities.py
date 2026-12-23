@@ -91,7 +91,7 @@ def test_missing_checks_are_neutral_and_all_risk_metrics_have_five_criteria():
 
 @pytest.mark.parametrize(
     "severity,level",
-    [("CRITICAL", 1), ("high", 2), ("MODERATE", 3), ("medium", 3), (None, 3), ("LOW", 4)],
+    [("CRITICAL", 1), ("high", 2), ("MODERATE", 3), ("medium", 3), (None, 2), ("LOW", 4)],
 )
 def test_published_advisory_severity_sets_priority_without_claiming_reachability(severity, level):
     row = _row(
@@ -122,7 +122,7 @@ def test_advisories_deduplicate_aliases_paths_and_package_versions_deterministic
     assert first == second
     assert first.level == 2
     assert "3 distinct package-version/advisory matches" in first.summary
-    assert "0 critical, 1 high, 1 medium or unclassified, 1 low" in first.summary
+    assert "0 critical, 1 high, 1 medium, 1 low, 0 unrated" in first.summary
 
 
 def test_clean_advisory_grade_requires_inventory_and_lookup_completion():
@@ -568,3 +568,97 @@ def test_function_summaries_explain_the_specific_problem_with_readable_numbers()
     assert _row("maintainability.nesting", language_analysis=[source]).summary == (
         "1 of 1 functions go more than 3 levels deep; deepest 6 levels."
     )
+
+
+def test_clean_advisory_grade_is_capped_when_inventory_has_records_osv_scanner_cannot_check():
+    checked = Dependency("nuget", "Serilog", "2.10.0", "src/App/App.csproj", "declared")
+    central = Dependency(
+        "nuget",
+        "Moq",
+        "4.20.70",
+        "Directory.Packages.props",
+        "declared",
+        ("Directory.Packages.props", "src/App/App.csproj"),
+    )
+    port = Dependency("vcpkg", "fmt", "unpinned", "vcpkg.json", "declared")
+    unresolved = Dependency("nuget", "Not.Central", "unresolved", "src/App/App.csproj", "declared")
+
+    clean = _row(
+        "dependencies.known_advisories",
+        dependencies=[checked],
+        analyzers=_complete_dependencies(),
+    )
+    capped = _row(
+        "dependencies.known_advisories",
+        dependencies=[checked, central, port, unresolved],
+        analyzers=_complete_dependencies(),
+    )
+
+    assert clean.level == 5
+    assert capped.level == 3
+    assert "3 inventoried package versions were not checked" in capped.summary
+    assert {example.path for example in capped.examples} == {
+        "Directory.Packages.props",
+        "vcpkg.json",
+        "src/App/App.csproj",
+    }
+
+
+def test_advisory_scan_gap_is_cleared_by_a_lockfile_record_and_ignores_vendored_records():
+    central = Dependency(
+        "nuget",
+        "Moq",
+        "4.20.70",
+        "Directory.Packages.props",
+        "declared",
+        ("Directory.Packages.props", "src/App/App.csproj"),
+    )
+    locked = Dependency("nuget", "moq", "4.20.70", "src/App/packages.lock.json")
+    vendored = Dependency(
+        "vcpkg", "fmt", "unpinned", "third_party/x/vcpkg.json", "declared", origin="vendored"
+    )
+
+    row = _row(
+        "dependencies.known_advisories",
+        dependencies=[central, locked, vendored],
+        analyzers=_complete_dependencies(),
+    )
+
+    assert row.level == 5
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["tests/hooks/hooks.test.js", "src/__tests__/app.ts", "pkg/server_test.go", "spec/a.spec.ts"],
+)
+def test_test_suites_do_not_grade_production_code_health(path):
+    """#153: a large, branchy test suite must not set the Code health headlines."""
+    production = _source(score=3, lines=12, nesting=1)
+    suite = _source(path=path, score=292, lines=900, nesting=9)
+    for metric_id in (
+        "maintainability.branching",
+        "maintainability.function_length",
+        "maintainability.nesting",
+    ):
+        row = _row(metric_id, language_analysis=[production, suite])
+        assert row.level == 5, metric_id
+        assert all(example.path != path for example in row.examples)
+        assert "1 test file(s) are not graded here" in row.coverage
+    only_tests = _row("maintainability.branching", language_analysis=[suite])
+    assert only_tests.level is None
+
+
+def test_production_complexity_still_grades_low_beside_tests():
+    row = _row(
+        "maintainability.branching",
+        language_analysis=[_source(score=292), _source(path="tests/a.test.js", score=1)],
+    )
+    assert row.level == 1 and row.examples[0].path == "src/main.ts"
+
+
+def test_test_only_scope_says_so():
+    row = _row(
+        "maintainability.branching",
+        language_analysis=[_source(path="tests/a.test.js", score=50)],
+    )
+    assert row.level is None and "Only test files (1)" in row.summary
