@@ -935,7 +935,7 @@ def _flow_rules() -> list[SignalRule]:
             "Agent guidance keeps knowledge in the repository",
             5,
             lambda t: (
-                "The AI readiness agent-guidance and module-documentation rows together earn at least 90% of their points."
+                "One account wrote most recent commits, and the AI readiness agent-guidance and module-documentation rows together earn at least 90% of their points (agent guidance alone when module documentation was not assessed)."
             ),
             _AI_READING,
         ),

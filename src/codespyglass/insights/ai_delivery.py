@@ -529,6 +529,7 @@ READINESS_ROWS = ("agent_guidance", "module_docs")
 _GUIDANCE_WEAK = 0.5
 # Combined share of both rows' points for level 5 and level 4; below the second, level 3.
 _READINESS_STEPS = ((0.9, 5), (0.7, 4))
+_STATUS_WORDS = {"met": "met", "partial": "partly met", "not_met": "not met"}
 
 
 def _readiness_rows(ai_readiness: Mapping[str, Any] | None) -> dict[str, Mapping[str, Any]]:
@@ -566,10 +567,21 @@ def readiness_link(
 ) -> dict[str, Any] | None:
     """Join agent-dominated history to the AI readiness rows that say where knowledge lives.
 
-    Present only under the AI-assisted delivery reading and when AI readiness assessed agent
-    guidance. Counts only: no account is identified.
+    Present only under the AI-assisted delivery reading, when the history read shows one
+    account (agent bots included) writing at least `ai_delivery.top_account_share` of recent
+    commits, and when AI readiness assessed agent guidance. A user's ``--ai-delivery yes`` alone
+    is not history evidence. Counts only: no account is identified.
     """
     if assessment is None or not is_automated(assessment):
+        return None
+    facts = _facts(delivery)
+    top, commits = facts.get("top_account_share"), facts.get("recent_commits")
+    if not (
+        isinstance(top, (int, float))
+        and isinstance(commits, int)
+        and commits > 0
+        and top >= t.number("ai_delivery.top_account_share")
+    ):
         return None
     rows = _readiness_rows(ai_readiness)
     guidance = rows.get("agent_guidance")
@@ -587,7 +599,6 @@ def readiness_link(
         3: "Agent guidance keeps only part of the knowledge in the repository",
         2: "Knowledge behind agent-written history is not kept in the repository",
     }[level]
-    facts = _facts(delivery)
     cited = "; ".join(
         f"{row.get('label')} {_STATUS_WORDS.get(str(row.get('status')), str(row.get('status')))} "
         f"({float(row['points']):g} of {float(row['weight']):g} points)"
@@ -605,9 +616,6 @@ def readiness_link(
         "summary": f"{_history_clause(assessment, facts, t)}, so the agent guide and module "
         f"documentation are where knowledge is kept. AI readiness rates {cited}.",
     }
-
-
-_STATUS_WORDS = {"met": "met", "partial": "partly met", "not_met": "not met"}
 
 
 def _readiness_signal(assessment: Mapping[str, Any]) -> list[Signal]:

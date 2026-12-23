@@ -897,7 +897,8 @@ facts without grading them, and grades these instead (exact limits are in
 - when the `ai-readiness` section ran, how well the agent guide and module documentation keep
   knowledge in the repository, from its **Agent guidance** and **Module documentation** rows. Weak
   agent guidance (under half its points) makes this a risk whatever the documentation scores;
-  strong guidance and documentation make it a strength. The AI readiness section then opens with a
+  strong guidance and documentation make it a strength. It needs the history to show one account
+  writing most recent commits, so `--ai-delivery yes` alone does not add it. The AI readiness section then opens with a
   "Commit history" line citing the share of commits from the busiest account, the commit count and
   the grade it gave. Both appear only under the AI reading and use counts, never accounts.
 

@@ -499,6 +499,10 @@ def test_people_history_gets_no_cross_reference(tmp_path):
     assert "Commit history" not in markdown and "Commit history" not in html
 
 
+def _history(share, commits=400):
+    return {"aggregate": {"automation": {"top_account_share": share, "recent_commits": commits}}}
+
+
 @pytest.mark.parametrize(
     ("guidance", "docs", "level"),
     [
@@ -512,7 +516,7 @@ def test_people_history_gets_no_cross_reference(tmp_path):
 )
 def test_readiness_link_levels(guidance, docs, level):
     assessment = assess_ai_delivery(None, None, AiDeliveryEvidence({}), T, choice="yes")
-    link = readiness_link(assessment, _readiness(guidance, docs), None, T)
+    link = readiness_link(assessment, _readiness(guidance, docs), _history(0.95), T)
 
     assert link is not None and link["level"] == level
     assert "set by the user" in link["summary"]
@@ -525,7 +529,19 @@ def test_readiness_link_needs_the_ai_reading_and_assessed_guidance():
     automated = assess_ai_delivery(None, None, AiDeliveryEvidence({}), T, choice="yes")
     people = assess_ai_delivery(None, None, AiDeliveryEvidence({}), T, choice="no")
 
-    assert readiness_link(people, _readiness(0, 0), None, T) is None
-    assert readiness_link(automated, None, None, T) is None
-    assert readiness_link(automated, _readiness(None, 10), None, T) is None
-    assert readiness_link(automated, {"signals": "broken"}, None, T) is None
+    history = _history(0.95)
+    assert readiness_link(people, _readiness(0, 0), history, T) is None
+    assert readiness_link(automated, None, history, T) is None
+    assert readiness_link(automated, _readiness(None, 10), history, T) is None
+    assert readiness_link(automated, {"signals": "broken"}, history, T) is None
+
+
+@pytest.mark.parametrize("history", [None, {"aggregate": None}, _history(0.18), _history(0.95, 0)])
+def test_a_user_set_reading_needs_agent_dominated_history_for_the_link(history):
+    """--ai-delivery yes alone is not evidence that one automated account wrote most commits."""
+    automated = assess_ai_delivery(history, None, AiDeliveryEvidence({}), T, choice="yes")
+
+    assert readiness_link(automated, _readiness(0, 0), history, T) is None
+    assert "agent-written history" not in json.dumps(
+        build_brief([], delivery=history, ai_delivery=automated, thresholds=T)
+    )
