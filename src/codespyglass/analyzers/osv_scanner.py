@@ -1005,10 +1005,21 @@ def _license_outcome(
         records, status, message, missing = _deps_dev_http_batch_fallback(
             dependencies, timeout_seconds=timeout_seconds
         )
+        # The fallback covers only the inventoried dependencies, not the transitive set
+        # `--all-packages` reports, so a failed license run is never a complete lookup.
+        if status == "completed":
+            status = "partial"
+            message = (
+                f"{message} Only dependencies CodeSpyglass inventoried were looked up; "
+                "transitive packages are not covered."
+            ).strip()
         return records, status, f"OSV-Scanner's license lookup {reason}. {message}", missing, 0
 
     if run.result is None:
-        return fallback(str(run.failure))
+        reason = str(run.failure)
+        if reason.startswith("did not finish"):
+            reason += " (set --lookup-timeout to allow longer)"
+        return fallback(reason)
     if run.no_sources:
         if dependencies:
             return fallback("reported no package sources")

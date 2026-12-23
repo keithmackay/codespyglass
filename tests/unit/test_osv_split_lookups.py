@@ -91,9 +91,29 @@ def test_license_timeout_keeps_advisories_and_reports_partial_licenses(tmp_path,
     assert result.license_status == "partial"
     assert result.license_message is not None
     assert result.license_message.startswith(
-        "OSV-Scanner's license lookup did not finish within 600 seconds."
+        "OSV-Scanner's license lookup did not finish within 600 seconds "
+        "(set --lookup-timeout to allow longer)."
     )
     assert fallback_calls == [{"timeout_seconds": 600}]
+
+
+def test_license_timeout_is_partial_even_when_the_fallback_answers_everything(
+    tmp_path, monkeypatch
+):
+    """The HTTP fallback sees only inventoried dependencies, never the transitive set."""
+    _scanner(monkeypatch, tmp_path, license_timeout=True)
+    monkeypatch.setattr(_FALLBACK, lambda deps, **kw: ([], "completed", "Used deps.dev.", []))
+    result = run_osv_scanner(
+        tmp_path,
+        executable="osv-scanner",
+        mode="online",
+        include_licenses=True,
+        timeout_seconds=600,
+    )
+    assert result.license_status == "partial"
+    assert result.license_message is not None
+    assert "did not finish within 600 seconds" in result.license_message
+    assert "transitive packages are not covered" in result.license_message
 
 
 def test_advisory_timeout_is_partial_and_licenses_are_still_measured(tmp_path, monkeypatch):
