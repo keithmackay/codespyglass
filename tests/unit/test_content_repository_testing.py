@@ -67,6 +67,12 @@ def test_documentation_repository_scan_marks_testing_not_applicable_with_its_rea
         assert path["not_applicable_areas"] == ["Testing"]
     report = (output / "report.md").read_text("utf-8")
     assert "| Testing | N/A | Content repository:" in report
+    # Review of #160: the other report.md sections agree with the scorecard.
+    assert ") | Not applicable | Content repository:" in report
+    assert "**Priority: Not applicable.** Content repository:" in report
+    missing = report[report.index("## 3. What is missing") :]
+    missing = missing[: missing.index("\n## ", 1)]
+    assert "Test coverage evidence" not in missing
     html = (output / "report.html").read_text("utf-8")
     assert 'aria-label="Testing: not applicable">N/A</span>' in html
 
@@ -136,3 +142,31 @@ def test_overall_grade_leaves_a_not_applicable_testing_area_out():
     )
     assert next(a for a in applicable["areas"] if a["id"] == "testing")["grade"] == "D"
     assert applicable["overall"]["grade"] == "C"
+
+
+@pytest.mark.parametrize("status", ["partial", "failed", "skipped"])
+def test_incomplete_test_discovery_never_makes_testing_not_applicable(status):
+    items = [_file("README.md", 50_000), _file("tool.py", 10)]
+    rows = build_priority_assessments(
+        items=items, findings=(), analyzers=[AnalyzerStatus("tests_docs_discovery", status)]
+    )
+    row = next(row for row in rows if row.metric_id == "testing.coverage_evidence")
+    assert row.not_applicable_reason is None
+
+
+def test_agent_bundle_labels_not_applicable():
+    from codespyglass.agent_bundle import _priority_entry
+
+    item = {
+        "metric_id": "testing.coverage_evidence",
+        "title": "Test coverage evidence",
+        "kind": "measured",
+        "level": None,
+        "summary": "Content repository: documentation is 99% of lines.",
+        "not_applicable_reason": "Content repository: documentation is 99% of lines.",
+    }
+    entry = _priority_entry(item, 3)
+    assert entry["level_label"] == "Not applicable"
+    assert entry["not_applicable_reason"].startswith("Content repository")
+    del item["not_applicable_reason"]
+    assert _priority_entry(item, 3)["level_label"] == "Needs evidence"

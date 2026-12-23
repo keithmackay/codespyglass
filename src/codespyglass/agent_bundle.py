@@ -143,12 +143,15 @@ def _priority_entry(item: Mapping[str, Any], examples: int) -> dict[str, Any]:
             "confidence",
             "evidence_refs",
             "rubric_version",
+            "not_applicable_reason",
         )
         if key in item
     }
     entry["level_label"] = (
         "Context — Descriptive"
         if item.get("kind") == "context"
+        else "Not applicable"
+        if item.get("not_applicable_reason")
         else PRIORITY_LABELS.get(level, "Needs evidence")
         if isinstance(level, int)
         else "Needs evidence"
