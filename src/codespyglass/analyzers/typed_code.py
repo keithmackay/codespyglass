@@ -32,7 +32,9 @@ _TS_STRICT = re.compile(r'"strict"\s*:\s*true\b')
 # A ``[name]`` or TOML ``[[name]]`` header; only the single-bracket form names a section.
 _INI_SECTION = re.compile(r"^\s*(\[\[?)([^\]]+)\]\]?\s*$", re.MULTILINE)
 # Strings first, so a "/*" or "//" inside a value (path aliases like "@/*") is kept.
-_JSONC_TOKEN = re.compile(r'"(?:\\.|[^"\\])*"|/\*.*?\*/|//[^\n]*', re.DOTALL)
+# An unterminated string or block comment runs to the end of the input, so a hostile
+# file is consumed in one linear pass rather than rescanned from every quote.
+_JSONC_TOKEN = re.compile(r'"(?:\\.|[^"\\])*"?|/\*.*?(?:\*/|\Z)|//[^\n]*', re.DOTALL)
 _INI_STRICT = re.compile(r"^\s*strict\s*=\s*(true|1|yes|on)\b", re.IGNORECASE | re.MULTILINE)
 _PYRIGHT_STRICT = re.compile(r"""["']?typeCheckingMode["']?\s*[:=]\s*["']strict["']""")
 

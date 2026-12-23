@@ -457,3 +457,14 @@ def test_strictness_credit_is_weighted_by_file_count(tmp_path):
     signal = _typed(tmp_path, [f"src/app/m{index}.py" for index in range(9)])
     # 9 Python files strict, 1 JavaScript file not: 0.8 * 0.9 + 0.2 * 0.9 of 10 points.
     assert signal["points"] == 9.0
+
+
+def test_hostile_tsconfig_is_stripped_in_linear_time(tmp_path):
+    import time
+
+    from codespyglass.analyzers.typed_code import _strip_jsonc_comments
+
+    for hostile in ('\\"' * 100_000, "/*" * 100_000):
+        started = time.perf_counter()
+        _strip_jsonc_comments(hostile)
+        assert time.perf_counter() - started < 2  # Quadratic matching took minutes here.
