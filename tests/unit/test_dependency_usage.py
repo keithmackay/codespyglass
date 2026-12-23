@@ -3,6 +3,7 @@ from collections import Counter
 
 import pytest
 
+from codespyglass.analyzers.osv_scanner import Vulnerability
 from codespyglass.insights import dependency_usage as usage_module
 from codespyglass.insights import module_graph
 from codespyglass.insights.dependency_usage import (
@@ -13,6 +14,7 @@ from codespyglass.insights.dependency_usage import (
 )
 from codespyglass.insights.enrich import InsightOptions, build_insights
 from codespyglass.insights.module_graph import build_module_graph, collect_imports
+from codespyglass.priorities import build_priority_assessments
 from codespyglass.remediation import apply_remediation_review, build_remediation_plan
 from codespyglass.renderers.brief import _action
 from codespyglass.renderers.markdown import _responsible_lines
@@ -418,3 +420,39 @@ def test_tooling_config_importers_are_counted_apart_from_production(tmp_path):
     )  # next and postcss; lodash is tooling only, nanoid lost its importer
     html = render_vulnerability_evidence({**payload, "dependency_usage": usage})
     assert "build or test tooling" in html
+
+
+def test_aliased_advisory_records_count_once_like_the_headline(tmp_path):
+    # OSV returns a GHSA and a PYSEC record of one CVE for one package version (#175).
+    payload = _payload(tmp_path)
+    first = _vuln("next", "14.0.0", "GHSA-next", "CRITICAL", "pnpm-lock.yaml")
+    second = _vuln("next", "14.0.0", "PYSEC-next", "CRITICAL", "pnpm-lock.yaml")
+    first["aliases"], second["aliases"] = ["CVE-2026-0175"], ["CVE-2026-0175", "GHSA-next"]
+    payload["vulnerabilities"] = [first, second, *payload["vulnerabilities"][1:]]
+    # An unrelated package that shares the CVE is still its own match.
+    payload["vulnerabilities"].append(
+        _vuln("lodash", "4.17.20", "GHSA-lodash-2", "LOW", "tools/package-lock.json")
+        | {"aliases": ["CVE-2026-0175"]}
+    )
+    scan = collect_imports(tmp_path, payload["files"], payload["project_structure"])
+    usage = build_dependency_usage(tmp_path, payload, scan)
+    summary = usage["summary"]
+
+    assert len(payload["vulnerabilities"]) == 8
+    assert summary["advisory_matches"] == 7 == summary["traced_to_direct"]
+    assert _entry(usage, "next", "14.0.0")["advisory_matches"] == 1
+    assert _entry(usage, "lodash", "4.17.20")["advisory_matches"] == 2
+    responsible = {row["name"]: row for row in usage["responsible"]}
+    assert responsible["next"]["matches"]["critical"] == 1
+    assert responsible["next"]["matches"]["total"] == 4
+    assert usage_statement(usage).startswith("7 advisory matches trace to")
+
+    headline = next(
+        item
+        for item in build_priority_assessments(
+            vulnerabilities=[Vulnerability(**row) for row in payload["vulnerabilities"]]
+        )
+        if item.metric_id == "dependencies.known_advisories"
+    )
+    assert headline.summary.startswith("7 distinct package-version/advisory matches")
+    assert "2 critical," in headline.summary
