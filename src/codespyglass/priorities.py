@@ -195,8 +195,8 @@ RUBRICS = {
     ),
     "security.exposed_secrets": _criteria(
         "A live-looking private key or cloud credential matches a confirmed key format in the working tree or scanned Git history; a match is not proof the credential is valid.",
-        "A live-looking credential matches another confirmed token, URL-credential or connection-string format.",
-        "Only medium-severity confirmed formats, such as a JSON Web Token or an encrypted private key, remain outside test, example, placeholder and development-default use.",
+        "A live-looking credential matches another confirmed token or key format.",
+        "Only passwords in connection addresses or medium-severity confirmed formats, such as a JSON Web Token or an encrypted private key, remain outside test, example, placeholder and development-default use.",
         "No confirmed credential was found: only random-looking values to check, development defaults or test, example or placeholder candidates remain, or the working tree is clean but Git history was not fully scanned.",
         "The working tree and all reachable Git history were scanned with no candidate beyond values merely named like a secret; the named rules do not detect every credential format.",
     ),
@@ -1196,12 +1196,17 @@ def _secret_counts(part: Mapping[str, Any], rows: Sequence[Mapping[str, Any]]) -
 
 
 def _other_places(row: Mapping[str, Any]) -> str:
-    """``; also in b.yml:4 and 2 more`` for a value found in several places."""
+    """``; also in b.yml:4, c.yml:9``: every other listed file that holds the same value."""
     total, places = row.get("location_count"), row.get("locations")
     if type(total) is not int or total < 2 or not isinstance(places, list):
         return ""
-    named = [f"{item.get('path')}:{item.get('line')}" for item in places[1:4]]
+    files = {str(row.get("path")): ""}
+    for item in places:
+        files.setdefault(str(item.get("path")), f"{item.get('path')}:{item.get('line')}")
+    named = [name for name in files.values() if name]
     more = total - 1 - len(named)
+    if not named:
+        return f"; also at {more} more place(s) in this file"
     return "; also in " + ", ".join(named) + (f" and {more} more" if more > 0 else "")
 
 
@@ -1209,37 +1214,75 @@ def _is_confirmed(row: Mapping[str, Any]) -> bool:
     return row.get("confidence") == "confirmed_pattern"
 
 
-def _upstream_note(rows: Sequence[Mapping[str, Any]]) -> str:
-    upstream = sum(row.get("upstream_example") is True for row in rows)
-    return (
-        f", of which {upstream} only in vendored code, probably upstream example material"
-        if upstream
-        else ""
+def _is_connection(row: Mapping[str, Any]) -> bool:
+    return row.get("basis") == "connection_password"
+
+
+def _is_provider(row: Mapping[str, Any]) -> bool:
+    """A documented key format or a private key, not a password in a connection address."""
+    return row.get("live_looking") is True and _is_confirmed(row) and not _is_connection(row)
+
+
+def _connection_counts(
+    part: Mapping[str, Any], rows: Sequence[Mapping[str, Any]]
+) -> tuple[int, int]:
+    """Live-looking connection passwords for (public or unknown, internal) hosts."""
+    counts = part.get("counts")
+    if isinstance(counts, Mapping):
+        found = counts.get("connection_public"), counts.get("connection_internal")
+        if type(found[0]) is int and type(found[1]) is int:
+            return found[0], found[1]
+    live = [row for row in rows if row.get("live_looking") is True and _is_connection(row)]
+    internal = sum(row.get("exposure") == "internal" for row in live)
+    return len(live) - internal, internal
+
+
+def _provider_origins(part: Mapping[str, Any]) -> str:
+    """``: 1 in team code, 2 only in vendored code, ...`` when any lies outside team code."""
+    counts = part.get("counts")
+    by_origin = counts.get("credential_by_origin") if isinstance(counts, Mapping) else None
+    if not isinstance(by_origin, Mapping):
+        return ""
+    words = {
+        "team": "in team code",
+        "generated": "in generated code",
+        "unknown": "in code of unknown origin",
+        "vendored": "only in vendored code, probably upstream example material",
+    }
+    if not any(by_origin.get(origin) for origin in words if origin != "team"):
+        return ""
+    return ": " + ", ".join(
+        f"{by_origin[origin]} {text}" for origin, text in words.items() if by_origin.get(origin)
     )
 
 
 def _secret_summary(part: Mapping[str, Any], rows: Sequence[Mapping[str, Any]]) -> str:
     """Confirmed credentials first; guesses are separate figures, never one mixed total."""
     counts = _secret_counts(part, rows)
-    confirmed = counts["live_looking_confirmed"]
-    marked = sum(
-        bool(row.get("corroborated_by"))
-        for row in rows
-        if row.get("live_looking") is True and _is_confirmed(row)
-    )
-    random = counts["live_looking"] - confirmed
-    found = [
-        (
-            f"{confirmed} confirmed credential pattern(s)"
+    public, internal = _connection_counts(part, rows)
+    provider = max(counts["live_looking_confirmed"] - public - internal, 0)
+    marked = sum(bool(row.get("corroborated_by")) for row in rows if _is_provider(row))
+    random = counts["live_looking"] - counts["live_looking_confirmed"]
+    if provider:
+        first = (
+            f"{provider} confirmed credential pattern(s)"
             + (f" ({marked} corroborated by another scanner)" if marked else "")
-            + _upstream_note(rows)
-            if confirmed
-            else "No confirmed credential was found"
-        ),
+            + _provider_origins(part)
+        )
+    elif public or internal:
+        first = "No confirmed provider credential was found"
+    else:
+        first = "No confirmed credential was found"
+    found = [
+        first,
         *(
-            [f"{random} random-looking value(s) under a secret-like name, to check"]
-            if random
-            else []
+            f"{count} {words}"
+            for count, words in (
+                (public, "password(s) in a connection address to a public host"),
+                (internal, "password(s) in a connection address to an internal host"),
+                (random, "random-looking value(s) under a secret-like name, to check"),
+            )
+            if count
         ),
     ]
     rest = [
@@ -1253,6 +1296,60 @@ def _secret_summary(part: Mapping[str, Any], rows: Sequence[Mapping[str, Any]]) 
     ]
     return "; ".join([*found, *rest]) + (
         f" (the {len(rows)} highest-priority are listed)" if len(rows) < counts["total"] else ""
+    )
+
+
+# The brief lists an action that starts with this even at level 4, where only guesses remain.
+SECRETS_TO_CHECK = "Confirm privately whether each listed value grants access."
+_STAYS_IN_HISTORY = "it stays readable there after it is removed from the working tree"
+
+
+def _rotate_action(others: bool) -> str:
+    return (
+        "Rotate or revoke each confirmed credential first and load the new one from a secret "
+        "store. Then purge the old value from Git history, because "
+        f"{_STAYS_IN_HISTORY}."
+        + (
+            " The other values need a check first: rotate one only if it grants access."
+            if others
+            else ""
+        )
+    )
+
+
+def _check_action(live: Sequence[Mapping[str, Any]]) -> str:
+    """Steps in proportion to the evidence; no history rewrite for an unconfirmed value."""
+    connections = [row for row in live if _is_connection(row)]
+    internal = [row for row in connections if row.get("exposure") == "internal"]
+    steps = [SECRETS_TO_CHECK]
+    if len(connections) > len(internal):
+        steps.append("Start with the password(s) for a public host.")
+    steps.append("If a value grants access, rotate it and load it from a secret store.")
+    if internal:
+        steps.append("For a password to an internal host, move it to a secret and change it.")
+    if any(row.get("basis") == "random_value" for row in live):
+        steps.append("Some random-looking values are ordinary identifiers and need nothing.")
+    if any(map(_is_provider, live)):
+        steps.append(
+            "If a confirmed credential pattern proves valid, also purge it from Git history, "
+            f"because {_STAYS_IN_HISTORY}."
+        )
+    steps.append("Leave a local default as it is, or mark it as one.")
+    return " ".join(steps)
+
+
+def _start_order(row: Mapping[str, Any]) -> tuple[Any, ...]:
+    """Where to start: confirmed patterns, then guesses; team code before copied code."""
+    live = row.get("live_looking") is True
+    origins = ("team", "unknown", "generated", "vendored")
+    origin = str(row.get("origin", "unknown"))
+    return (
+        not (live and _is_confirmed(row)),
+        not live,
+        row.get("assessment") != "development_default",
+        origins.index(origin) if origin in origins else 1,
+        not _is_provider(row),
+        row.get("exposure") == "internal",
     )
 
 
@@ -1280,15 +1377,10 @@ def exposed_secrets(review: Mapping[str, Any] | None) -> PriorityAssessment:
     history = _review_part(part, "history") or {}
     history_complete = history.get("state") in {"completed", "no_commits"}
     level: int | None
-    if any(
-        row.get("confidence") == "confirmed_pattern" and row.get("severity") == "critical"
-        for row in live
-    ):
+    provider = {row.get("severity") for row in rows if _is_provider(row)}
+    if "critical" in provider:
         level = 1
-    elif any(
-        row.get("confidence") == "confirmed_pattern" and row.get("severity") == "high"
-        for row in live
-    ):
+    elif "high" in provider:
         level = 2
     elif any(map(_is_confirmed, live)):
         level = 3
@@ -1321,10 +1413,13 @@ def exposed_secrets(review: Mapping[str, Any] | None) -> PriorityAssessment:
         )
     else:
         summary = "No secret candidate in the working tree. " + str(history.get("message", ""))
-    if live and not any(map(_is_confirmed, live)):
-        action = "Check each random-looking value, since some are ordinary identifiers. Rotate or revoke any real credential, then remove it from the code and purge it from Git history."
-    elif live:
-        action = "Start with the confirmed patterns, then check the random-looking values. Rotate or revoke each live-looking credential first, then remove it from the code and purge it from Git history; load secrets from a secrets manager."
+    to_check = [
+        row for row in graded if row.get("assessment") in {"credential", "development_default"}
+    ]
+    if level is not None and level <= 2:
+        action = _rotate_action(any(not _is_provider(row) for row in live))
+    elif to_check:
+        action = _check_action(live)
     elif rows:
         action = "Check the listed rows privately, move any real credential to a secret store, keep real values out of examples and scan the full history before release."
     else:
@@ -1343,7 +1438,7 @@ def exposed_secrets(review: Mapping[str, Any] | None) -> PriorityAssessment:
             + "; the value is not recorded.",
             f"finding:{row.get('rule_id')}",
         )
-        for row in rows[:10]
+        for row in sorted(rows, key=_start_order)[:10]
     ]
     return _assessment(
         metric,

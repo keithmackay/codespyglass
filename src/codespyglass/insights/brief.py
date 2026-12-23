@@ -15,6 +15,7 @@ from dataclasses import asdict, dataclass, field
 from typing import Any
 
 from codespyglass.insights.thresholds import Thresholds, default_thresholds
+from codespyglass.priorities import SECRETS_TO_CHECK
 
 CONTRACT_VERSION = "1.0"
 GRADES = {1: "F", 2: "D", 3: "C", 4: "B", 5: "A"}
@@ -87,7 +88,7 @@ _ACTION_TITLES = {
     "infrastructure.configuration": "Fix flagged infrastructure settings",
 }
 # Levels 1 and 2 need a confirmed credential pattern; below that nothing is known to be exposed.
-_UNCONFIRMED_SECRETS_TITLE = "Check the possible secrets and rotate any real credential"
+_UNCONFIRMED_SECRETS_TITLE = "Check the possible secrets and move any real one to a secret store"
 # What has to be measured before an area with no evidence can be graded.
 _MEASURE_TO_GRADE = {
     "security": "Run the secret-file, source-pattern and infrastructure checks over the project "
@@ -1419,7 +1420,15 @@ def build_brief(
         strengths += [s for s in signals if s.level == 4 and s.basis != "heuristic"][
             : 3 - len(strengths)
         ]
-    actions = sorted((s for s in merged if s.level <= 3 and s.action), key=order)
+    # Unconfirmed secrets are level 4, so never a top risk, but someone still has to check them.
+    actions = sorted(
+        (
+            s
+            for s in merged
+            if s.action and (s.level <= 3 or (s.how or "").startswith(SECRETS_TO_CHECK))
+        ),
+        key=order,
+    )
     return {
         "version": CONTRACT_VERSION,
         "overall": {

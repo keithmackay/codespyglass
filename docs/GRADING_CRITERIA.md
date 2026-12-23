@@ -90,8 +90,8 @@ These grade repository-level evidence (dependencies, tests, CI, documentation, s
 |---|---|
 | A | The working tree and all reachable Git history were scanned with no candidate beyond values merely named like a secret; the named rules do not detect every credential format. |
 | B | No confirmed credential was found: only random-looking values to check, development defaults or test, example or placeholder candidates remain, or the working tree is clean but Git history was not fully scanned. |
-| C | Only medium-severity confirmed formats, such as a JSON Web Token or an encrypted private key, remain outside test, example, placeholder and development-default use. |
-| D | A live-looking credential matches another confirmed token, URL-credential or connection-string format. |
+| C | Only passwords in connection addresses or medium-severity confirmed formats, such as a JSON Web Token or an encrypted private key, remain outside test, example, placeholder and development-default use. |
+| D | A live-looking credential matches another confirmed token or key format. |
 | F | A live-looking private key or cloud credential matches a confirmed key format in the working tree or scanned Git history; a match is not proof the credential is valid. |
 
 ### Cryptography at risk (`security.cryptography`)

@@ -76,7 +76,11 @@ def _secret_remedy(
             kind = "secret_name"
         text = str(remediation.get(kind) or remediation.get("placeholder", ""))
     else:
-        text = str(remediation.get("history" if row.get("source") == "history" else "live", ""))
+        # Only a confirmed credential is worth rewriting history for (issue #100).
+        kind = str(row.get("basis"))
+        if kind not in {"connection_password", "random_value"}:
+            kind = "history" if row.get("source") == "history" else "live"
+        text = str(remediation.get(kind) or remediation.get("live", ""))
     return _with_origin_remedy(text, row, by_origin)
 
 

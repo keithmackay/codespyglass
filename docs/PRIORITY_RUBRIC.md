@@ -138,12 +138,14 @@ The engine selects the highest applicable concern (the lowest number), subject t
 | Level | Criterion |
 | --- | --- |
 | 1 | A live-looking private key or cloud credential matches a confirmed key format in the working tree or scanned Git history; a match is not proof the credential is valid. |
-| 2 | A live-looking credential matches another confirmed token, URL-credential or connection-string format. |
-| 3 | Only medium-severity confirmed formats, such as a JSON Web Token or an encrypted private key, remain outside test, example, placeholder and development-default use. |
+| 2 | A live-looking credential matches another confirmed token or key format. |
+| 3 | Only passwords in connection addresses or medium-severity confirmed formats, such as a JSON Web Token or an encrypted private key, remain outside test, example, placeholder and development-default use. |
 | 4 | No confirmed credential was found: only random-looking values to check, development defaults or test, example or placeholder candidates remain, or the working tree is clean but Git history was not fully scanned. |
 | 5 | The working tree and all reachable Git history were scanned with no candidate beyond values merely named like a secret; the named rules do not detect every credential format. |
 
 **Evidence rule.** Only a confirmed pattern can reach levels 1 to 3. A random-looking value is a guess to check, so it never ranks among the biggest risks on its own. A row is live-looking only when the value itself shows evidence: a documented provider format, a private key block, a password in a connection address whose host is not local or a default, or a random-looking value under a secret-like name. A value found by its name alone is "named like a secret, to check": listed and counted apart, and never graded.
+
+**Action rule.** Levels 1 and 2 give "Rotate exposed credentials and purge them from Git history". Anything less gives "Check the possible secrets and move any real one to a secret store", with no advice to rewrite history unless a confirmed credential pattern proves valid. That action is listed at level 4 too, because someone still has to check the values.
 
 **Origin rule.** Every origin is scanned and every row carries an `origin` label (`team`, `vendored`, `generated` or `unknown`). Origin never changes a secret's level: a live-looking confirmed private key or cloud credential is level 1 (Must fix) in team, vendored, generated or unknown-origin code alike, because a committed credential is exposed wherever it sits. Rows in vendored code also get the hint to update or replace the upstream copy (or report it upstream); rows in generated code, to fix the generator or its source and regenerate. A confirmed pattern found only in vendored code is also labelled "probably upstream example material"; the label does not change the level.
 

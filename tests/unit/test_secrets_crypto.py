@@ -241,10 +241,10 @@ def test_headline_and_action_separate_confirmed_patterns_from_heuristics(tmp_pat
     only = row(heuristic, "one")
     guess = "; 1 random-looking value(s) under a secret-like name, to check"
     assert only.summary.startswith("No confirmed credential was found" + guess)
-    assert only.level == 4 and only.action.startswith("Check each random-looking value")
+    assert only.level == 4 and only.action.startswith("Confirm privately whether each")
     both = row({**heuristic, "src/b.py": f"token = '{secrets.github_token}'"}, "two")
     assert both.summary.startswith("1 confirmed credential pattern(s)" + guess)
-    assert both.level < 3 and both.action.startswith("Start with the confirmed patterns")
+    assert both.level < 3 and both.action.startswith("Rotate or revoke each confirmed")
     assert both.examples[0].path == "src/b.py"
     assert build_brief([asdict(only)])["risks"] == []
     assert [a["title"] for a in build_brief([asdict(both)])["actions"]] == [
