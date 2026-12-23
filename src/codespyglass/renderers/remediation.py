@@ -151,7 +151,7 @@ def _credential_card(summary: Mapping[str, Any]) -> str:
     ]
     if summary.get("credential_unrated"):
         parts.append(f"{summary['credential_unrated']} from gitleaks, not rated")
-    incomplete = "; the secret scan did not finish" if state == "partial" else ""
+    incomplete = "; the secret scan did not cover everything" if state == "partial" else ""
     return (
         f'<div class="card"><strong>{_e(total)}</strong>credential candidates: '
         f"{_e(', '.join(parts) + incomplete)}</div>"

@@ -559,8 +559,9 @@ def _credential_findings(
         )
     if scan_state == "partial":
         result.limitations.append(
-            "The built-in secret scan did not finish (working tree or Git history incomplete), "
-            "so a low credential count here does not show that no credentials are exposed."
+            "The built-in secret scan did not cover everything: the working tree was not "
+            "fully scanned, or Git history was skipped or only partly read. A low credential "
+            "count here does not show that no credentials are exposed."
         )
     if scan_state == "not_run":
         result.limitations.append(

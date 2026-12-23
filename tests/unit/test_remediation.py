@@ -299,8 +299,8 @@ def test_partial_secret_scan_is_not_reported_as_complete():
     plan = build_remediation_plan(payload)
     assert plan is not None
     assert plan["summary"]["credential_scan"] == "partial"
-    assert any("did not finish" in line for line in plan["limitations"])
-    assert "the secret scan did not finish" in render_remediation_report(plan)
+    assert any("did not cover everything" in line for line in plan["limitations"])
+    assert "the secret scan did not cover everything" in render_remediation_report(plan)
 
 
 def test_gitleaks_only_matches_are_not_shown_with_measured_zeros():
