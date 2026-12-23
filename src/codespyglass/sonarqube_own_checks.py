@@ -26,7 +26,8 @@ BASIS = (
     "SonarQube's rules. Partly parsed files had small regions the parser could not read. "
     "Files read but not parsed were malformed or unsupported, valid source the checks do "
     "not measure (such as an unrendered template), too large or too slow to parse, or SQL "
-    "without a selected dialect."
+    "without a selected dialect. When only some report sections were selected, files "
+    "those sections do not check are counted as not examined."
 )
 
 

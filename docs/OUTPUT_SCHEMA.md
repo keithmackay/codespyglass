@@ -133,8 +133,10 @@ has no findings. The block holds SonarQube's own values, never CodeSpyglass grad
   CodeSpyglass language results were available. Each `languages` row has the
   language, its SonarQube coverage state, the file count, counts of files
   `parsed`, `partly_parsed` (small unreadable regions excluded), `not_parsed`
-  (read but malformed, unsupported, past the parser deadline, or SQL with no
-  dialect selected) and `not_examined`, and the `paths` in each state, at most
+  (read but malformed or unsupported, valid source the checks do not measure, too
+  large or past the parser deadline, or SQL with no dialect selected) and
+  `not_examined` (including files outside the selected report sections), and the
+  `paths` in each state, at most
   `path_limit` (100) per state, with `paths_complete` saying whether every path is
   listed. Paths and counts only, never file contents. These checks are much lighter
   than SonarQube's rules;
