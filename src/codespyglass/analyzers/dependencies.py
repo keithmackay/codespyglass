@@ -507,6 +507,7 @@ PARSERS: dict[str, tuple[str, Callable[[Path, str], list[Dependency]]]] = {
     "pom.xml": ("maven", lambda path, relative: _xml_dependencies(path, relative, "maven")),
     "gradle.lockfile": ("maven", parse_gradle_lockfile),
     "buildscript-gradle.lockfile": ("maven", parse_gradle_lockfile),
+    "settings-gradle.lockfile": ("maven", parse_gradle_lockfile),
     "pubspec.lock": ("pub", parse_pubspec_lock),
 }
 

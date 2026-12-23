@@ -75,7 +75,12 @@ def _rows(found):
 
 
 def test_gradle_lockfiles_are_supported_manifests(tmp_path):
-    for name in ("gradle.lockfile", "buildscript-gradle.lockfile", "pubspec.lock"):
+    for name in (
+        "gradle.lockfile",
+        "buildscript-gradle.lockfile",
+        "settings-gradle.lockfile",
+        "pubspec.lock",
+    ):
         assert is_supported_manifest(tmp_path / name)
 
 
@@ -154,3 +159,34 @@ def test_pubspec_lock_oversized_coordinate_is_rejected(tmp_path, monkeypatch):
     monkeypatch.setattr(gradle_pub_locks, "MAX_COORDINATE_CHARS", 4)
     (tmp_path / "pubspec.lock").write_text(PUBSPEC_LOCK, encoding="utf-8")
     assert _scan(tmp_path)[1] == ["pubspec.lock: unable to parse manifest (ValueError)"]
+
+
+def test_pubspec_lock_legacy_and_mirror_hosts_are_pub_dev(tmp_path):
+    (tmp_path / "pubspec.lock").write_text(
+        """packages:
+  args:
+    description: args
+    source: hosted
+    version: "1.6.0"
+  path:
+    description:
+      name: path
+      url: "http://pub.dartlang.org"
+    source: hosted
+    version: "1.8.0"
+  meta:
+    description:
+      name: meta
+      url: "https://pub.flutter-io.cn"
+    source: hosted
+    version: "1.9.1"
+""",
+        encoding="utf-8",
+    )
+    found, errors = _scan(tmp_path)
+    assert errors == []
+    assert {(d.name, d.version_kind) for d in found} == {
+        ("args", "resolved"),
+        ("path", "resolved"),
+        ("meta", "resolved"),
+    }

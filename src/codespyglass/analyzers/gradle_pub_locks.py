@@ -17,8 +17,18 @@ if TYPE_CHECKING:
 
 MAX_LOCK_RECORDS = 100_000
 MAX_COORDINATE_CHARS = 16_384
-# Hosts of the public pub.dev registry, current and legacy.
-_PUB_REGISTRIES = frozenset({"https://pub.dev", "https://pub.dartlang.org"})
+# Hosts of the public pub.dev registry: current, legacy, and the official China mirror.
+_PUB_REGISTRIES = frozenset({"pub.dev", "pub.dartlang.org", "pub.flutter-io.cn"})
+
+
+def _pub_dev_host(url: Any) -> bool:
+    """A missing URL means pub's default registry (older lockfiles omit it)."""
+    if url is None:
+        return True
+    if not isinstance(url, str):
+        return False
+    host = url.strip().rstrip("/").removeprefix("https://").removeprefix("http://")
+    return host.casefold() in _PUB_REGISTRIES
 
 
 def _record(name: Any, version: Any, relative: str, ecosystem: str, kind: str) -> Dependency | None:
@@ -88,7 +98,7 @@ def parse_pubspec_lock(path: Path, relative: str) -> list[Dependency]:
             name = described if isinstance(described, str) and described else key
             url = description.get("url")
         version = details.get("version")
-        if source == "hosted" and isinstance(url, str) and url.rstrip("/") in _PUB_REGISTRIES:
+        if source == "hosted" and _pub_dev_host(url):
             record = _record(name, version, relative, "pub", "resolved")
         else:
             kind = "git" if source == "git" else "custom"
