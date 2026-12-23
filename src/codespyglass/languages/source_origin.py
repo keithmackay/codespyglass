@@ -20,7 +20,7 @@ SourceOrigin = Literal["project", "generated", "vendor", "unknown"]
 _SCRIPT_SUFFIXES = {".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx"}
 _VENDOR_DIRECTORIES = {"node_modules", "vendor", "third_party", "third-party", "3rdparty"}
 # Folders that serve prebuilt files; a ``*-bundle.js`` there is a shipped bundle.
-_STATIC_ASSET_DIRECTORIES = {"static", "public", "wwwroot", "assets"}
+_STATIC_ASSET_DIRECTORIES = {"static", "public", "wwwroot"}
 _AUTHOR_DIRECTORIES = {"src", "source", "test", "tests", "spec", "specs"}
 DECLARED_VENDORED_REASON = "Declared vendored path (--vendored)."
 # Relative globs the user declared as vendored upstream copies, for the scan in progress.
@@ -140,7 +140,7 @@ def classify_source_origin(path: str) -> tuple[SourceOrigin, str | None]:
     ):
         return (
             "generated",
-            "Conventional bundled JavaScript filename (*.bundle.js, or *-bundle.js in a static-asset folder).",
+            "Conventional bundled JavaScript filename (*.bundle.js, or *-bundle.js in a static, public or wwwroot folder).",
         )
     if filename.endswith(
         (

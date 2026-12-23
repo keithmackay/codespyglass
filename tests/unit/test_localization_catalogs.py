@@ -108,6 +108,7 @@ def test_bundled_javascript_is_generated_not_team_source(path):
         "src/rebundle.js",
         "src/cart/product-bundle.js",
         "scripts/create-bundle.js",
+        "app/assets/javascripts/checkout-bundle.js",
     ],
 )
 def test_files_merely_mentioning_bundle_stay_project_source(path):
