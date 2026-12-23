@@ -173,3 +173,10 @@ def test_inventory_keeps_text_formats_that_share_an_extension_or_a_pdf_header(tm
         path.write_bytes(content)
         item = inventory_file(path, tmp_path)
         assert (item.is_binary, item.loc) == (False, 2), name
+
+
+def test_source_languages_without_a_pack_keep_their_composition_name():
+    """#191: 614k lines of Swift were folded into `unknown` in the language inventory."""
+    assert detect_language("App/ContentView.swift") == "Swift"
+    assert detect_language("lib/main.dart") == "Dart"
+    assert detect_language("notes.zzz") == "unknown"

@@ -215,7 +215,17 @@ _SOURCE_FORMATS = {
     ".graphql": "GraphQL",
     ".gql": "GraphQL",
     ".proto": "Protocol Buffers",
+    ".zig": "Zig",
+    ".nim": "Nim",
+    ".sol": "Solidity",
 }
+
+
+def source_format_languages() -> dict[str, str]:
+    """Extension to language name for recognised source formats (a copy)."""
+    return dict(_SOURCE_FORMATS)
+
+
 _CONFIG_FORMATS = {
     ".json": "JSON",
     ".jsonc": "JSON with comments",
@@ -661,10 +671,10 @@ _TEST_CLUES = (
     # ``ut_*`` file prefix: ``ut_parser.cpp``. Only at the start of a file name.
     rf"|(?:^|/)ut_[^/]*\.(?:{_C_FAMILY}|cs)$"
     # Separated suffix or whole name: ``parser_test.cc``, ``parser-unittest.cpp``, ``Tests.cs``.
-    rf"|(?:^|/|[._-])(?:unit)?tests?\.(?:{_C_FAMILY}|cs|java|kt)$"
+    rf"|(?:^|/|[._-])(?:unit)?tests?\.(?:{_C_FAMILY}|cs|java|kt|swift)$"
     # CamelCase suffix, case-sensitive so ``Latest.cpp`` or ``Contest.cs`` do not match:
     # ``ScreenBufferTests.cpp``, ``adapterTest.cpp``, ``ParserTests.cs``.
-    rf"|[A-Za-z0-9](?-i:Tests?)\.(?:{_C_FAMILY}|cs|java|kt)$"
+    rf"|[A-Za-z0-9](?-i:Tests?)\.(?:{_C_FAMILY}|cs|java|kt|swift)$"
 )
 TEST_PATH = re.compile(rf"^(?!{_DOCS_SPEC_FOLDER}).*?(?:{_TEST_CLUES})", re.IGNORECASE | re.DOTALL)
 """Paths that conventionally hold tests: test directories and test-file naming patterns."""
