@@ -107,7 +107,7 @@ def is_dockerfile_name(filename: str) -> bool:
 
 
 CLASSIFIER_ID = "codespyglass.file-classification"
-CLASSIFIER_VERSION = "1.1"
+CLASSIFIER_VERSION = "1.2"
 CATEGORY_LABELS = {
     "source_code": "Source code",
     "configuration_data": "Configuration and data",
@@ -116,6 +116,7 @@ CATEGORY_LABELS = {
     "generated_build": "Generated and build artifacts",
     "third_party": "Third-party and vendored files",
     "test_fixture": "Test fixture data",
+    "type_declarations": "Type declarations",
     "assets_binary": "Assets and binaries",
     "unknown": "Unrecognized files",
 }
@@ -478,6 +479,32 @@ TEST_FIXTURE_REASON = (
     "Under a test-data folder (testdata/, test_data/ or test-data/): fixture input for "
     "tests, not production code."
 )
+TYPE_DECLARATION_REASON = (
+    "Ambient type declarations (*.d.ts, *.js.flow, or a script under flow-typed/ or "
+    "@types/): they describe an API's types and are never executed, so they are not "
+    "judged as production code."
+)
+_TYPE_DECLARATION_DIRS = frozenset({"flow-typed", "@types"})
+_TYPE_DECLARATION_SUFFIXES = (".d.ts", ".d.mts", ".d.cts", ".js.flow")
+_DECLARATION_SCRIPT_SUFFIXES = frozenset({".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts"})
+
+
+def is_type_declaration_path(relative_path: str) -> bool:
+    """Ambient type-declaration file: a path clue only; contents are never read.
+
+    True for TypeScript ``*.d.ts``/``*.d.mts``/``*.d.cts`` and Flow ``*.js.flow``
+    files, and for script files under a ``flow-typed/`` or ``@types/`` folder (Flow
+    library definitions and DefinitelyTyped-style packages).
+    """
+    path = PurePosixPath(relative_path.replace("\\", "/"))
+    filename = path.name.casefold()
+    if filename.endswith(_TYPE_DECLARATION_SUFFIXES):
+        return True
+    return path.suffix.casefold() in _DECLARATION_SCRIPT_SUFFIXES and bool(
+        _TYPE_DECLARATION_DIRS.intersection(part.casefold() for part in path.parts[:-1])
+    )
+
+
 TEST_FILENAME_MARKER = re.compile(r"(?:^|[._-])(?:test|spec)(?:[._-]|$)", re.IGNORECASE)
 
 
@@ -623,6 +650,10 @@ def classify_file(item: FileInventory) -> FileClassification:
         # Go and many other toolchains treat these folders as fixture input, never as
         # the program: compiler torture tests and baselines must not judge the team's code.
         return result("test_fixture", TEST_FIXTURE_REASON)
+    if not item.is_binary and is_type_declaration_path(path):
+        # Declarations name an API's types (Node's TLS protocol strings, for one) but
+        # contain no runtime code, so security patterns and complexity do not apply.
+        return result("type_declarations", TYPE_DECLARATION_REASON)
     if item.is_binary or suffix in _ASSET_FORMATS:
         return result(
             "assets_binary",
@@ -665,11 +696,13 @@ def classify_file(item: FileInventory) -> FileClassification:
 
 
 # Categories whose files are not the team's own code; see ``counts_as_team_code``.
-NOT_TEAM_CODE_CATEGORIES = frozenset({"generated_build", "third_party", "test_fixture"})
+NOT_TEAM_CODE_CATEGORIES = frozenset(
+    {"generated_build", "third_party", "test_fixture", "type_declarations"}
+)
 # Source origins that may be the team's code. ``unknown`` only marks a path outside the
 # bounded classification rules; it is kept rather than silently hiding findings.
 TEAM_CODE_ORIGINS = frozenset({"project", "unknown"})
-NOT_GRADED_NOTE = "in generated, vendored or test-fixture code (not graded)"
+NOT_GRADED_NOTE = "in generated, vendored, test-fixture or type-declaration code (not graded)"
 
 
 @lru_cache(maxsize=65536)
@@ -719,8 +752,9 @@ def _code_origin(path: str, declared: tuple[str, ...]) -> tuple[CodeOrigin, str]
         return "vendored", selected.basis
     if selected.category == "generated_build":
         return "generated", selected.basis
-    if selected.category == "test_fixture":
-        # Written by the team, but fixture input: labelled team, with the reason that matched.
+    if selected.category in {"test_fixture", "type_declarations"}:
+        # Written by the team, but fixture input or type declarations: labelled team,
+        # with the reason that matched.
         return "team", selected.basis
     if selected.basis == _UNCLASSIFIABLE_BASIS:
         return "unknown", selected.basis
@@ -797,7 +831,8 @@ def category_classifier_metadata() -> dict[str, Any]:
             "Categories and formats are descriptive heuristics, not verified authorship, runtime use or parser support.",
             "Generated and third-party filename/path conventions take precedence over other purposes. Binary/asset flags precede manifest/documentation/source categories.",
             "Paths declared with --vendored are third-party unless a generated/build convention matches first; the declaration is the user's, not a verified provenance.",
-            "Source-code LOC excludes configuration/data, dependency/project metadata, documentation, generated/vendor artifacts, assets/binaries and unrecognized files; it is not an analyzer coverage denominator.",
+            "Source-code LOC excludes configuration/data, dependency/project metadata, documentation, generated/vendor artifacts, test fixtures, type declarations, assets/binaries and unrecognized files; it is not an analyzer coverage denominator.",
+            "Type declarations (*.d.ts, *.js.flow, scripts under flow-typed/ or @types/) are recognized by name only; a misnamed file with runtime code is not detected.",
         ],
     }
 

@@ -217,10 +217,11 @@ paths, names and source evidence. Catalog-asserted public libraries, exact
 versions, dated references and existing critical/high CVE matches require a
 separate explicit selection. See the [complete field contract and exclusions](BENCHMARK_PREVIEW.md).
 
-## File classification contract 1.1
+## File classification contract 1.2
 
-`category_classifier` identifies `codespyglass.file-classification` version `1.1`
-(1.1 adds the `test_fixture` category; 1.0 results have none), its
+`category_classifier` identifies `codespyglass.file-classification` version `1.2`
+(1.1 adds the `test_fixture` category and 1.2 the `type_declarations` category;
+earlier results have neither), its
 filename/path method and limitations. Every file retains its original measured
 `language` and adds `file_format`, `file_category`, `file_category_label` and
 `classification_basis`. Format recognition is independent of analyzer support;
@@ -229,13 +230,19 @@ that their behavior was analyzed.
 
 Exclusive category IDs are `source_code`, `configuration_data`,
 `dependency_metadata`, `documentation`, `generated_build`, `third_party`,
-`test_fixture`, `assets_binary` and `unknown`. `test_fixture` holds every file under
+`test_fixture`, `type_declarations`, `assets_binary` and `unknown`. `test_fixture` holds every file under
 a `testdata/`, `test_data/` or `test-data/` folder (the Go convention for test input);
 like generated and third-party files, these are not judged as the team's code
 (`counts_as_team_code`), so they stay out of complexity, nesting, parse-coverage,
 source security-rule, test/documentation evidence, developer-activity and
 AI-attribution code totals. Their raw records stay in `files`, and their `code_origin`
-is still `team`. Categories use reviewed filename/path/binary-flag
+is still `team`. `type_declarations` holds ambient type declarations, which describe an
+API's types and are never executed: TypeScript `*.d.ts`/`*.d.mts`/`*.d.cts`, Flow
+`*.js.flow`, and script files under a `flow-typed/` or `@types/` folder. They are
+excluded from team-code grading the same way, with `code_origin` `team`, and the
+cryptography review does not read them (a declared TLS protocol union is not a use of
+TLS 1.0); the review's `limitations` state how many were left out. Conventional vendor (`node_modules/@types/`), build-output and test-data rules
+take precedence. Categories use reviewed filename/path/binary-flag
 rules, not verified authorship or runtime use. The classifier never reads source
 contents. Raw file/LOC/byte totals are preserved, including zero-line binaries.
 

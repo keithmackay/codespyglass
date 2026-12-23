@@ -974,7 +974,20 @@ def _crypto_section(
             for key in quantum_types
             if key in rules.post_quantum_options
         ],
-        "limitations": list(_CRYPTO_LIMITATIONS),
+        "limitations": [
+            *_CRYPTO_LIMITATIONS,
+            *(
+                [
+                    (
+                        f"{result.type_declarations_skipped} type-declaration file(s) (*.d.ts, "
+                        "*.js.flow, flow-typed/, @types/) were not checked: they declare API types "
+                        "and contain no runtime code."
+                    )
+                ]
+                if result.type_declarations_skipped
+                else []
+            ),
+        ],
     }
 
 
