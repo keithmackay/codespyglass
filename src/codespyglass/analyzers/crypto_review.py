@@ -313,9 +313,6 @@ def scan_crypto(
         file_type = crypto_file_type(item.path, rules)
         if file_type is None or item.is_binary:
             continue
-        if is_type_declaration_file(item.path):
-            result.type_declarations_skipped.append(item.path)
-            continue
         if item.bytes > MAX_FILE_BYTES:
             result.skipped_size.append(item.path)
             continue
@@ -331,6 +328,15 @@ def scan_crypto(
         result.files_scanned += 1
         result.files_by_type[file_type] += 1
         matches, occurrences = scan_crypto_lines(lines, item.path, file_type, rules)
+        if is_type_declaration_file(item.path):
+            # A declaration file's algorithm and API names are type signatures (such as the
+            # WebCrypto interfaces in lib.dom.d.ts), not calls, so only rules for a literal
+            # value (a hard-coded key or IV, which `tsc` keeps in `declare const X = "..."`)
+            # still apply, and the file adds nothing to the algorithm inventory (#213).
+            result.type_declarations_skipped.append(item.path)
+            sensitive = {rule.id for rule in rules.rules if rule.sensitive_value}
+            matches = [match for match in matches if match.rule_id in sensitive]
+            occurrences = {}
         for key, count in occurrences.items():
             inventory_counts[key] += count
             inventory_files[key].add(item.path)

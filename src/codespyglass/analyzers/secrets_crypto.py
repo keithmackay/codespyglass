@@ -165,9 +165,11 @@ _CRYPTO_LIMITATIONS = [
     ),
     "Quantum-vulnerable public-key use is a migration-planning item, not a weakness today.",
     (
-        "TypeScript declaration files (*.d.ts, *.d.mts, *.d.cts) are not read: they hold "
-        "compile-time type signatures, such as the WebCrypto interfaces in lib.dom.d.ts, "
-        "and no runtime calls. The secret scan still reads them."
+        "TypeScript declaration files (*.d.ts, *.d.mts, *.d.cts and *.d.<ext>.ts) are checked "
+        "only for hard-coded key and IV literals: their algorithm and API names are "
+        "compile-time type signatures, such as the WebCrypto interfaces in lib.dom.d.ts, not "
+        "runtime calls, so they add no algorithm findings or inventory. The secret scan still "
+        "reads them."
     ),
     (
         "Python MD5/SHA-1 and Requests/urllib3 TLS-verification rules, and the C#, Go, Java, Kotlin "
@@ -1089,7 +1091,8 @@ def review_secrets_and_crypto(
     if crypto_result.type_declarations_skipped:
         crypto_message += (
             f" {len(crypto_result.type_declarations_skipped)} TypeScript declaration file(s) "
-            "(*.d.ts) not read: type signatures only, no runtime code."
+            "(*.d.ts) checked for hard-coded key literals only: their algorithm and API "
+            "names are type signatures, not calls."
         )
     crypto_message += f" {tracked.message}" if crypto_result.listing_incomplete else ""
     analyzers = [

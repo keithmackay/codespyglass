@@ -127,13 +127,17 @@ def test_crypto_review_skips_declarations_but_flags_real_typescript_calls(tmp_pa
     assert ("src/sign.ts", "CRYPTO-PQ-ECC-001") in flagged
     assert ("src/sign.mts", "CRYPTO-PQ-ECC-001") in flagged
     assert {path for path, _ in flagged} == {"src/sign.ts", "src/sign.mts"}
-    assert crypto["files_scanned"] == 2
+    # Declarations are read (for key literals only), so all four files were scanned.
+    assert crypto["files_scanned"] == 4
     assert crypto["files_skipped_type_declarations"] == 2
     # Skipping a declaration is by design, not a coverage gap.
     assert crypto["status"] == "completed"
     assert any("declaration" in text for text in crypto["limitations"])
     message = {status.name: status for status in review.analyzers}["crypto_review"].message
-    assert "2 TypeScript declaration file(s) (*.d.ts) not read" in message
+    assert (
+        "2 TypeScript declaration file(s) (*.d.ts) checked for hard-coded key literals only"
+        in message
+    )
     assert {finding.id for finding in review.findings} >= {"CRYPTO-PQ-ECC-001"}
     assert all(
         "d.ts" not in evidence.path and "d.mts" not in evidence.path
@@ -150,7 +154,11 @@ def test_declaration_only_project_reports_the_skip_not_none_found(tmp_path):
     assert crypto["findings"] == []
     assert crypto["files_skipped_type_declarations"] == 1
     message = {status.name: status for status in review.analyzers}["crypto_review"].message
-    assert "1 TypeScript declaration file(s) (*.d.ts) not read" in message
+    assert (
+        "1 TypeScript declaration file(s) (*.d.ts) checked for hard-coded key literals only"
+        in message
+    )
+    assert "No source or configuration file types" not in message
 
 
 def test_secret_scan_still_reads_declaration_files(tmp_path):
@@ -160,3 +168,20 @@ def test_secret_scan_still_reads_declaration_files(tmp_path):
     secrets = review.section["secrets"]
     assert [row["path"] for row in secrets["findings"]] == ["src/env.d.ts"]
     assert review.section["cryptography"]["files_skipped_type_declarations"] == 1
+
+
+def test_hard_coded_key_literals_in_declarations_are_still_flagged(tmp_path):
+    # Review of #213: `tsc` keeps a constant's string value in the declaration it emits
+    # (`export declare const ENCRYPTION_KEY = "...";`), so a real key there is still reported,
+    # while the algorithm and API names beside it are not.
+    text = (
+        'export declare const ENCRYPTION_KEY = "q8Zr3mX1vT9pL2wK";\n'
+        'export declare const IV = "a1b2c3d4e5f60718";\n' + WEBCRYPTO_DECLARATIONS
+    )
+    items = [_write(tmp_path, "dist/index.d.ts", text), _write(tmp_path, "src/index.ts", text)]
+    review = review_secrets_and_crypto(tmp_path, items, scan_git_history=False, salt=SALT)
+    crypto = review.section["cryptography"]
+    declared = {row["rule_id"] for row in crypto["findings"] if row["path"] == "dist/index.d.ts"}
+    executable = {row["rule_id"] for row in crypto["findings"] if row["path"] == "src/index.ts"}
+    assert declared == {"CRYPTO-WEAK-HARDCODED-KEY-001"}
+    assert "CRYPTO-WEAK-HARDCODED-KEY-001" in executable

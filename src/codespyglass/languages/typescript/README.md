@@ -6,7 +6,8 @@ files (`.d.ts`, `.d.mts`, `.d.cts`) use the TypeScript grammar and are measured
 like other TypeScript; their signatures have no executable body, so they add no
 function metrics. File classification keeps them as `source_code` (their LOC is
 counted: a hand-written declaration is part of the API surface) with a basis that
-names them as declarations, and the cryptography review skips them
+names them as declarations, and the cryptography review checks them only for
+hard-coded key literals
 ([security analysis](../../../../docs/SECURITY_ANALYSIS.md#secrets-and-cryptography-review)). The pinned grammar (the newest
 release on PyPI) cannot parse an import type query in some positions, such as
 `importOriginal<typeof import("./x")>()`, `x as unknown as import("./x").T[]` or
