@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import ast
 import os
 import stat
 import sys
@@ -51,6 +50,7 @@ from codespyglass.languages.treesitter import (
     parse_source_tolerant,
 )
 from codespyglass.models import AnalyzerState, AnalyzerStatus, Evidence, Finding
+from codespyglass.python_ast import parse_python
 
 MAX_SOURCE_BYTES = 2 * 1024 * 1024
 MALFORMED_REASON = "Source is malformed, unsupported, binary, or exceeded parser limits."
@@ -255,7 +255,7 @@ def analyze_source(
                 tree = parser_module.parse(source, suffix=suffix, path=path)
                 recovery = getattr(tree, "recovery", CLEAN)
             elif language_id == "python":
-                tree = ast.parse(source.decode("utf-8-sig"))
+                tree = parse_python(source.decode("utf-8-sig"), str(path))
             else:
                 tree, recovery = parse_source_tolerant(language_id, source, suffix)
         except (SyntaxError, ValueError, UnicodeError, RecursionError) as exc:

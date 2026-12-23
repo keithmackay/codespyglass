@@ -9,6 +9,7 @@ from codespyglass.analyzers.dependencies import Dependency, team_dependencies
 from codespyglass.discovery import discover_files
 from codespyglass.file_classification import not_graded_suffix, team_code_entries
 from codespyglass.models import AnalyzerState, Evidence, Finding
+from codespyglass.python_ast import parse_python
 
 MAX_SOURCE_BYTES = 10 * 1024 * 1024
 LOG_METHODS = {"debug", "info", "warning", "error", "exception", "critical", "log"}
@@ -102,7 +103,7 @@ def _target_names(target: ast.expr) -> set[str]:
 
 def _python_call_evidence(path: str, source: str) -> tuple[list[Evidence], bool]:
     try:
-        tree = ast.parse(source, filename=path)
+        tree = parse_python(source, path)
     except (SyntaxError, ValueError, RecursionError):
         return [], True
     modules, imported, known_modules = _import_context(tree)

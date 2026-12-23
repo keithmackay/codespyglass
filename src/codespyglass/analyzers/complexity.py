@@ -8,6 +8,7 @@ from pathlib import Path
 from codespyglass.discovery import discover_files
 from codespyglass.file_classification import counts_as_team_code, not_graded_line
 from codespyglass.models import AnalyzerState, Evidence, Finding
+from codespyglass.python_ast import parse_python
 
 MAX_SOURCE_BYTES = 10 * 1024 * 1024
 COMPLEXITY_LIMIT = 10
@@ -125,7 +126,7 @@ def analyze_python_complexity(
                 parse_errors.append(entry.relative_path)
                 continue
             source = entry.path.read_text(encoding="utf-8")
-            tree = ast.parse(source, filename=entry.relative_path)
+            tree = parse_python(source, entry.relative_path)
         except (OSError, UnicodeDecodeError, SyntaxError, ValueError, RecursionError):
             parse_errors.append(entry.relative_path)
             continue

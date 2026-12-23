@@ -25,6 +25,7 @@ from codespyglass.file_classification import classification_fields, classify_fil
 from codespyglass.languages import treesitter as _treesitter_parsers
 from codespyglass.languages.runner import MAX_SOURCE_BYTES, SourceAnalysis
 from codespyglass.languages.treesitter import text, walk
+from codespyglass.python_ast import parse_python
 
 # Defaults sized so the first-party source of a ~20,000-file repository fits. Measured on a
 # synthetic 20,000-file fixture (267 MiB, 720 call sites per file): about 20 microseconds and
@@ -189,8 +190,8 @@ def _parts(node: ast.AST) -> tuple[str, ...]:
     return ()
 
 
-def _python(unit: _Unit, source: bytes) -> None:
-    tree = ast.parse(source.decode("utf-8-sig"))
+def _python(unit: _Unit, source: bytes, filename: str) -> None:
+    tree = parse_python(source.decode("utf-8-sig"), filename)
     binding_counts: Counter[str] = Counter()
     for statement in tree.body:
         if isinstance(statement, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
@@ -832,7 +833,7 @@ def build_composition_graph(
                 raise ValueError("binary source")
             data.decode("utf-8-sig")
             if source.language == "python":
-                _python(unit, data)
+                _python(unit, data, str(source.path))
             else:
                 _treesitter(unit, data)
         except (SyntaxError, ValueError, UnicodeError, RecursionError, ImportError):
