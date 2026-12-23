@@ -681,6 +681,68 @@ def test_partial_languages_skip_build_only_files_and_project_configuration(tmp_p
     assert "TARGET_TOKEN" not in json.dumps(record)
 
 
+def test_skipped_files_are_listed_and_large_binaries_are_binary(tmp_path, fake, cache):
+    root = _project(
+        tmp_path,
+        {
+            "app/main.py": "x = 1\n",
+            "notebooks/day04.ipynb": '{"cells": [], "nbformat": 4}\n',
+            "dotnet/Program.cs": "class P {}\n",
+            "native/main.c": "int main(void){return 0;}\n",
+            "sonar-project.properties": "sonar.exclusions=**\n",
+        },
+    )
+    big = 3 * 1024 * 1024
+    (root / "fonts").mkdir()
+    (root / "fonts" / "SimHei.ttf").write_bytes(b"\0\1" * (big // 2))
+    (root / "data").mkdir()
+    (root / "data" / "huge.py").write_text("x = 1\n" * (big // 6 + 1))
+    record = _run(fake, root, cache)
+    block = record["sonarqube"]
+    skipped = block["snapshot"]["skipped"]
+    assert skipped == [
+        {"path": "data/huge.py", "reason": "file_bytes"},
+        {"path": "fonts/SimHei.ttf", "reason": "binary"},
+        {"path": "sonar-project.properties", "reason": "policy"},
+        {"path": "dotnet/Program.cs", "reason": "skipped_needs_build"},
+        {"path": "native/main.c", "reason": "not_in_community_build"},
+    ]
+    assert block["snapshot"]["skipped_total"] == 5
+    # The large font is binary, so only the oversized source file costs coverage.
+    assert record["omitted_by_limit"]["file_bytes"] == 1
+    assert record["excluded_binary_files"] == 1
+    assert "1 larger than the 2 MiB per-file limit" in block["reason"]
+    coverage = {row["language"]: row["coverage"] for row in block["languages"]}
+    assert coverage["IPython notebook"] == "analysed_from_source"
+    assert "notebooks/day04.ipynb" in fake.snapshot_seen
+    schema = json.loads(SCHEMA.read_text(encoding="utf-8"))
+    required, properties = _keys(schema, "SkippedFile")
+    assert set(skipped[0]) == required == properties
+    assert set(schema["$defs"]["SkippedFile"]["properties"]["reason"]["enum"]) == set(
+        sonarqube.SKIP_REASONS
+    )
+    snapshot_keys = _keys(schema["properties"]["snapshot"], "")
+    assert set(block["snapshot"]) == snapshot_keys[0] == snapshot_keys[1]
+    markdown = "\n".join(render_sonarqube_markdown(block))
+    assert "Files SonarQube did not analyse: 5." in markdown
+    assert "| fonts/SimHei.ttf | Binary file |" in markdown
+    assert "| data/huge.py | Larger than the 2 MiB per-file limit |" in markdown
+    html = render_sonarqube_html(block, escape=lambda value: str(value))
+    assert "<code>dotnet/Program.cs</code></td><td>Needs a build" in html
+
+
+def test_skipped_file_lists_are_bounded_with_complete_counts():
+    block = sonarqube.empty_block("partial", "reason")
+    rows = [{"path": f"big/{index}.py", "reason": "file_bytes"} for index in range(30)]
+    block["snapshot"].update(skipped=rows, skipped_total=700)
+    markdown = "\n".join(render_sonarqube_markdown(block))
+    assert markdown.count("| Larger than the 2 MiB per-file limit |") == 25
+    assert "Showing 25 of 700 skipped files here" in markdown
+    html = render_sonarqube_html(block, escape=lambda value: str(value))
+    assert "Files SonarQube did not analyse (700)" in html
+    assert "Showing 30 of 700 skipped files here" in html
+
+
 def test_coverage_report_is_imported_only_when_found(tmp_path, fake, cache):
     root = _project(tmp_path, {"app/main.py": "x = 1\n", "coverage.xml": "<coverage/>\n"})
     block = _run(fake, root, cache)["sonarqube"]
@@ -921,7 +983,7 @@ def test_results_json_lifts_the_section_and_strips_it_from_runs(tmp_path, fake, 
     payload = json.loads(
         render_results("project", [], "scan", external_tool_runs=[record, {"tool_id": "ruff"}])
     )
-    assert payload["sonarqube_contract_version"] == "1.0"
+    assert payload["sonarqube_contract_version"] == "1.1"
     assert payload["sonarqube"]["status"] == "completed"
     assert "sonarqube" not in payload["external_tool_runs"][0]
     assert payload["external_tool_runs"][0]["status"] == "completed"

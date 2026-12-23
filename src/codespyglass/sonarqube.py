@@ -62,12 +62,13 @@ from codespyglass.network_tls import https_handler
 
 TOOL_ID = "sonarqube"
 LABEL = "SonarQube Community Build"
-CONTRACT_VERSION = "1.0"
+CONTRACT_VERSION = "1.1"
 ADAPTER_VERSION = "1.0"
 PROJECT_KEY = "codespyglass-snapshot"
 MiB = 1024 * 1024
 GiB = 1024 * MiB
 ISSUE_ROW_LIMIT = 100
+SKIPPED_ROW_LIMIT = 500
 TOP_RULE_LIMIT = 20
 STARTUP_TIMEOUT = 600.0
 SCANNER_TIMEOUT = 1800.0
@@ -123,6 +124,8 @@ _LANGUAGES: dict[str, tuple[str, str | None, str]] = {
     **dict.fromkeys((".css", ".scss", ".sass", ".less"), ("CSS", "css", _FROM_SOURCE)),
     **dict.fromkeys((".xml", ".xsd", ".xsl"), ("XML", "xml", _FROM_SOURCE)),
     ".tf": ("Terraform", "terraform", _FROM_SOURCE),
+    # SonarQube's IPython analysis reads notebooks from source (language key "ipynb").
+    ".ipynb": ("IPython notebook", "ipynb", _FROM_SOURCE),
     ".as": ("Flex", "flex", _FROM_SOURCE),
     ".java": ("Java", "java", _WITHOUT_BINARIES),
     **dict.fromkeys((".cs", ".razor", ".cshtml"), ("C#", "cs", _NEEDS_BUILD)),
@@ -155,6 +158,18 @@ COVERAGE_LABELS = {
     _NEEDS_BUILD: "Skipped: needs a build (SonarScanner for .NET)",
     _NOT_IN_EDITION: "Not in Community Build",
     "measured_only": "Measured by SonarQube",
+}
+# Why a selected file was not analysed, in report order. The first six come from the
+# shared snapshot rules; the last two from SonarQube's own language coverage.
+SKIP_REASONS = {
+    "file_bytes": "Larger than the 2 MiB per-file limit",
+    "files": "Over the file-count snapshot limit (--tool-max-files)",
+    "snapshot_bytes": "Over the snapshot size limit (--tool-max-bytes)",
+    "unreadable": "Could not be read safely",
+    "binary": "Binary file",
+    "policy": "Left out by the fixed input policy",
+    "skipped_needs_build": "Needs a build (SonarScanner for .NET)",
+    "not_in_community_build": "Language not analysed by Community Build",
 }
 # Coverage report names SonarQube can import, by the analysis property that reads them.
 _COVERAGE_REPORTS = {
@@ -1205,6 +1220,9 @@ def _empty_block(pin: Mapping[str, Any] | None) -> dict[str, Any]:
             "omitted_files": None,
             "skipped_needs_build_files": 0,
             "omitted_by_policy": 0,
+            "skipped": [],
+            "skipped_total": 0,
+            "skipped_row_limit": SKIPPED_ROW_LIMIT,
         },
         "timings": {
             "server_start_seconds": None,
@@ -1336,6 +1354,7 @@ class _Session:
     auth: dict[str, str] = field(default_factory=dict)
     snapshot_files: frozenset[str] = frozenset()
     partial: list[str] = field(default_factory=list)
+    skipped: list[tuple[str, str]] = field(default_factory=list)
 
     # -- orchestration
     def execute(self) -> None:
@@ -1410,12 +1429,15 @@ class _Session:
                 row["files"] += 1
             if PurePosixPath(item.relative_path).name.lower() in _POLICY_NAMES:
                 policy += 1
+                self.skipped.append((item.relative_path, "policy"))
                 continue
             if state == _NEEDS_BUILD:
                 needs_build += 1
+                self.skipped.append((item.relative_path, _NEEDS_BUILD))
                 continue
             eligible.append(item)
         self.block["languages"] = sorted(languages.values(), key=lambda row: -row["files"])
+        self._record_skipped(self.skipped)
         self.block["snapshot"].update(
             matched_files=len(self.files),
             skipped_needs_build_files=needs_build,
@@ -1451,6 +1473,13 @@ class _Session:
             supplied_files=len(snapshot.files),
             omitted_files=snapshot.omitted,
         )
+        # Supplied files in a language Community Build does not analyse count as skipped too.
+        unanalysed = [
+            (path, _NOT_IN_EDITION)
+            for path in sorted(snapshot.files)
+            if _language_of(path)[2] == _NOT_IN_EDITION
+        ]
+        self._record_skipped([*self.skipped, *snapshot.skipped, *unanalysed])
         self.record.update(
             matched_files=len(self.files),
             scanned_files=len(snapshot.files),
@@ -1477,6 +1506,17 @@ class _Session:
         if reason := _omission_reason(snapshot, False):
             self.partial.append(reason)
         return snapshot
+
+    def _record_skipped(self, rows: list[tuple[str, str]]) -> None:
+        """List skipped paths with their cause, grouped by cause, up to the row limit."""
+        order = {reason: index for index, reason in enumerate(SKIP_REASONS)}
+        ranked = sorted(rows, key=lambda row: (order.get(row[1], len(order)), row[0]))
+        self.block["snapshot"].update(
+            skipped=[
+                {"path": path, "reason": reason} for path, reason in ranked[:SKIPPED_ROW_LIMIT]
+            ],
+            skipped_total=len(ranked),
+        )
 
     # -- server lifecycle
     def _start_server(self, installation: Installation, java: Path) -> None:

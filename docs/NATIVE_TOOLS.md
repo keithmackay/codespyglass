@@ -65,7 +65,8 @@ provenance, execution/network boundary and limitations. Snapshot runs also recor
 `first_party_eligible_files`, `first_party_scanned_files`,
 `first_party_omitted_files`, `first_party_omitted_by_limit`,
 `first_party_coverage_percent` (scanned over eligible first-party text files; binary
-and policy-omitted files are not eligible) and `snapshot_priority` (tier order with
+and policy-omitted files are not eligible, and a file containing a NUL byte is
+counted as binary before the per-file size limit is checked) and `snapshot_priority` (tier order with
 matched and scanned counts). A run that hit a limit is partial and its `reason`
 names each limit with its count. A secret-scanning run (Gitleaks) that omitted
 first-party files carries `coverage_limitation`, listed first in its limitations and

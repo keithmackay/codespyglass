@@ -96,10 +96,10 @@ clean results or contribute to native CodeSpyglass grades. OSV uses its existing
 advisory/license evidence rather than duplicating findings. See [native tool
 profiles](NATIVE_TOOLS.md).
 
-## SonarQube contract 1.0
+## SonarQube contract 1.1
 
 When `--extra-tool sonarqube` is selected, results.json adds
-`sonarqube_contract_version: "1.0"` and a top-level `sonarqube` block
+`sonarqube_contract_version: "1.1"` and a top-level `sonarqube` block
 ([schema](../schemas/sonarqube-section-v1.schema.json)); the matching
 `external_tool_runs` entry (`tool_id: "sonarqube"`) keeps only the run summary and
 has no findings. The block holds SonarQube's own values, never CodeSpyglass grades:
@@ -126,15 +126,23 @@ has no findings. The block holds SonarQube's own values, never CodeSpyglass grad
 - `coverage` (`measured` or `not_available`, percent, number of report files);
 - `languages`: per language, the selected-file count, coverage state
   (`analysed_from_source`, `analysed_without_binaries`, `skipped_needs_build`,
-  `not_in_community_build`, `measured_only`) and SonarQube's lines of code;
+  `not_in_community_build`, `measured_only`) and SonarQube's lines of code. Jupyter
+  notebooks (`.ipynb`) are `analysed_from_source` (SonarQube's IPython analysis);
 - `issues`: complete `total` and facet counts (`by_severity` on the `impact` or
   `legacy` scale, `by_type`, `by_software_quality`, `by_language`), `top_rules` (up
   to 20), and at most `row_limit` (100) `rows`, most severe first, each with rule
   key and name, severity, legacy severity, type, software qualities, relative path
   and line. `rows_complete` says whether every issue is listed. No issue messages,
   source text, flows or authors;
-- `analysis_warnings` (owned summaries, never SonarQube's text), `snapshot` counts,
-  `timings`, `cleanup` (`deleted` or `failed`), and the fixed `data_handling`,
+- `analysis_warnings` (owned summaries, never SonarQube's text), `snapshot` counts
+  and `skipped`: each selected file SonarQube did not analyse, by relative path and
+  reason (`file_bytes`, `files`, `snapshot_bytes`, `unreadable`, `binary`, `policy`,
+  `skipped_needs_build`, `not_in_community_build`), grouped by reason, at most
+  `skipped_row_limit` (500) rows with the complete count in `skipped_total`. Binary
+  files are recognised before the 2 MiB per-file limit is applied, so a large font or
+  image counts as binary, not as first-party code the limit left out. report.md lists
+  the first 25 and report.html all listed rows. Contract 1.1 added `skipped`,
+  `skipped_total` and `skipped_row_limit`. Also `timings`, `cleanup` (`deleted` or `failed`), and the fixed `data_handling`,
   `edition_limits` and `comparison_notes` texts plus run `limitations`.
 
 ## Developer activity contract 1.0
