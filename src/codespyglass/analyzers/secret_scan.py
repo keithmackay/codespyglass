@@ -61,6 +61,7 @@ WORKING_TREE_TIMEOUT_SECONDS = 180.0
 MAX_MATCHES_COLLECTED = 5_000
 _HISTORY_CHUNK_LINES = 5_000
 _UUID = re.compile(r"(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+_URL_CREDENTIALS_RULE = "SECRET-URL-CREDENTIALS-001"
 _HUNK = re.compile(r"^@@ -\S+ \+(\d+)")
 HistoryState = Literal[
     "completed",
@@ -424,7 +425,7 @@ def scan_secret_lines(
                 judged = match.group(0) if rule.placeholder_scope == "match" else value
                 name = match.group("name") if "name" in rule.regex.groupindex else ""
                 placeholder = looks_like_placeholder(judged, rules.placeholder_markers)
-                if not placeholder and {"user", "host"} <= rule.regex.groupindex.keys():
+                if not placeholder and rule.id == _URL_CREDENTIALS_RULE:
                     placeholder = is_placeholder_url(
                         match.group("user") or "", value, match.group("host") or "", lines[position]
                     )

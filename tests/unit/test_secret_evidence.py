@@ -205,8 +205,9 @@ _PROXY = _url("http", "user", "password", "myproxy:3128")
                 f'"{_url("http", "user", "pass", "myproxy:3128")}", into explicit fields.'
             ),
         ),
-        ("src/a.py", f'x = "{_url("https", "username", "s3cr3tPw", "myserver/repo")}"'),
-        ("src/a.py", f'# e.g. "{_url("socks5", "alice", "Rk3vQ9xLm2", "proxy:1080")}"'),
+        ("src/a.py", f'x = "{_url("https", "username", "pwd", "git.corp.net/repo")}"'),
+        ("src/a.py", f'x = "{_url("socks5", "svc", "pass", "myproxy:1080")}"'),
+        ("src/cli.py", f'HELP = "Point it at {_url("http", "svc", "password", "myproxy")}."'),
         ("src/a.py", f'# for example "{_url("postgres", "app", "pwd", "db.corp.net/app")}"'),
     ],
 )
@@ -223,6 +224,10 @@ def test_textbook_connection_addresses_are_placeholders(path, line):
         f'x = "{_url("postgres", "app", "Rk3vQ9xLm2", "proxy.corp.net/app")}"',
         f'x = "{_url("mysql", "root", "Rk3vQ9xLm2", "mysql.corp.net/app")}"',
         f'x = "{_url("https", "user", "Rk3vQ9xLm2", "db.corp.net/app")}"',
+        f'x = "{_url("http", "user", "Rk3vQ9xLm2", "proxy:3128")}"',
+        f'x = "{_url("amqp", "svc", "Rk3vQ9xLm2", "server:5672")}"  # such as rabbit',
+        f'# e.g. "{_url("socks5", "alice", "Rk3vQ9xLm2", "proxy:1080")}"',
+        f'x = "{_url("https", "username", "Rk3vQ9xLm2", "myserver/repo")}"',
     ],
 )
 def test_real_looking_connection_passwords_stay_credentials_beside_stand_ins(line):

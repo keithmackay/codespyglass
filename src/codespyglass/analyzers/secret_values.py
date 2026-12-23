@@ -207,9 +207,7 @@ _PATTERN_CHARACTERS = re.compile(r"[\[\]^\\{}|<>]")
 _PLACEHOLDER_PASSWORDS = frozenset(
     {"password", "passwd", "pass", "pwd", "secret", "username", "user", "token", "pw", "mypassword"}
 )
-_PLACEHOLDER_USERS = frozenset(
-    {"user", "username", "usr", "uname", "login", "myuser", "youruser", "name", "someone"}
-)
+_PLACEHOLDER_USERS = frozenset({"user", "username", "usr", "myuser", "youruser"})
 # Host names that only ever stand in for a real one; ``my`` alone would match ``mysql``.
 _PLACEHOLDER_HOST = re.compile(
     r"(?:(?:my|your)-?(?:proxy|host|server|domain|site|db|database|registry|repo)"
@@ -342,17 +340,15 @@ def is_default_connection(user: str, password: str, exposure: str, path: str) ->
 def is_placeholder_url(user: str, password: str, host: str, line: str) -> bool:
     """A textbook connection address such as ``http://user:pass@myproxy:3128`` (issue #220).
 
-    Help text and comments show the shape of a credential URL with stand-in words. It takes two
-    signs: a stand-in user and password, a stand-in password or user on a stand-in host, or
-    either of those beside example wording. A real-looking password needs a stand-in host and
-    example wording both, so ``e.g. http://alice:Xk3v9@db.corp.net`` stays a finding.
+    Help text and comments show the shape of a credential URL with stand-in words. The password
+    must be a stand-in word (``password``, ``pass``) and one more sign must agree: a stand-in user,
+    a stand-in host or example wording on the line. A real-looking password is never a
+    placeholder here, whatever its user, host or the words around it.
     """
-    stand_in_password = password.casefold() in _PLACEHOLDER_PASSWORDS
-    stand_in_user = user.casefold() in _PLACEHOLDER_USERS
-    stand_in_host = _PLACEHOLDER_HOST.fullmatch(_host_name(host)) is not None
-    example = _EXAMPLE_WORDING.search(line) is not None
-    if stand_in_password and stand_in_user:
-        return True
-    if stand_in_host and (stand_in_password or stand_in_user):
-        return True
-    return example and (stand_in_password or stand_in_host)
+    if password.casefold() not in _PLACEHOLDER_PASSWORDS:
+        return False
+    return (
+        user.casefold() in _PLACEHOLDER_USERS
+        or _PLACEHOLDER_HOST.fullmatch(_host_name(host).rstrip(".,;:)]}")) is not None
+        or _EXAMPLE_WORDING.search(line) is not None
+    )
