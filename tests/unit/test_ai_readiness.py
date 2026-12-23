@@ -238,7 +238,7 @@ def test_scan_writes_section_to_json_markdown_and_html(tmp_path):
     output = tmp_path / "report"
     write_scan(root, output, report_sections=("ai-readiness",), vulnerability_mode=None)
     data = json.loads((output / "results.json").read_text())
-    assert data["ai_readiness_contract_version"] == "1.0"
+    assert data["ai_readiness_contract_version"] == "1.1"
     assert data["ai_readiness"]["grade"] == "A"
     status = {row["name"]: row for row in data["analyzers"]}["ai_readiness"]
     assert status["status"] == "completed" and "grade A" in status["message"]
