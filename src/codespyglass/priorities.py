@@ -22,7 +22,7 @@ from codespyglass.analyzers.osv_scanner import PackageLicense, Vulnerability
 from codespyglass.analyzers.package_licenses import DeclaredPackageLicense
 from codespyglass.analyzers.secret_corroboration import comparison_text
 from codespyglass.analyzers.secrets_crypto import secret_assessment, secret_basis
-from codespyglass.file_classification import counts_as_team_code
+from codespyglass.file_classification import counts_as_team_code, is_test_path
 
 # Code copied from upstream or produced by a generator (see the cryptography grading rule).
 UPSTREAM_ORIGINS = frozenset({"vendored", "generated"})
@@ -573,11 +573,15 @@ _CALLABLES = (
 def _callables(
     sources: Sequence[SourceAnalysis], findings: Sequence[Finding]
 ) -> list[PriorityAssessment]:
-    eligible = [
+    project = [
         source
         for source in _project_sources(sources)
         if source.metric_profile == "syntax-decisions-v1"
     ]
+    # Test suites are long, branchy and nested by design (table-driven cases, describe blocks):
+    # their functions stay in the function evidence but do not grade production code health.
+    eligible = [source for source in project if not is_test_path(source.path)]
+    tests_excluded = len(project) - len(eligible)
     excluded = len(sources) - len(_project_sources(sources))
     output = []
     for metric_id, title, raw_id, attribute, thresholds, review_limit, unit in _CALLABLES:
@@ -654,7 +658,12 @@ def _callables(
             )
         else:
             level = None
-            summary = "No applicable project-function measurement is available for this check."
+            summary = (
+                f"Only test files ({tests_excluded:,}) have function measurements; test suites "
+                "do not grade production code health."
+                if tests_excluded and not eligible
+                else "No applicable project-function measurement is available for this check."
+            )
             action = "Check language support, parser results and source scope. Files with no executable functions do not need a function-risk grade."
         output.append(
             _assessment(
@@ -665,7 +674,13 @@ def _callables(
                 action,
                 sorted(set(refs)),
                 f"{measured}/{applicable} applicable project-source files; {len(values)} function measurements. "
-                f"{excluded} generated/vendor/unknown-origin file(s) excluded from project-function priorities.",
+                f"{excluded} generated/vendor/unknown-origin file(s) excluded from project-function priorities."
+                + (
+                    f" {tests_excluded} test file(s) are not graded here (test-suite size and "
+                    "branching are not production-code health)."
+                    if tests_excluded
+                    else ""
+                ),
                 confidence="medium" if values else "unknown",
                 examples=examples,
             )

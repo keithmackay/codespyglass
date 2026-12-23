@@ -607,3 +607,40 @@ def test_function_summaries_explain_the_specific_problem_with_readable_numbers()
     assert _row("maintainability.nesting", language_analysis=[source]).summary == (
         "1 of 1 functions go more than 3 levels deep; deepest 6 levels."
     )
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["tests/hooks/hooks.test.js", "src/__tests__/app.ts", "pkg/server_test.go", "spec/a.spec.ts"],
+)
+def test_test_suites_do_not_grade_production_code_health(path):
+    """#153: a large, branchy test suite must not set the Code health headlines."""
+    production = _source(score=3, lines=12, nesting=1)
+    suite = _source(path=path, score=292, lines=900, nesting=9)
+    for metric_id in (
+        "maintainability.branching",
+        "maintainability.function_length",
+        "maintainability.nesting",
+    ):
+        row = _row(metric_id, language_analysis=[production, suite])
+        assert row.level == 5, metric_id
+        assert all(example.path != path for example in row.examples)
+        assert "1 test file(s) are not graded here" in row.coverage
+    only_tests = _row("maintainability.branching", language_analysis=[suite])
+    assert only_tests.level is None
+
+
+def test_production_complexity_still_grades_low_beside_tests():
+    row = _row(
+        "maintainability.branching",
+        language_analysis=[_source(score=292), _source(path="tests/a.test.js", score=1)],
+    )
+    assert row.level == 1 and row.examples[0].path == "src/main.ts"
+
+
+def test_test_only_scope_says_so():
+    row = _row(
+        "maintainability.branching",
+        language_analysis=[_source(path="tests/a.test.js", score=50)],
+    )
+    assert row.level is None and "Only test files (1)" in row.summary

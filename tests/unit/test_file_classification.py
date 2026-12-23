@@ -266,3 +266,23 @@ def test_test_data_names_outside_a_folder_segment_stay_team_code(path):
 def test_vendored_and_generated_rules_still_win_inside_test_data():
     assert classify_file(file("vendor/x/testdata/a.go", "Go", 3)).category == "third_party"
     assert classify_file(file("testdata/dist/out.min.css", loc=3)).category == "generated_build"
+
+
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [
+        ("src/Latest.java", False),
+        ("src/Contest.cs", False),
+        ("src/Attest.kt", False),
+        ("src/Fastest.java", False),
+        ("src/FooTest.java", True),
+        ("src/FooTests.cs", True),
+        ("src/Test.kt", True),
+        ("src/foo_Test.java", True),
+    ],
+)
+def test_test_class_suffix_needs_a_capital_test_word(path, expected):
+    """#153: production Latest.java must not be graded as a test file."""
+    from codespyglass.file_classification import is_test_path
+
+    assert is_test_path(path) is expected

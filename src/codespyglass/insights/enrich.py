@@ -10,7 +10,7 @@ from typing import Any
 
 from codespyglass.analyzers.secret_corroboration import corroborate, host_source
 from codespyglass.analyzers.secrets_crypto import secret_coverage_gaps
-from codespyglass.file_classification import counts_as_team_code
+from codespyglass.file_classification import counts_as_team_code, is_test_path
 from codespyglass.insights import llm
 from codespyglass.insights.brief import build_brief
 from codespyglass.insights.delivery import (
@@ -103,7 +103,9 @@ def _hotspots(
             "score": stat.recent_commits * metrics[path],
         }
         for path, stat in stats.items()
-        if stat.recent_commits >= min_commits and metrics.get(path, 0) >= min_score
+        if stat.recent_commits >= min_commits
+        and metrics.get(path, 0) >= min_score
+        and not is_test_path(path)  # an often-edited test suite is not a production hotspot
     ]
     return sorted(rows, key=lambda row: (-row["score"], row["path"]))[:12]
 

@@ -182,7 +182,7 @@ def _language_section(identifier: str, titles: dict[str, str]) -> list[str]:
         lines += [
             (
                 "Function metrics are graded from the highest value found in project source "
-                "(generated, vendored and unknown-origin files are excluded). A or B needs "
+                "(generated, vendored and unknown-origin files are excluded, and so are test files, whose functions stay in the function evidence but do not grade production code health). A or B needs "
                 "complete parsing of every applicable file."
             ),
             "",
@@ -867,7 +867,7 @@ def _flow_rules() -> list[SignalRule]:
             "Complex files are also the most frequently changed",
             3,
             lambda t: (
-                "At least one hotspot file: "
+                "At least one hotspot file (test files are not counted): "
                 f"{t.integer('hotspots.min_recent_commits')} or more commits in {_history(t)} "
                 f"and a function decision score of {t.integer('hotspots.min_decision_score')} or "
                 f"more. Fewer than {t.integer('hotspots.many_files')} such files."
