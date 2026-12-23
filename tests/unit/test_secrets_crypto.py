@@ -6,7 +6,7 @@ import hashlib
 import json
 import subprocess
 import uuid
-from dataclasses import replace
+from dataclasses import asdict, replace
 from pathlib import Path
 
 import pytest
@@ -83,7 +83,7 @@ def _commit(root: Path, message: str = "change") -> None:
 def test_catalogues_are_versioned_dated_and_every_rule_has_a_source():
     for name in ("secret-rules-v1.json", "crypto-rules-v1.json"):
         catalogue = load_catalogue(name)
-        assert catalogue.version == "1.0.0"
+        assert catalogue.version == ("1.1.0" if name.startswith("secret") else "1.0.0")
         assert len(catalogue.reviewed) == 10
         for rule in catalogue.data["rules"]:
             assert rule["source"].startswith("https://"), rule["id"]
@@ -179,6 +179,115 @@ def test_heuristics_cover_secret_named_literals_and_high_entropy_values():
         ("SECRET-HIGH-ENTROPY-001", 2),
     ]
     assert all(match.confidence == "heuristic" and match.live_looking for match in matches)
+
+
+@pytest.mark.parametrize(
+    ("line", "path"),
+    [
+        ('"key": "disk-usage-warning-level"', "src/a.json"),
+        ("key: 'archive-old-records-daily'", "src/a.ts"),
+        ('"contextKey": "orderMatchContextKey"', "src/a.json"),
+        ('dataKey="passRatePercentByRegion"', "src/a.jsx"),
+        ('"styleToken":"body-text-10"', "src/a.json"),
+        ('KEY_DRAFTS_PATCH = "key-drafts-patch-1234"', "src/a.py"),
+        ('"model_env_key": "JUDGE_MODEL_IDENTIFIER"', "src/a.json"),
+        (f'"key": "sum-{pseudo_random("sum", 32)}"', "web/package-lock.json"),
+    ],
+)
+def test_identifiers_and_lock_file_checksums_are_not_secret_candidates(line, path):
+    assert _scan(line, path) == []
+
+
+@pytest.mark.parametrize(
+    ("line", "path"),
+    [
+        ("ADMIN_PASSWORD: app-admin-password", "deploy/values.yaml"),
+        ('"serverKeySecret": "app-environment-key"', "deploy/values.json"),
+        ('"owner_token": "content"', "src/schema.json"),
+    ],
+)
+def test_names_of_secrets_are_listed_but_not_rated_live(line, path):
+    matches = _scan(line, path)
+    assert matches and not any(match.live_looking for match in matches)
+
+
+def test_random_values_need_a_secret_like_name_and_words_are_only_checked():
+    from codespyglass.analyzers.secret_values import is_word_structured
+
+    for seed in range(200):
+        value = pseudo_random(f"live-{seed}", 32)
+        assert not _scan(f'key = "{value}"')[0].live_looking
+        for name in ("storageKey", "signing_key_material"):
+            matches = _scan(f'{name} = "{value}"')
+            assert matches and matches[0].live_looking, (name, seed)
+        assert _scan(f'styleToken = "{value}"')[0].live_looking
+        digest = hashlib.sha256(value.encode()).hexdigest()
+        assert not is_word_structured(digest) and not is_word_structured(digest[:20])
+    (words,) = _scan('db_password = "correct-horse-battery"')
+    assert words.assessment == "named_like_secret" and not words.secret_name
+
+
+def test_headline_and_action_separate_confirmed_patterns_from_heuristics(tmp_path):
+    from codespyglass.insights.brief import build_brief
+
+    secrets = synthetic_secrets()
+    heuristic = {"src/a.py": f'db_password = "{secrets.password}"'}
+
+    def row(files, name):
+        section = _review(tmp_path / name, files).section
+        rows = build_priority_assessments(secrets_crypto=section)
+        return next(item for item in rows if item.metric_id == "security.exposed_secrets")
+
+    only = row(heuristic, "one")
+    guess = "; 1 random-looking value(s) under a secret-like name, to check"
+    assert only.summary.startswith("No confirmed credential was found" + guess)
+    assert only.level == 4 and only.action.startswith("Confirm privately whether each")
+    both = row({**heuristic, "src/b.py": f"token = '{secrets.github_token}'"}, "two")
+    assert both.summary.startswith("1 confirmed credential pattern(s)" + guess)
+    assert both.level < 3 and both.action.startswith("Rotate or revoke each confirmed")
+    assert both.examples[0].path == "src/b.py"
+    assert build_brief([asdict(only)])["risks"] == []
+    assert [a["title"] for a in build_brief([asdict(both)])["actions"]] == [
+        "Rotate exposed credentials and purge them from Git history"
+    ]
+
+
+def test_partial_secret_scans_are_named_in_the_brief_and_called_a_lower_bound(tmp_path):
+    from codespyglass.analyzers.secrets_crypto import secret_coverage_gaps
+    from codespyglass.insights.enrich import InsightOptions, build_insights
+
+    section = _review(
+        tmp_path, {"src/a.py": f"token = '{synthetic_secrets().github_token}'"}
+    ).section
+    assert secret_coverage_gaps(section) == []  # complete; history was not requested
+    section["secrets"]["working_tree"].update(
+        status="partial", files_scanned=1200, files_not_reached=4321
+    )
+    section["secrets"]["history"].update(
+        state="limit_reached", status="partial", commits_scanned=175, commits_available=14383
+    )
+    files = [{"path": "src/a.py", "lines": 1, "category": "source"}]
+    insights = build_insights(
+        tmp_path,
+        {"secrets_crypto_review": section, "files": files},
+        [],
+        InsightOptions(delivery=False),
+    )
+    notes = " ".join(insights["brief"]["unmeasured"])
+    assert "Secret scan of the working tree: Partial: 1,200 file(s) were checked; 4,321" in notes
+    assert "Secret scan of the Git history: 175 of 14,383 non-merge commit(s)" in notes
+    assert "--secret-history-commits" in notes
+    rows = build_priority_assessments(secrets_crypto=section)
+    summary = next(row.summary for row in rows if row.metric_id == "security.exposed_secrets")
+    assert summary.endswith("so these counts are a lower bound.")
+
+
+@pytest.mark.parametrize("state", ["disabled", "not_repository", "no_commits", "completed"])
+def test_history_that_was_not_wanted_or_is_complete_is_not_a_gap(state):
+    from codespyglass.analyzers.secrets_crypto import secret_coverage_gaps
+
+    review = {"secrets": {"working_tree": {"status": "completed"}, "history": {"state": state}}}
+    assert secret_coverage_gaps(review) == []
 
 
 def test_env_style_rule_only_applies_to_configuration_files():
@@ -527,12 +636,39 @@ def _levels(section) -> dict[str, int | None]:
     }
 
 
+@pytest.mark.parametrize(
+    ("counts", "expected"),
+    [
+        (
+            {"total": 2302, "live_looking": 817, "live_looking_confirmed": 700,
+             "named_like_secret": 1400, "development_default": 5, "placeholder_or_test": 80},
+            ("700 confirmed credential pattern(s); 117 random-looking value(s) under a "
+            "secret-like name, to check; 1400 value(s) named like a secret, to check; 5 development "
+            "default(s); 80 in tests or examples, or a placeholder (the 500 highest-priority "
+            "are listed)."),
+        ),
+        (None, "500 confirmed credential pattern(s)."),
+        ({"total": True, "live_looking": 1}, "500 confirmed credential pattern(s)."),
+    ],
+)  # fmt: skip
+def test_secret_summary_uses_complete_counts_not_the_capped_rows(tmp_path, counts, expected):
+    section = _review(
+        tmp_path, {"src/a.py": f"token = '{synthetic_secrets().github_token}'"}
+    ).section
+    secrets = section["secrets"]
+    secrets["findings"] = secrets["findings"][:1] * 500
+    secrets["counts"] = counts
+    rows = build_priority_assessments(secrets_crypto=section)
+    summary = next(row.summary for row in rows if row.metric_id == "security.exposed_secrets")
+    assert summary.startswith(expected)
+
+
 def test_priority_levels_follow_the_rubric(tmp_path):
     secrets = synthetic_secrets()
     cases = [
         ({"src/a.py": f"k = '{secrets.aws_key_id}'\n"}, 1),
         ({"src/a.py": f"k = '{secrets.github_token}'\n"}, 2),
-        ({"src/a.py": f"password = '{secrets.password}'\n"}, 3),
+        ({"src/a.py": f"password = '{secrets.password}'\n"}, 4),
         ({"tests/test_a.py": f"k = '{secrets.github_token}'\n"}, 4),
         ({"src/a.py": "x = 1\n"}, 4),  # clean tree, but history was not scanned
     ]
@@ -605,7 +741,8 @@ def test_findings_evidence_is_capped_and_values_absent(tmp_path):
     assert len(finding.evidence) == 50
     assert "30 further location(s)" in finding.limitations[0]
     assert token not in json.dumps([vars(item) for item in finding.evidence])
-    assert len(review.section["secrets"]["findings"]) == 80
+    (row,) = review.section["secrets"]["findings"]  # one credential, however often it is used
+    assert row["location_count"] == 80 and len(row["locations"]) == 20
 
 
 def test_history_result_status_mapping_covers_every_state():

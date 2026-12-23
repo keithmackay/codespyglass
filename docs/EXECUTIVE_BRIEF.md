@@ -53,7 +53,9 @@ The security tile includes the local secret and cryptography review: `security.e
 (a live-looking private key or cloud credential is Must fix, the worst level, and the tile takes
 its worst signal)
 and `security.cryptography` (quantum-vulnerable public-key use alone stays at "Improve for best
-practice"). Their fix items read "Rotate exposed credentials and purge them from Git history" and
+practice"). Their fix items read "Rotate exposed credentials and purge them from Git history" (or, without a
+confirmed high or critical pattern, "Check the possible secrets and move any real one to a secret store", at a lower priority and
+without advice to rewrite history) and
 "Replace weak cryptography and plan the post-quantum migration". The brief, like the rest of the
 report, shows file and line locations only, never a credential value. What is read and stored is
 listed in [PRIVACY.md](PRIVACY.md#secrets-and-cryptography-review); the rules and states are in
@@ -765,7 +767,7 @@ groups after it are `unavailable`, each naming the limit (see "Windows and the r
 | **Contents (Read)** | `repo` for private repositories | Recommended optional | published releases and default-branch commit history for the checks above | none noted | yes |
 | **Dependabot alerts (Read)** | `repo` or `security_events` (`public_repo` for public repositories) | Recommended optional | whether Dependabot alerts are on, and open alert counts by severity and age | none noted | yes |
 | **Code scanning alerts (Read)** | `repo` or `security_events` (`public_repo` for public repositories) | Optional | whether code scanning is set up, and open alert counts by severity and age | free on public repositories; private ones need GitHub Code Security | yes |
-| **Secret scanning alerts (Read)** | `repo` or `security_events` | Optional | whether secret scanning is on, and the open alert count (never the secret) | repository admin or security manager; private repositories need GitHub Secret Protection | yes |
+| **Secret scanning alerts (Read)** | `repo` or `security_events` | Optional | whether secret scanning is on, the open alert count and the path and line of each open alert (never the secret) | repository admin or security manager; private repositories need GitHub Secret Protection | yes |
 | **Deployments (Read)** | `repo` or `repo_deployment` | Optional | deployment records per day and environment count, as a cadence estimate | none noted | yes |
 | **Administration (Read)** | `repo` plus the repository admin role | Optional | classic branch-protection details (admin bypass, required reviews), log retention, push protection and Dependabot security updates settings | repository admin; without it CodeSpyglass still reads rulesets and required checks | yes |
 | **Projects (Read)** | `read:project` (add with `gh auth refresh -s read:project`) | Optional | linked project boards: item counts by status group and type, items without a status, oldest not-done item, done items in 90 days, stale not-done items, open issues on a board | not in the GitHub CLI's default scopes (verified live 2026-12-17 on a classic token with `read:project`, user-owned project); fine-grained tokens list Projects for organizations only, so user-owned projects need a classic token | yes |

@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import sys
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
-from codespyglass.file_classification import counts_as_team_code
+from codespyglass.analyzers.secret_corroboration import corroborate, host_source
+from codespyglass.analyzers.secrets_crypto import secret_coverage_gaps
+from codespyglass.file_classification import counts_as_team_code, is_test_path
 from codespyglass.insights import llm
 from codespyglass.insights.brief import build_brief
 from codespyglass.insights.delivery import (
@@ -38,7 +40,7 @@ from codespyglass.insights.module_graph import (
     collect_imports,
 )
 from codespyglass.insights.thresholds import Thresholds, default_thresholds
-from codespyglass.priorities import CI_PATH_MARKERS
+from codespyglass.priorities import CI_PATH_MARKERS, NOT_REQUESTED, exposed_secrets
 from codespyglass.sql_dialect_inference import brief_coverage_gaps
 
 CONTRACT_VERSION = "1.0"
@@ -99,7 +101,9 @@ def _hotspots(
             "score": stat.recent_commits * metrics[path],
         }
         for path, stat in stats.items()
-        if stat.recent_commits >= min_commits and metrics.get(path, 0) >= min_score
+        if stat.recent_commits >= min_commits
+        and metrics.get(path, 0) >= min_score
+        and not is_test_path(path)  # an often-edited test suite is not a production hotspot
     ]
     return sorted(rows, key=lambda row: (-row["score"], row["path"]))[:12]
 
@@ -196,6 +200,24 @@ def _annotate_advisory_action(brief: dict[str, Any], usage: Mapping[str, Any]) -
             row["examples"] = responsible_examples(usage) or row.get("examples") or []
 
 
+def _priorities_with_host_evidence(
+    payload: Mapping[str, Any], hosted: Mapping[str, Any]
+) -> list[Mapping[str, Any]]:
+    """The rated metrics, with the secrets row restated once the host's alerts are known."""
+    rows: list[Mapping[str, Any]] = list(payload.get("priority_assessments") or [])
+    section, host = payload.get("secrets_crypto_review"), host_source(hosted)
+    if host is None or not isinstance(section, Mapping):
+        return rows
+    corroborate(section, [host])
+    fresh = exposed_secrets(section)
+    return [
+        asdict(fresh)
+        if row.get("metric_id") == fresh.metric_id and row.get("coverage") != NOT_REQUESTED
+        else row
+        for row in rows
+    ]
+
+
 def build_insights(
     root: Path,
     payload: Mapping[str, Any],
@@ -268,6 +290,10 @@ def build_insights(
         ).items()
     }
     hotspots = _hotspots(metrics, collection.file_stats, thresholds)
+    payload = {
+        **payload,
+        "priority_assessments": _priorities_with_host_evidence(payload, hosted),
+    }
     knowledge = _knowledge(graph, thresholds)
     hidden = _hidden_coupling(collection.report.get("co_change") or [], assignments, graph)
     brief = build_brief(
@@ -280,7 +306,10 @@ def build_insights(
         hidden_coupling=hidden,
         thresholds=thresholds,
         external_tool_runs=payload.get("external_tool_runs") or (),
-        coverage_gaps=brief_coverage_gaps(payload.get("scope") or {}),
+        coverage_gaps=[
+            *brief_coverage_gaps(payload.get("scope") or {}),
+            *secret_coverage_gaps(payload.get("secrets_crypto_review")),
+        ],
     )
     _annotate_advisory_action(brief, usage)
     model = llm.not_requested()

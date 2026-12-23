@@ -34,6 +34,21 @@ from codespyglass.analyzers.review_rules import (
     read_text_file,
     shannon_entropy,
 )
+from codespyglass.analyzers.secret_values import (
+    cannot_be_secret,
+    host_exposure,
+    is_comment_line,
+    is_default_connection,
+    is_development_default,
+    is_file_checksum,
+    is_identifier,
+    is_lock_file,
+    is_pattern_or_grammar,
+    is_random_value,
+    is_secret_like_name,
+    names_a_secret,
+    value_parts,
+)
 from codespyglass.git_stream import git_command, git_environment
 
 SECRET_CATALOGUE = "secret-rules-v1.json"
@@ -45,10 +60,6 @@ MAX_MATCHES_COLLECTED = 5_000
 _HISTORY_CHUNK_LINES = 5_000
 _UUID = re.compile(r"(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 _HUNK = re.compile(r"^@@ -\S+ \+(\d+)")
-_FILE_NAME_VALUE = re.compile(
-    r"(?i)^[\w.-]+\.(?:json|ya?ml|toml|txt|md|py|js|ts|pem|key|crt|cfg|ini|xml|html?|csv|lock|env|sh)$"
-)
-
 HistoryState = Literal[
     "completed",
     "no_commits",
@@ -75,6 +86,14 @@ HISTORY_STATE_STATUS: dict[str, Literal["completed", "partial", "skipped", "fail
     "not_requested": "skipped",
     "failed": "failed",
 }
+
+
+# Positive evidence that a value is a credential. The name of a setting is never enough.
+BASIS_FORMAT = "provider_format"
+BASIS_KEY_BLOCK = "key_block"
+BASIS_CONNECTION = "connection_password"
+BASIS_RANDOM = "random_value"
+BASIS_NAME = "name_only"
 
 
 @dataclass(frozen=True)
@@ -118,10 +137,25 @@ class SecretMatch:
     likely_placeholder: bool
     test_or_example: bool
     commit: str | None = None
+    secret_name: bool = False  # the value names a secret kept elsewhere, or is an identifier
+    basis: str = BASIS_NAME  # what the row rests on: positive evidence, or the name alone
+    development_default: bool = False  # a stock, local or test value that protects nothing
+    exposure: str | None = None  # connection passwords: local, internal or public host
+
+    @property
+    def assessment(self) -> str:
+        """The one class a row is counted in. Only ``credential`` is live-looking."""
+        if self.test_or_example:
+            return "test_or_example"
+        if self.likely_placeholder:
+            return "placeholder"
+        if self.development_default:
+            return "development_default"
+        return "named_like_secret" if self.basis == BASIS_NAME else "credential"
 
     @property
     def live_looking(self) -> bool:
-        return not (self.likely_placeholder or self.test_or_example)
+        return self.assessment == "credential"
 
 
 @dataclass
@@ -233,7 +267,31 @@ def _normalized_name(value: str) -> str:
     return re.sub(r"[^a-z0-9]", "", value.casefold())
 
 
-def _accept_value(rule: SecretRule, match: re.Match[str], value: str, rules: SecretRules) -> bool:
+_PASSWORD_WORDS = ("pass", "pwd", "cred")
+_SECRET_WORDS = ("secret", "token", "private", "auth")
+_STYLE_WORDS = frozenset({"style", "design", "theme", "color", "colour", "css", "font", "spacing"})
+
+
+def _is_style_token(name: str) -> bool:
+    """``styleToken`` and ``color_token`` are design tokens, not credentials."""
+    parts = [part.casefold() for part in value_parts(name)]
+    return len(parts) > 1 and parts[-1] == "token" and parts[-2] in _STYLE_WORDS
+
+
+def _names_not_holds_a_secret(rule: SecretRule, name: str, value: str) -> bool:
+    """Heuristic rows whose value is a name: kept, but not rated live-looking."""
+    if rule.confidence != "heuristic":
+        return False
+    if names_a_secret(value):
+        return True
+    if any(word in name for word in _PASSWORD_WORDS):
+        return False  # people do choose words as passwords
+    return is_identifier(value)
+
+
+def _accept_value(
+    rule: SecretRule, match: re.Match[str], value: str, rules: SecretRules, path: str
+) -> bool:
     if is_reference_value(value):
         return False
     if "name" in rule.regex.groupindex:
@@ -242,18 +300,67 @@ def _accept_value(rule: SecretRule, match: re.Match[str], value: str, rules: Sec
             return False
         if _normalized_name(value) == _normalized_name(name):
             return False
+        if (
+            rule.confidence == "heuristic"
+            and rule.min_entropy is None
+            and _is_style_token(match.group("name") or "")
+        ):
+            return False
+        if (
+            rule.min_entropy is not None
+            and not any(word in name for word in (*_PASSWORD_WORDS, *_SECRET_WORDS))
+            and is_identifier(value)
+        ):
+            return False  # "key": "disk-usage-warning" is a dictionary key or registry id
+        before = match.string[max(match.start() - 1, 0) : match.start()]
+        if rule.confidence == "heuristic" and is_file_checksum(name, before, value):
+            return False
     if rule.confidence == "heuristic" and (
         value.casefold() in rules.common_values
-        or _FILE_NAME_VALUE.match(value)
+        or cannot_be_secret(value, path)
         or ("{" in value and "}" in value)
     ):
         return False
     if rule.min_entropy is not None:
-        if _UUID.match(value) or value.startswith(("http:", "https:")):
+        if _UUID.match(value):
             return False
         if shannon_entropy(value) < rule.min_entropy:
             return False
     return True
+
+
+_CONNECTION_USER = re.compile(r"(?i)\b(?:user id|userid|uid|username|user)\s{0,3}=\s{0,3}([^;]+)")
+
+
+@dataclass(frozen=True)
+class _Evidence:
+    basis: str
+    development_default: bool = False
+    exposure: str | None = None
+
+
+def _evidence(rule: SecretRule, match: re.Match[str], value: str, path: str) -> _Evidence | None:
+    """What makes this match a credential, or None when it describes one (a pattern)."""
+    groups = match.groupdict()
+    if rule.category == "private_key":
+        return _Evidence(BASIS_KEY_BLOCK)
+    if rule.category == "connection_string":
+        user = groups.get("user") or ""
+        if not user:
+            named = _CONNECTION_USER.search(match.group(0))
+            user = named.group(1).strip() if named else ""
+        if is_pattern_or_grammar(value, user):
+            return None
+        exposure = host_exposure(groups.get("host") or "", path)
+        return _Evidence(
+            BASIS_CONNECTION, is_default_connection(user, value, exposure, path), exposure
+        )
+    if rule.confidence == "confirmed_pattern":
+        return _Evidence(BASIS_FORMAT)
+    name = groups.get("name") or ""
+    default = is_development_default(name, value, path)
+    random = is_random_value(value) and is_secret_like_name(name) and not names_a_secret(value)
+    return _Evidence(BASIS_RANDOM if random else BASIS_NAME, default)
 
 
 def scan_secret_lines(
@@ -280,6 +387,8 @@ def scan_secret_lines(
         if rule.path_regex is not None and not rule.path_regex.search(path):
             continue
         heuristic = rule.confidence == "heuristic"
+        if heuristic and is_lock_file(path):
+            continue  # package names, versions and checksums
         for match in rule.regex.finditer(text):
             position = index.position(match.start())
             if heuristic and (position in confirmed_positions or position in heuristic_positions):
@@ -287,16 +396,26 @@ def scan_secret_lines(
             if (position, rule.id) in found:
                 continue
             value = match.group("value") if "value" in rule.regex.groupindex else match.group(0)
-            if value is None or not _accept_value(rule, match, value, rules):
+            if value is None or not _accept_value(rule, match, value, rules, path):
+                continue
+            evidence = _evidence(rule, match, value, path)
+            if evidence is None:
+                continue
+            if evidence.basis == BASIS_NAME and is_comment_line(lines[position]):
                 continue
             following = list(lines[position + 1 : position + 1 + rule.following_lines])
+            reference = False
             if rule.following_lines:
                 body = "".join(part.strip() for part in following)
                 placeholder = not body or looks_like_placeholder(body, rules.placeholder_markers)
                 fingerprint_value = body or match.group(0)
             else:
                 judged = match.group(0) if rule.placeholder_scope == "match" else value
+                name = match.group("name") if "name" in rule.regex.groupindex else ""
                 placeholder = looks_like_placeholder(judged, rules.placeholder_markers)
+                reference = not placeholder and _names_not_holds_a_secret(
+                    rule, (name or "").casefold(), value
+                )
                 fingerprint_value = value
             found[(position, rule.id)] = SecretMatch(
                 rule_id=rule.id,
@@ -311,6 +430,10 @@ def scan_secret_lines(
                 likely_placeholder=placeholder,
                 test_or_example=test_path,
                 commit=commit,
+                secret_name=reference,
+                basis=evidence.basis,
+                development_default=evidence.development_default,
+                exposure=evidence.exposure,
             )
             (heuristic_positions if heuristic else confirmed_positions).add(position)
     return sorted(found.values(), key=lambda item: (item.line or 0, item.rule_id))
