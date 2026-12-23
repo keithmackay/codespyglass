@@ -257,7 +257,9 @@ def _pipeline_rules() -> list[SignalRule]:
         "Azure DevOps branch policies (Code Read) or GitHub rulesets and branch protection "
         "(Metadata Read; classic-protection details need Administration Read). Share of scanned "
         "hosted repositories in which the local scan found source files; only enabled, blocking "
-        "policies or active rules covering the default branch count."
+        "policies or active rules covering the default branch count. A protected GitHub "
+        "default branch whose classic-protection details the token cannot read is left out "
+        "of the share: its settings are unknown, not missing."
     )
     runs = (
         "Azure DevOps pipelines (Build Read) or GitHub Actions workflows (Actions Read). Share "

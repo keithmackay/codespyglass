@@ -929,7 +929,8 @@ def _branch_policies(state: _Repository) -> tuple[dict[str, Any], str | None]:
                 classic_state = "not_permitted"
                 note = (
                     "Classic branch-protection details need Administration (Read) (repository "
-                    "admin); only rulesets and the required status checks are counted."
+                    "admin); only rulesets and the required status checks were read, so the "
+                    "default branch is left out of the merge-gate grade."
                 )
             else:
                 raise
@@ -940,6 +941,8 @@ def _branch_policies(state: _Repository) -> tuple[dict[str, Any], str | None]:
             if isinstance(checks, dict) and (checks.get("contexts") or checks.get("checks")):
                 rules["build"] = True
     gates = _merge(rules, classic)
+    # A protected branch whose classic settings cannot be read is unknown, not ungated.
+    gates["classic_not_permitted"] = classic_state == "not_permitted"
     gates.setdefault("admins_enforced", None)
     if classic is not None:
         gates["admins_enforced"] = classic["admins_enforced"]

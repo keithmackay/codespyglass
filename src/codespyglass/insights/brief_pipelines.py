@@ -171,7 +171,12 @@ _GATE_SETTINGS = {
 
 
 def _merge_gate_signal(hosted: Mapping[str, Any] | None, t: Thresholds) -> list[Signal]:
-    rows = _evidence(hosted, "merge_gates")
+    measured = _evidence(hosted, "merge_gates")
+    # GitHub marks a protected branch whose classic protection needs admin to read: its
+    # settings are unknown, so it is left out of the grade, whether its rulesets look
+    # complete or not (keeping only complete ones would bias the share upward).
+    rows = [(row, gates) for row, gates in measured if not gates.get("classic_not_permitted")]
+    unreadable = len(measured) - len(rows)
     if not rows:
         return []
     provider = _provider([row for row, _ in rows])
@@ -186,6 +191,12 @@ def _merge_gate_signal(hosted: Mapping[str, Any] | None, t: Thresholds) -> list[
         f"{_who(provider)} repositories with code and a reviewer in {reviewers}. These are "
         f"{_GATE_SETTINGS[provider]}; they show what {_who(provider)} enforces, not how people "
         "behave."
+        + (
+            f" {unreadable} more protected GitHub default branch(es) are not counted: their "
+            "classic branch-protection settings need repository admin to read."
+            if unreadable
+            else ""
+        )
     )
     target = (
         f"At least {_share(best)} of repositories with code require both a passing build and "
@@ -1209,6 +1220,20 @@ def _github_gate_tile(found: Found, many: bool) -> dict[str, Any]:
         "not_permitted": "classic protection details need repository admin",
     }.get(str(result.get("classic_protection")), "classic protection unknown")
     admins = gates.get("admins_enforced")
+    if gates.get("classic_not_permitted"):
+        return _tile(
+            "gh-merge-gates",
+            "Merge gates",
+            "Protected; settings not readable",
+            _prefix(found.label, many)
+            + f"The default branch is protected, with {result.get('ruleset_rules', 0)} active "
+            "ruleset rule(s)"
+            + (f"; visible requirements: {', '.join(required)}" if required else "")
+            + ". Its classic branch-protection settings need repository admin to read, so "
+            "the full set of required checks and reviews is unknown and not graded.",
+            "neutral",
+            "measured",
+        )
     return _tile(
         "gh-merge-gates",
         "Merge gates",
