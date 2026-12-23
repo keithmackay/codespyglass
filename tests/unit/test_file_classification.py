@@ -139,7 +139,8 @@ def test_unbounded_or_outside_paths_are_kept_unrecognized_without_io(path):
 def test_categories_partition_all_files_and_reconcile_loc_bytes_and_denominators():
     items = [
         file("src/main.py", "Python", 20),
-        file("settings.json", loc=10),
+        file("settings.json", loc=6),
+        file("locales/en.json", loc=4),
         file("package-lock.json", loc=30),
         file("README.md", loc=5),
         file("obj/project.assets.json", loc=15),

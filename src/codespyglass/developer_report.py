@@ -22,6 +22,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from codespyglass.analyzers.inventory import FileInventory
+from codespyglass.analyzers.notebook import is_notebook_path
 from codespyglass.developer_rework import (
     DEFAULT_WINDOW_DAYS,
     RepositoryTarget,
@@ -1164,7 +1165,7 @@ def _collect_rework(
             language = None
             if safe is not None and not accumulator.excluded(safe) and counts_as_team_code(safe):
                 selected = classify_file(FileInventory(safe, detect_language(safe), 0, 0, 0, 0))
-                if selected.category == "source_code":
+                if selected.category == "source_code" and not is_notebook_path(safe):
                     language = selected.file_format
             languages[path] = language
         return languages[path]
