@@ -7,7 +7,8 @@ import re
 
 LINE_UNITS_NOTE = (
     "Line counts use rounded thousands (k); positive counts below one thousand "
-    "show <1k. Exact measurements remain in the data files."
+    "show <1k. Single-function lengths are exact. Exact measurements remain in the "
+    "data files."
 )
 
 
@@ -39,10 +40,14 @@ function formatKloc(value) {
 # This applies only to raw, human-facing prose before HTML escaping. It is not an
 # HTML/document rewrite: filenames, source coordinates, versions and percentages
 # are not numeric line-count tokens, and rubric criteria deliberately skip it.
+# The length of one function is not a size count: the review limit is 50 lines, so
+# rounding it to thousands would hide the difference between 60 and 950. The
+# priority wording "function spans N lines" and "N physical lines; review target
+# is ..." keeps its exact count.
 _NUMBER = r"[+-]?(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.[0-9]+)?"
 _LINE_COUNT = re.compile(
-    rf"(?<![\w./:%-])(?P<count>{_NUMBER}(?:\s*/\s*{_NUMBER})?)"
-    r"(?P<space>\s+)(?P<unit>(?:(?:nonblank|blank|physical|source[- ]code|text|code|comment|total)\s+){0,3}lines\b|LOC\b|SLOC\b)(?![\w/\\]|\.[\w])",
+    rf"(?<![\w./:%-])(?<!function spans )(?<![0-9],)(?P<count>{_NUMBER}(?:\s*/\s*{_NUMBER})?)"
+    r"(?P<space>\s+)(?P<unit>(?:(?:nonblank|blank|physical|source[- ]code|text|code|comment|total)\s+){0,3}lines\b|LOC\b|SLOC\b)(?![\w/\\]|\.[\w]|;\s*review target\b)",
     flags=re.IGNORECASE,
 )
 

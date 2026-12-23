@@ -106,3 +106,37 @@ def test_compound_line_units_and_per_thousand_values_are_not_confused():
         format_line_prose("12345 nonblank physical lines and 100 files")
         == "12k nonblank physical lines and 100 files"
     )
+
+
+def test_function_lengths_in_priority_prose_stay_exact():
+    summary = "The longest function spans 243 lines; 67 of 987 measured functions exceed 50."
+    assert format_line_prose(summary) == summary
+    assert format_line_prose("The longest function spans 4,256 lines; 1 of 2 exceed 50.") == (
+        "The longest function spans 4,256 lines; 1 of 2 exceed 50."
+    )
+    detail = "950 physical lines; review target is 50 or fewer."
+    assert format_line_prose(detail) == detail
+    # Repository size counts in the same sentence are still rounded.
+    assert format_line_prose("The project spans 12,345 lines; 950 physical lines.") == (
+        "The project spans 12k lines; <1k physical lines."
+    )
+
+
+def test_longest_function_columns_show_exact_lengths():
+    from codespyglass.renderers.evidence_explorer import render_evidence_explorer
+    from codespyglass.renderers.markdown import _metric_text
+    from codespyglass.renderers.system_sections import _score_cell
+
+    row = {"function_length_max": 243, "priority_assessments": []}
+    assert _metric_text(row, "function_length_max") == "243"
+    assert _metric_text({"function_length_max": 4256}, "function_length_max") == "4,256"
+    assert "243" in _score_cell(
+        row, "maintainability.function_length", "function_length_max", str, None
+    )
+    assert "<1k" not in _score_cell(
+        row, "maintainability.function_length", "function_length_max", str, None
+    )
+    page = render_evidence_explorer("{}")
+    assert "scalar(r.function_length_max)" in page
+    assert "formatKloc(r.function_length_max)" not in page
+    assert "'function_length_max','lines'" not in page
