@@ -110,6 +110,44 @@ def test_binary_flag_is_separate_from_extension_and_does_not_mutate_inventory():
     }
 
 
+@pytest.mark.parametrize(
+    ("path", "file_format"),
+    [
+        ("examples/models/ifc/rac_advanced_sample_project.ifc", "IFC building model"),
+        ("examples/models/gltf/Horse.gltf", "glTF 3D model"),
+        ("examples/models/gltf/Horse.glb", "glTF binary 3D model"),
+        ("examples/models/collada/elf.dae", "COLLADA 3D model"),
+        ("examples/models/stl/ascii/slotted_disk.stl", "STL 3D model"),
+        ("examples/models/ply/ascii/dolphins.ply", "PLY 3D model"),
+        ("examples/models/fbx/Samba Dancing.fbx", "FBX 3D model"),
+        ("examples/models/vrml/house.wrl", "VRML 3D model"),
+        ("examples/models/ldraw/car.mpd", "LDraw model or DASH manifest"),
+        ("examples/models/obj/male02/male02.mtl", "Wavefront material"),
+        ("examples/models/gcode/benchy.gcode", "G-code toolpath"),
+        ("examples/luts/Bourbon 64.CUBE", "Color lookup table"),
+        ("examples/luts/Presetpro-Cinematic.3dl", "Color lookup table"),
+        ("examples/luts/Cubicle 99.csp", "Color lookup table"),
+    ],
+)
+def test_text_3d_model_cad_and_lut_files_are_assets_not_unrecognized(path, file_format):
+    # Text meshes and LUTs carry huge line counts but are scene data, not code (#209).
+    selected = classify_file(file(path, loc=50_000))
+    assert (selected.category, selected.file_format) == ("assets_binary", file_format)
+
+
+def test_text_obj_is_a_wavefront_mesh_and_binary_obj_stays_an_object_file():
+    mesh = classify_file(file("examples/models/obj/cerberus/Cerberus.obj", loc=70_271))
+    assert (mesh.category, mesh.file_format) == ("assets_binary", "Wavefront OBJ mesh")
+    compiled = classify_file(file("native/lib/helper.obj", loc=0, binary=True))
+    assert (compiled.category, compiled.file_format) == ("assets_binary", "Object file")
+
+
+def test_asset_extension_wins_over_an_inventory_language_label():
+    # An inventory that tags COLLADA as XML must not turn the mesh into configuration.
+    selected = classify_file(file("models/elf.dae", "XML"))
+    assert (selected.category, selected.file_format) == ("assets_binary", "COLLADA 3D model")
+
+
 def test_known_inventory_language_stays_raw_while_unknown_formats_gain_descriptions():
     item = file("src/main.c", "C/C++")
     assert classify_file(item).file_format == "C/C++"
