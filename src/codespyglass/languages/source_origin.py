@@ -34,8 +34,9 @@ ROOT_DEPS_REASON = (
 # lives under that name too.
 _GENERATED_DIRECTORIES = {"_generated", "__generated__"}
 # ``<name>.gen.<ext>`` (TanStack Router's ``routeTree.gen.ts``, ``schema.gen.ts``,
-# ``*.gen.go``), optionally with a second extension such as ``.d.ts``.
-_GEN_FILENAME = re.compile(r"[^.].*\.gen\.[a-z0-9]+(?:\.[a-z0-9]+)?")
+# ``*.gen.go``), or a TypeScript declaration ``<name>.gen.d.ts``. Other double
+# extensions (``client.gen.test.ts``) stay project.
+_GEN_FILENAME = re.compile(r"[^.].*\.gen\.(?:d\.[cm]?ts|[a-z0-9]+)")
 _AUTHOR_DIRECTORIES = {"src", "source", "test", "tests", "spec", "specs"}
 DECLARED_VENDORED_REASON = "Declared vendored path (--vendored)."
 # Relative globs the user declared as vendored upstream copies, for the scan in progress.
@@ -165,7 +166,10 @@ def classify_source_origin(path: str) -> tuple[SourceOrigin, str | None]:
     ):
         return "generated", "Conventional generated-code filename."
     if any(part in _GENERATED_DIRECTORIES for part in directories):
-        return "generated", "Conventional code-generator output directory (_generated/)."
+        return (
+            "generated",
+            "Conventional code-generator output directory (_generated/ or __generated__/).",
+        )
     if _GEN_FILENAME.fullmatch(filename):
         return "generated", "Conventional generated-code filename (*.gen.<ext>)."
     if relative.suffix.lower() in _SCRIPT_SUFFIXES:

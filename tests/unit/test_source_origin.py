@@ -67,6 +67,8 @@ def test_explicit_generated_and_vendor_paths_have_explainable_labels(path, expec
         "src/schema.gen",
         "src/my_generated_helpers.ts",
         "src/_generated.ts",
+        "src/client.gen.test.ts",
+        "src/my.gen.config.ts",
         "",
     ],
 )
