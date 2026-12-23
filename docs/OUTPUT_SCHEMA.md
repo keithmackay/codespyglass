@@ -243,7 +243,11 @@ rules, not verified authorship or runtime use.
 get a `<format> localization catalog` file format, so they form their own row in
 the language breakdown. JavaScript named `*.bundle.js`, or `*-bundle.js` in a `static`, `public`
 or `wwwroot` folder, is generated bundler output, like `*.min.js`. The classifier never reads source
-contents. Raw file/LOC/byte totals are preserved, including zero-line binaries.
+contents. Test snapshots (any file under a `__snapshots__` folder, and text
+`.snap`, `.snap.new` and `.snapshot` files from Jest, Vitest, Insta or turbopack) are
+`generated_build` with the format `Test snapshot` (issue #199), so they leave source-code
+LOC and no longer read as `Unrecognized`; the headline nonblank-line total still counts
+every text file. Raw file/LOC/byte totals are preserved, including zero-line binaries.
 
 ML tokenizer tables are the one content-based rule, and it is decided while the
 inventory counts lines. A file is a tokenizer table when its name is a known

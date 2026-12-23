@@ -362,3 +362,28 @@ def test_test_class_suffix_needs_a_capital_test_word(path, expected):
     from codespyglass.file_classification import is_test_path
 
     assert is_test_path(path) is expected
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "packages/excalidraw/tests/__snapshots__/history.test.tsx.snap",
+        "src/__snapshots__/Button.test.js.snap",
+        "crates/parser/tests/snapshots/parser__expr.snap",
+        "crates/parser/tests/snapshots/parser__expr.snap.new",
+        "turbopack/tests/analyzer/graph/react-dom/resolved-effects.snapshot",
+        "web/__snapshots__/page.html",
+    ],
+)
+def test_test_snapshots_are_generated_not_unrecognized_source(path):
+    """#199: 51,685 snapshot lines read as `Unrecognized`, the #2 format on excalidraw."""
+    result = classify_file(file(path, loc=23_420))
+    assert result.category == "generated_build"
+    assert result.file_format == "Test snapshot"
+    assert "Test snapshot" in result.basis
+
+
+def test_a_binary_snap_package_is_not_a_test_snapshot():
+    assert classify_file(file("dist/app_1.0_amd64.snap", binary=True)).file_format != (
+        "Test snapshot"
+    )
