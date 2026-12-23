@@ -597,3 +597,11 @@ def test_production_complexity_still_grades_low_beside_tests():
         language_analysis=[_source(score=292), _source(path="tests/a.test.js", score=1)],
     )
     assert row.level == 1 and row.examples[0].path == "src/main.ts"
+
+
+def test_test_only_scope_says_so():
+    row = _row(
+        "maintainability.branching",
+        language_analysis=[_source(path="tests/a.test.js", score=50)],
+    )
+    assert row.level is None and "Only test files (1)" in row.summary

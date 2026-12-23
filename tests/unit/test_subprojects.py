@@ -229,3 +229,23 @@ def test_purpose_categories_and_format_rows_partition_every_nested_scope():
         assert sum(row["loc"] for row in scope["languages"]) == scope["loc"]
     unknown = next(row for row in composition["categories"] if row["category"] == "unknown")
     assert unknown["files"] == 1 and unknown["loc"] == 5
+
+
+def test_language_metric_maxima_leave_test_files_out_like_the_grade():
+    """#153: the per-language max sits beside the Code health badge, so it uses its scope."""
+    branchy = (
+        b"def t(a):\n"
+        + b"".join(f"    if a == {i}:\n        return {i}\n".encode() for i in range(30))
+        + b"    return 0\n"
+    )
+    production = analyze_source(
+        "python", b"def f(a):\n    if a:\n        return 1\n    return 0\n", ".py", "src/a.py"
+    )
+    suite = analyze_source("python", branchy, ".py", "tests/test_a.py")
+    report = build_project_composition(
+        [_file(production.path), _file(suite.path)], language_analysis=[production, suite]
+    )
+    (python,) = report["language_metrics"]
+    assert python["project_files_total"] == 2
+    assert python["branching_max"] == 2 and python["functions_above_branching_limit"] == 0
+    assert python["test_files_not_graded"] == 1

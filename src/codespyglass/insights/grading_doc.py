@@ -181,7 +181,7 @@ def _language_section(identifier: str, titles: dict[str, str]) -> list[str]:
         lines += [
             (
                 "Function metrics are graded from the highest value found in project source "
-                "(generated, vendored and unknown-origin files are excluded, and so are test files: test suites are reported in the findings but do not grade production code health). A or B needs "
+                "(generated, vendored and unknown-origin files are excluded, and so are test files, whose functions stay in the function evidence but do not grade production code health). A or B needs "
                 "complete parsing of every applicable file."
             ),
             "",

@@ -226,3 +226,23 @@ def test_pnpm_branch_lockfiles_keep_yaml_format_and_dependency_purpose(path):
 )
 def test_nearby_pnpm_names_do_not_expand_the_reviewed_lockfile_pattern(path):
     assert classify_file(file(path)).category != "dependency_metadata"
+
+
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [
+        ("src/Latest.java", False),
+        ("src/Contest.cs", False),
+        ("src/Attest.kt", False),
+        ("src/Fastest.java", False),
+        ("src/FooTest.java", True),
+        ("src/FooTests.cs", True),
+        ("src/Test.kt", True),
+        ("src/foo_Test.java", True),
+    ],
+)
+def test_test_class_suffix_needs_a_capital_test_word(path, expected):
+    """#153: production Latest.java must not be graded as a test file."""
+    from codespyglass.file_classification import is_test_path
+
+    assert is_test_path(path) is expected

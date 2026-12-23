@@ -530,7 +530,7 @@ def _callables(
         if source.metric_profile == "syntax-decisions-v1"
     ]
     # Test suites are long, branchy and nested by design (table-driven cases, describe blocks):
-    # they are reported in the findings but do not grade the production code's health.
+    # their functions stay in the function evidence but do not grade production code health.
     eligible = [source for source in project if not is_test_path(source.path)]
     tests_excluded = len(project) - len(eligible)
     excluded = len(sources) - len(_project_sources(sources))
@@ -609,7 +609,12 @@ def _callables(
             )
         else:
             level = None
-            summary = "No applicable project-function measurement is available for this check."
+            summary = (
+                f"Only test files ({tests_excluded:,}) have function measurements; test suites "
+                "do not grade production code health."
+                if tests_excluded and not eligible
+                else "No applicable project-function measurement is available for this check."
+            )
             action = "Check language support, parser results and source scope. Files with no executable functions do not need a function-risk grade."
         output.append(
             _assessment(
