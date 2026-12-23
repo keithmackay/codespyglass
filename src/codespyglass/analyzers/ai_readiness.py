@@ -25,10 +25,16 @@ from codespyglass.analyzers.change_coupling import (
 )
 from codespyglass.analyzers.git_history import HISTORY_COMMIT_LIMIT
 from codespyglass.analyzers.inventory import FileInventory
+from codespyglass.analyzers.test_run_time import (
+    MAX_REPORT_BYTES,
+    MAX_REPORTS,
+    format_duration,
+    read_run_times,
+)
 from codespyglass.file_classification import classify_file, counts_as_team_code, is_test_path
 from codespyglass.languages.runner import SourceAnalysis
 
-CONTRACT_VERSION = "1.1"
+CONTRACT_VERSION = "1.2"
 # A rough, language-neutral estimate: about four bytes of source per model token.
 BYTES_PER_TOKEN = 4
 TOKEN_THRESHOLDS = (10_000, 25_000, 50_000)
@@ -142,6 +148,7 @@ WEIGHTS = {
     "deterministic_setup": 10,
     "guard_rails": 10,
     "change_coupling": 10,
+    "test_run_time": 5,
 }
 LABELS = {
     "agent_guidance": "Agent guidance",
@@ -153,12 +160,12 @@ LABELS = {
     "deterministic_setup": "Deterministic setup",
     "guard_rails": "Guard rails",
     "change_coupling": "Change coupling and hotspots",
+    "test_run_time": "Test run time",
 }
 NOT_MEASURED = (
     "Import fan-in and fan-out outliers and dependency cycles",
     "Share of typed code (annotations, TypeScript strictness)",
     "Naming consistency and duplicate file names",
-    "Test run time (project tests are never executed)",
     "Clarity of the agent guide's prose (needs an optional LLM pass)",
 )
 
@@ -536,7 +543,7 @@ def _tests(
         f"{len(tests):,} test file(s) for {code:,} source file(s) (ratio {ratio:.2f}); "
         f"test command {'documented' if documented else 'not found'} in the README or agent guide.",
         "Tests exist, a test-to-code file ratio of at least 0.20, and a documented test command. "
-        "Run time is not measured.",
+        "Run time is the separate test_run_time signal.",
         actions,
     )
 
@@ -691,6 +698,63 @@ def _change_coupling(
     )
 
 
+FAST_TEST_SECONDS = 120
+SLOW_TEST_SECONDS = 600
+
+
+def _test_run_time(root: Path, items: Sequence[FileInventory]) -> dict[str, Any]:
+    threshold = (
+        f"The slowest report folder's total time under {FAST_TEST_SECONDS // 60} minutes is "
+        f"met, under {SLOW_TEST_SECONDS // 60} minutes partial. Read from JUnit XML reports "
+        "(pytest --junitxml, Gradle, Maven Surefire and similar); tests are never run and "
+        "run time is not estimated from test counts."
+    )
+    times = read_run_times(root, items)
+    unreadable = (
+        f" {len(times.unreadable):,} report(s) could not be read (malformed, over "
+        f"{MAX_REPORT_BYTES // (1024 * 1024)} MiB, declaring a DTD, or without times), for "
+        f"example {times.unreadable[0]}."
+        if times.unreadable
+        else ""
+    )
+    capped = f" Only the first {MAX_REPORTS:,} candidate reports were read." if times.capped else ""
+    if not times.folders:
+        return _signal(
+            "test_run_time",
+            None,
+            ("No readable JUnit XML test report was found in the repository." + unreadable).strip()
+            + capped,
+            threshold,
+        )
+    folder, seconds = max(times.folders.items(), key=lambda pair: (pair[1], pair[0]))
+    reports = times.reports[folder]
+    shown = ", ".join(reports[:3]) + (f" and {len(reports) - 3:,} more" if len(reports) > 3 else "")
+    where = "the repository root" if folder == "." else folder
+    fraction = 1.0 if seconds < FAST_TEST_SECONDS else 0.5 if seconds < SLOW_TEST_SECONDS else 0.0
+    actions = (
+        []
+        if fraction == 1.0
+        else [
+            f"Cut the test run in {where} (now {format_duration(seconds)}) below "
+            f"{FAST_TEST_SECONDS // 60} minutes, or document a fast subset an agent can run "
+            "after each change."
+        ]
+    )
+    others = len(times.folders) - 1
+    return _signal(
+        "test_run_time",
+        fraction,
+        f"Test run time {format_duration(seconds)} from {len(reports):,} report(s) in {where} "
+        f"({shown})"
+        + (f"; {others:,} other report folder(s) are faster" if others else "")
+        + "."
+        + unreadable
+        + capped,
+        threshold,
+        actions,
+    )
+
+
 def analyze_ai_readiness(
     root: Path,
     items: Sequence[FileInventory],
@@ -717,6 +781,7 @@ def analyze_ai_readiness(
         _deterministic_setup(root, items),
         _guard_rails(root, items),
         _change_coupling(root, source, git_history, since, until),
+        _test_run_time(root, items),
     ]
     assessed = [signal for signal in signals if signal["points"] is not None]
     possible = sum(signal["weight"] for signal in assessed)
@@ -759,6 +824,10 @@ def analyze_ai_readiness(
             (
                 "Change coupling reads only which paths each commit changed, never messages, "
                 "authors or contents; merge commits are skipped and renames are not followed."
+            ),
+            (
+                "Test run time comes from JUnit reports committed to the repository; their age "
+                "is not checked, tests are never run, and hosted CI run durations are not read."
             ),
         ],
     }
