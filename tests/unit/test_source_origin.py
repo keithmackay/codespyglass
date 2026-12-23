@@ -184,6 +184,11 @@ def test_bundles_with_a_source_map_or_minified_lines_are_generated() -> None:
             ("src/tiny.js", 4_000, 1),
             ("src/long.py", 90_000, 3),
             ("docs/app.js.md", 90_000, 1),
+            ("lib/App.js", 900, 30),
+            ("lib/app.js.map", 400, 1),
+            ("edge/at.js", 4_096, 16),
+            ("edge/below-size.js", 4_095, 1),
+            ("edge/below-ratio.js", 4_980, 20),
         ]
     )
     assert found == {
@@ -192,6 +197,7 @@ def test_bundles_with_a_source_map_or_minified_lines_are_generated() -> None:
         "ui/assets/index-DG1bWAaL.js": MINIFIED_BUNDLE_REASON,
         "ui/assets/chunk-Ab12Cd34.js": MINIFIED_BUNDLE_REASON,
         "ui/Site.CSS": MINIFIED_BUNDLE_REASON,
+        "edge/at.js": MINIFIED_BUNDLE_REASON,
     }
 
 
@@ -249,3 +255,39 @@ def test_scan_grades_no_finding_from_compiled_or_minified_bundles(tmp_path) -> N
     findings = json.dumps(results["findings"])
     assert "worker.cjs" not in findings
     assert "index-DG1bWAaL" not in findings
+
+
+def test_collection_files_list_bundles_as_generated(tmp_path) -> None:
+    import csv
+    import subprocess
+
+    from codespyglass.scan import write_scan
+
+    root = tmp_path / "proj"
+    for sub in ("a", "b"):
+        project = root / sub
+        project.mkdir(parents=True)
+        subprocess.run(["git", "init", "-q", str(project)], check=True, timeout=30)
+        (project / "pyproject.toml").write_text("[project]\nname='x'\n")
+        (project / "w.cjs").write_text("x=1;" * 2000 + "\n")
+        (project / "w.cjs.map").write_text("{}")
+    output = tmp_path / "out"
+    write_scan(
+        root,
+        output,
+        vulnerability_mode=None,
+        include_package_licenses=False,
+        report_layout="subprojects",
+    )
+    listed = list(output.rglob("files.csv"))
+    assert len(listed) >= 3  # the collection's own list and one per project
+    categories = {}
+    for path in listed:
+        with path.open(newline="") as handle:
+            for row in csv.DictReader(handle):
+                if row["path"].endswith("w.cjs"):
+                    categories[(str(path.relative_to(output)), row["path"])] = row["file_category"]
+    assert len(categories) == 4
+    assert set(categories.values()) == {"generated_build"}
+    # Outside a scan nothing stays recorded.
+    assert classify_source_origin("a/w.cjs") == ("project", None)

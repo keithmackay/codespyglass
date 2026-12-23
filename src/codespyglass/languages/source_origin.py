@@ -89,11 +89,13 @@ def generated_bundle_paths(
     hand-written code does not average lines that long.
     """
     rows = [(path.replace("\\", "/"), size, lines) for path, size, lines in files]
-    listed = {path.casefold() for path, _, _ in rows}
+    listed = {path for path, _, _ in rows}
     found: dict[str, str] = {}
     for path, size, lines in rows:
         lowered = path.casefold()
-        if lowered.endswith(_MAPPED_SUFFIXES) and f"{lowered}.map" in listed:
+        # The map must be named exactly ``<file>.map``: on a case-sensitive filesystem
+        # ``App.js`` is not compiled because ``app.js.map`` exists.
+        if lowered.endswith(_MAPPED_SUFFIXES) and f"{path}.map" in listed:
             found[path] = SOURCE_MAP_SIBLING_REASON
         elif (
             lowered.endswith(_BUNDLE_SUFFIXES)
