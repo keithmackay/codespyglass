@@ -1256,11 +1256,13 @@ def _pipelines(state: _Repository) -> tuple[dict[str, Any], str | None]:
         if stamp is not None and isinstance(workflow, int):
             last[workflow] = max(last.get(workflow, stamp.date()), stamp.date())
     missing = [w for w, active in files.items() if active and w not in last]
+    unchecked: set[int] = set()  # last run never looked up: unknown, not silent
     for looked, workflow in enumerate(missing):
         payload = state.session.optional_get(
             "pipelines", f"{state.base}/actions/workflows/{workflow}/runs?per_page=1"
         )
         if payload is None:
+            unchecked.update(missing[looked:])
             notes.append(
                 f"The last run was looked up for {looked} of {len(missing)} quiet workflows; "
                 f"stopped by {state.session.stop_phrase()}."
@@ -1303,7 +1305,7 @@ def _pipelines(state: _Repository) -> tuple[dict[str, Any], str | None]:
     complete = (
         read.cut is None and not read.truncated and (read.total is None or len(runs) >= read.total)
     )
-    liveness = summarize_liveness(files, last, today, silent_days)
+    liveness = summarize_liveness(files, last, today, silent_days, len(unchecked))
     data: dict[str, Any] = {
         "source": "actions",
         "window": {
@@ -1341,7 +1343,9 @@ def _pipelines(state: _Repository) -> tuple[dict[str, Any], str | None]:
                 for w, on in files.items()
                 if on and w in last and (today - last[w]).days <= silent_days
             ),
-            "never_ran": sum(1 for w, on in files.items() if on and w not in last),
+            "never_ran": sum(
+                1 for w, on in files.items() if on and w not in last and w not in unchecked
+            ),
         },
         "basis": f"GitHub Actions workflow runs created in the last {WINDOW_DAYS} days, read "
         f"in created-date slices because GitHub returns at most {RESULT_CAP:,} runs for one "
@@ -1350,7 +1354,9 @@ def _pipelines(state: _Repository) -> tuple[dict[str, Any], str | None]:
         "workflow is a file under .github/workflows; GitHub-managed dynamic workflows (for "
         "example Copilot code review or Dependabot updates) are counted separately and not "
         "judged for liveness. A workflow's last run is its newest run in the window, else its "
-        "newest run ever. Default-branch runs are completed non-pull-request runs on the "
+        "newest run ever; liveness.unchecked counts the workflows whose newest run could not be "
+        "looked up before collection stopped, which are neither silent nor never run. "
+        "Default-branch runs are completed non-pull-request runs on the "
         "default branch of this repository, dated by creation. Queue time is run start minus "
         "creation; run duration is approximate (last update minus start, which includes "
         "environment approval waits; values over GitHub's 35-day run limit are dropped "

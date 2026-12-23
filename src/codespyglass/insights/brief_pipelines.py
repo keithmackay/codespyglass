@@ -307,6 +307,15 @@ _LIVENESS_HOW = {
 }
 
 
+def _unchecked_text(unchecked: int) -> str:
+    if not unchecked:
+        return ""
+    return (
+        f" The last run of {unchecked} more workflow(s) could not be looked up before collection "
+        "stopped, so they are not counted either way."
+    )
+
+
 def _liveness_signals(hosted: Mapping[str, Any] | None, t: Thresholds) -> list[Signal]:
     many = _many(hosted)
     signals = []
@@ -329,6 +338,10 @@ def _liveness_signals(hosted: Mapping[str, Any] | None, t: Thresholds) -> list[S
                 f"({live.get('never_ran', 0)} never ran). Disabled pipelines "
                 f"({live.get('disabled', 0)}) are not counted."
             )
+        unchecked = live.get("unchecked") or 0
+        detail += _unchecked_text(unchecked)
+        if unchecked and not silent:  # nothing known to be silent, and not all are known
+            continue
         target = f"Every enabled pipeline has run in the last {days} days."
         if not silent:
             signals.append(Signal("delivery", 5, "Every enabled pipeline has run recently",
@@ -1207,7 +1220,7 @@ def _github_liveness_tile(found: Found, many: bool) -> dict[str, Any]:
         f"{_seconds(queue)} and run {_seconds(duration)}"
         + (f"; logs are kept {retention} days" if retention else "")
         + ".",
-        "good" if not live.get("silent") else "warn",
+        "warn" if live.get("silent") else "neutral" if live.get("unchecked") else "good",
         "measured",
     )
 
