@@ -19,7 +19,7 @@ from codespyglass.analyzers.dependencies import Dependency
 from codespyglass.analyzers.inventory import FileInventory
 from codespyglass.analyzers.osv_scanner import PackageLicense, Vulnerability
 from codespyglass.analyzers.package_licenses import DeclaredPackageLicense
-from codespyglass.file_classification import counts_as_team_code
+from codespyglass.file_classification import counts_as_team_code, is_test_path
 
 # Code copied from upstream or produced by a generator (see the cryptography grading rule).
 UPSTREAM_ORIGINS = frozenset({"vendored", "generated"})
@@ -524,11 +524,15 @@ _CALLABLES = (
 def _callables(
     sources: Sequence[SourceAnalysis], findings: Sequence[Finding]
 ) -> list[PriorityAssessment]:
-    eligible = [
+    project = [
         source
         for source in _project_sources(sources)
         if source.metric_profile == "syntax-decisions-v1"
     ]
+    # Test suites are long, branchy and nested by design (table-driven cases, describe blocks):
+    # they are reported in the findings but do not grade the production code's health.
+    eligible = [source for source in project if not is_test_path(source.path)]
+    tests_excluded = len(project) - len(eligible)
     excluded = len(sources) - len(_project_sources(sources))
     output = []
     for metric_id, title, raw_id, attribute, thresholds, review_limit, unit in _CALLABLES:
@@ -616,7 +620,13 @@ def _callables(
                 action,
                 sorted(set(refs)),
                 f"{measured}/{applicable} applicable project-source files; {len(values)} function measurements. "
-                f"{excluded} generated/vendor/unknown-origin file(s) excluded from project-function priorities.",
+                f"{excluded} generated/vendor/unknown-origin file(s) excluded from project-function priorities."
+                + (
+                    f" {tests_excluded} test file(s) are not graded here (test-suite size and "
+                    "branching are not production-code health)."
+                    if tests_excluded
+                    else ""
+                ),
                 confidence="medium" if values else "unknown",
                 examples=examples,
             )
