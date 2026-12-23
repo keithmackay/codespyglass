@@ -876,7 +876,9 @@ def _licenses(
         PriorityExample(
             _path(versions[key].source_path),
             None,
-            f"{versions[key].name} {versions[key].version}: no usable license identifier was supplied.",
+            f"{versions[key].name} (unpinned): no exact version to look up a license for."
+            if versions[key].version_kind == "unpinned"
+            else f"{versions[key].name} {versions[key].version}: no usable license identifier was supplied.",
         )
         for key in missing[:10]
     ]

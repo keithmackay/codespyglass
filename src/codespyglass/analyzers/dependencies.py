@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import posixpath
 import re
 import tomllib
 import xml.etree.ElementTree as ET
@@ -46,13 +47,143 @@ class Dependency:
         return asdict(self)
 
 
-def _requirements(path: Path, relative: str) -> list[Dependency]:
+_PEP508_NAME = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?")
+_REQUIREMENT_HEAD = re.compile(
+    r"^(?P<name>[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)\s*(?:\[[^\]]*\])?\s*(?P<rest>.*)$"
+)
+_SPECIFIER = re.compile(r"^(?:(?:===|==|~=|!=|<=|>=|<|>)\s*[^\s,;<>=!~]+\s*,?\s*)+$")
+_INLINE_COMMENT = re.compile(r"(?:^|\s)#.*$")
+_REQUIREMENT_OPTION = re.compile(r"\s--[A-Za-z].*$")
+_INCLUDE_OPTION = re.compile(r"^(?:-r|--requirement)(?:\s*=\s*|\s+|(?=[^\s-]))(?P<target>\S+)")
+_EDITABLE_OPTION = re.compile(r"^(?:-e|--editable)(?:\s*=\s*|\s+)(?P<target>\S+)")
+_EGG_FRAGMENT = re.compile(r"[#&]egg=(?P<name>[A-Za-z0-9][A-Za-z0-9._-]*)")
+_VCS_SCHEMES = ("git+", "hg+", "svn+", "bzr+")
+_ARCHIVE_SUFFIXES = (".whl", ".zip", ".tar.gz", ".tgz", ".tar.bz2")
+MAX_REQUIREMENT_INCLUDES = 64
+
+
+def _requirement_lines(text: str) -> list[str]:
+    """pip's order: join ``\\`` continuations, then drop comments and blank lines."""
+    logical: list[str] = []
+    pending = ""
+    for raw in text.splitlines():
+        if raw.endswith("\\") and not _INLINE_COMMENT.search(raw):
+            pending += raw[:-1]
+            continue
+        logical.append(pending + raw)
+        pending = ""
+    if pending:
+        logical.append(pending)
+    lines = []
+    for line in logical:
+        line = _INLINE_COMMENT.sub("", line).strip()
+        if line:
+            lines.append(line)
+    return lines
+
+
+def _non_registry_requirement(target: str, relative: str, name: str | None) -> Dependency | None:
+    """A URL, VCS or path requirement: never looked up, and the URL is never kept."""
+    if name is None:
+        egg = _EGG_FRAGMENT.search(target)
+        name = egg.group("name") if egg else None
+    if name is None or not _PEP508_NAME.fullmatch(name):
+        return None
+    lowered = target.casefold()
+    if lowered.startswith(_VCS_SCHEMES):
+        kind = "vcs"
+    elif "://" in lowered:
+        kind = "url"
+    else:
+        kind = "path"
+    return Dependency("pypi", name, f"{kind}:non-registry", relative, "non_registry")
+
+
+def _requirement_line(line: str, relative: str) -> Dependency | None:
+    """One PEP 508 requirement; unpinned names keep an empty version, never a guess."""
+    editable = _EDITABLE_OPTION.match(line)
+    if editable:
+        target = editable.group("target")
+        if "://" not in target and not target.casefold().startswith(_VCS_SCHEMES):
+            return None  # A local editable install is the project's own code.
+        return _non_registry_requirement(target, relative, None)
+    if line.startswith("-"):
+        return None  # Index, find-links, constraint and other pip options.
+    if "://" in line.split("@", 1)[0] or line.casefold().startswith(_VCS_SCHEMES):
+        target = line.split()[0]
+        return _non_registry_requirement(target, relative, None) if "://" in target else None
+    line = _REQUIREMENT_OPTION.sub("", line)  # --hash, --global-option, ...
+    head = _REQUIREMENT_HEAD.match(line)
+    if head is None:
+        return None
+    name, rest = head.group("name"), head.group("rest").strip()
+    if name.casefold().endswith(_ARCHIVE_SUFFIXES):
+        return None  # A local wheel or sdist path, not a registry name.
+    if rest.startswith("@"):
+        target = rest[1:].strip().split(";", 1)[0].split()
+        return _non_registry_requirement(target[0], relative, name) if target else None
+    specifier = rest.split(";", 1)[0].strip()
+    if specifier.startswith("(") and specifier.endswith(")"):
+        specifier = specifier[1:-1].strip()
+    if not specifier:
+        return Dependency("pypi", name, "", relative, "unpinned")
+    if not _SPECIFIER.fullmatch(specifier):
+        return None  # Malformed: no requirement is invented from it.
+    return Dependency("pypi", name, "".join(specifier.split()).rstrip(","), relative, "declared")
+
+
+def _requirements(
+    path: Path,
+    relative: str,
+    *,
+    in_scope: frozenset[str] | None = None,
+    notes: list[str] | None = None,
+    _seen: set[str] | None = None,
+) -> list[Dependency]:
+    """Read a pip requirements file as text; nothing is installed or resolved.
+
+    ``-r`` includes are followed only to files inside the scan scope (``in_scope``),
+    once each and to a bounded depth. Includes not followed are counted in ``notes``
+    by reason, without their target. ``-c`` constraint files add no requirements and
+    are not read.
+    """
+    seen = _seen if _seen is not None else {relative}
     found: list[Dependency] = []
-    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
-        candidate = line.split(";", 1)[0].strip()
-        match = PYTHON_REQUIREMENT.match(candidate)
-        if match and not line.lstrip().startswith("#"):
-            found.append(Dependency("pypi", match.group(1), match.group(2), relative, "declared"))
+    for line in _requirement_lines(path.read_text(encoding="utf-8-sig", errors="replace")):
+        include = _INCLUDE_OPTION.match(line)
+        if include is None:
+            record = _requirement_line(line, relative)
+            if record is not None:
+                found.append(record)
+            continue
+        if in_scope is None or notes is None:
+            continue
+        target = include.group("target")
+        joined = posixpath.normpath(posixpath.join(posixpath.dirname(relative), target))
+        if "://" in target:
+            reason = "remote"
+        elif target.startswith(("/", "\\")) or joined == ".." or joined.startswith("../"):
+            reason = "outside the scan root"
+        elif joined in seen:
+            continue  # Already read: a loop or a repeated include.
+        elif joined not in in_scope:
+            reason = "missing or outside the scan scope"
+        elif len(seen) - 1 >= MAX_REQUIREMENT_INCLUDES:
+            reason = "include limit reached"
+        else:
+            root = path.parents[len(PurePosixPath(relative).parts) - 1]
+            included = root / joined
+            if not included.resolve().is_relative_to(root.resolve()):
+                reason = "outside the scan root"
+            elif included.stat().st_size > MAX_MANIFEST_BYTES:
+                reason = "exceeds size limit"
+            else:
+                seen.add(joined)
+                found.extend(
+                    _requirements(included, joined, in_scope=in_scope, notes=notes, _seen=seen)
+                )
+                continue
+        notes.append(f"{relative}: requirements include not followed ({reason})")
     return found
 
 
@@ -624,19 +755,27 @@ def discover_dependencies(
     *,
     include_hidden: bool = False,
     scope_paths: frozenset[str] | None = None,
+    notes: list[str] | None = None,
 ) -> list[Dependency] | tuple[list[Dependency], list[str]]:
-    """Read supported manifests inside the scan scope (``scope_paths``, else derived)."""
+    """Read supported manifests inside the scan scope (``scope_paths``, else derived).
+
+    ``notes`` collects coverage gaps that are not parse errors, such as a
+    requirements ``-r`` include that was not followed.
+    """
     dependencies: set[Dependency] = set()
     errors: list[str] = []
     central_versions: list[nuget_manifests.CentralVersions] = []
     central_references: dict[str, list[str]] = {}
-    for entry in scoped_files(
+    include_notes: list[str] = notes if notes is not None else []
+    entries = scoped_files(
         root,
         scope_paths,
         excludes=excludes,
         include_hidden=include_hidden,
         exclude_paths=exclude_paths,
-    ):
+    )
+    in_scope = frozenset(entry.relative_path for entry in entries)
+    for entry in entries:
         if not is_supported_manifest(entry.path):
             continue
         try:
@@ -656,6 +795,15 @@ def discover_dependencies(
                 dependencies.update(_nuget(versioned))
                 if versionless:
                     central_references[entry.relative_path] = versionless
+            elif entry.path.name.lower() == "requirements.txt":
+                dependencies.update(
+                    _requirements(
+                        entry.path,
+                        entry.relative_path,
+                        in_scope=in_scope,
+                        notes=include_notes,
+                    )
+                )
             else:
                 _, parser = PARSERS[Path(entry.relative_path).name.lower()]
                 dependencies.update(parser(entry.path, entry.relative_path))
