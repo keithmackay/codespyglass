@@ -120,7 +120,9 @@ def test_declarations_without_a_resolving_lockfile_still_count():
     ]
     assert without_lock_resolved_declarations(dependencies) == dependencies
     row = _visibility(dependencies)
-    assert "1 of 4" in row.summary
+    # #159 normalizes the exact pin "==2026.11.20" to "2026.11.20", deduplicating it
+    # with the tools/uv.lock record while keeping the two >= declarations separate.
+    assert "1 of 3" in row.summary
 
 
 def test_other_ecosystems_are_untouched():
