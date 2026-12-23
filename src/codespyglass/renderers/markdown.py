@@ -26,6 +26,7 @@ from codespyglass.priorities import (
     PriorityAssessment,
     build_priority_assessments,
 )
+from codespyglass.renderers.advisory_exceptions import accepted_count, exceptions_markdown
 from codespyglass.renderers.ai_attribution import render_ai_attribution_markdown
 from codespyglass.renderers.composition_formats import (
     FORMAT_GROUPING_DESCRIPTION,
@@ -570,6 +571,7 @@ def render_report(
     findings: Sequence[Finding] = (),
     dependencies: Sequence[Dependency] = (),
     vulnerabilities: Sequence[Vulnerability] = (),
+    advisory_exceptions: Mapping[str, Any] | None = None,
     analyzers: Sequence[AnalyzerStatus] = (),
     package_licenses: Sequence[PackageLicense] = (),
     declared_package_licenses: Sequence[DeclaredPackageLicense] = (),
@@ -997,7 +999,10 @@ def render_report(
     else:
         lines.append(
             "No vulnerability results are available; see analyzer status for whether scanning was disabled or incomplete."
+            if not accepted_count(advisory_exceptions)
+            else "No open advisory matches; every match is accepted (recorded)."
         )
+    lines.extend(exceptions_markdown(advisory_exceptions))
     lines.extend(["", "## Analyzer status", "", "| Analyzer | Status | Details |", "|---|---|---|"])
     for analyzer in analyzers:
         detail = _table_cell(analyzer.message or "")

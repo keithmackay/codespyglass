@@ -69,6 +69,8 @@ Scanner version, mode, result count, and partial/failed state appear in analyzer
 
 A completed match describes the package inventory returned by OSV; it does not establish complete transitive dependency resolution. In managed online acceptance, OSV-Scanner 2.7.1 returned valid direct-package advisory JSON while reporting a gRPC/ALPN transitive-resolution failure only on stderr. Its JSON contained no structured error/completeness field, so CodeSpyglass does not invent one from arbitrary diagnostic text. The HTTP license fallback recovers exact known coordinates; it cannot recover a missing dependency graph. Prefer reviewed resolved lockfiles where available and retain this coverage limitation when interpreting results.
 
+When an in-scope `osv-scanner.toml` lists `IgnoredVulns`, the scanner is run a second time with `--config` pointing at an empty temporary file, so the ignored advisories can be shown as accepted or, when the entry has lapsed or gives no reason, as open. The first run keeps the repository's own configuration and remains the source of every other result. See [Recorded advisory exceptions](DEPENDENCIES.md#recorded-advisory-exceptions).
+
 CodeSpyglass never runs `osv-scanner fix`, package managers, or project build scripts. It does not auto-install the scanner. Ordinary tests use recorded synthetic JSON and mocked subprocess results; they do not contact OSV.dev.
 
 ## Why SCALIBR is not embedded directly

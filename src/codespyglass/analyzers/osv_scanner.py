@@ -72,6 +72,14 @@ class Vulnerability:
         }
 
 
+VulnerabilityKey = tuple[str, str, str, str]
+
+
+def vulnerability_key(item: Vulnerability) -> VulnerabilityKey:
+    """The identity normalized matches are unique by."""
+    return item.ecosystem, item.package, item.version, item.advisory_id
+
+
 @dataclass(frozen=True)
 class OsvScanResult:
     status: ScanStatus
@@ -86,6 +94,8 @@ class OsvScanResult:
     out_of_scope_vulnerabilities: int = 0
     out_of_scope_licenses: int = 0
     license_missing: list[MissingLicenseResponse] = field(default_factory=list)
+    # Every in-scope lockfile holding each match; the record itself keeps one source path.
+    vulnerability_paths: dict[VulnerabilityKey, tuple[str, ...]] = field(default_factory=dict)
 
 
 MissingCategory = Literal["not found in registry", "identity mismatch", "no response"]
@@ -621,6 +631,18 @@ def normalize_osv_results(payload: dict[str, Any], root: Path) -> list[Vulnerabi
     )
 
 
+def vulnerability_paths(
+    payload: dict[str, Any], root: Path
+) -> dict[VulnerabilityKey, tuple[str, ...]]:
+    """Every lockfile each match was reported in, by the key of its normalized record."""
+    found: dict[VulnerabilityKey, set[str]] = {}
+    for result in payload.get("results", []):
+        for item in normalize_osv_results({"results": [result]}, root):
+            if item.source_path is not None:
+                found.setdefault(vulnerability_key(item), set()).add(item.source_path)
+    return {key: tuple(sorted(paths)) for key, paths in found.items()}
+
+
 def normalize_osv_licenses(payload: dict[str, Any], root: Path) -> list[PackageLicense]:
     """Extract package license metadata returned by OSV-Scanner's optional license feature."""
     normalized: dict[tuple[str, str, str], PackageLicense] = {}
@@ -704,8 +726,11 @@ def _osv_command(
     include_licenses: bool,
     major_version: int,
     no_ignore: bool = False,
+    config: Path | None = None,
 ) -> list[str]:
     flags = ["--no-ignore"] if no_ignore else []
+    if config is not None:
+        flags.extend(["--config", str(config)])
     if major_version >= 2:
         # OSV-Scanner 2.x runs Go call analysis (govulncheck) by default, which loads and
         # builds the scanned project's packages through the Go toolchain and may download
@@ -736,8 +761,11 @@ def run_osv_scanner(
     dependencies: Sequence[Dependency] = (),
     include_vulnerabilities: bool = True,
     scope_paths: frozenset[str] | None = None,
+    config: Path | None = None,
 ) -> OsvScanResult:
     """Run OSV-Scanner without remediation, returning sanitized result state.
+
+    ``config`` replaces every ``osv-scanner.toml`` in the scanned tree for this run.
 
     ``executable=None`` resolves PATH, then the prepared managed binary; an explicit
     value is used as given. Nothing is downloaded here.
@@ -788,7 +816,7 @@ def run_osv_scanner(
     retried_without_ignore = False
     while True:
         command = _osv_command(
-            executable, root, mode, include_licenses, major_version, retried_without_ignore
+            executable, root, mode, include_licenses, major_version, retried_without_ignore, config
         )
         try:
             result = subprocess.run(
@@ -865,12 +893,14 @@ def run_osv_scanner(
             raise TypeError("expected JSON object")
         vulnerabilities = normalize_osv_results(payload, root)
         licenses = normalize_osv_licenses(payload, root) if include_licenses else []
+        locations = vulnerability_paths(payload, root)
         dropped_vulnerabilities = dropped_licenses = 0
         if scope_paths is not None:
             # Filter before normalizing so an out-of-scope duplicate cannot replace the
             # source path of the same finding in an in-scope lockfile.
             scoped = _restrict_to_scope(payload, root, scope_paths)
             scoped_vulnerabilities = normalize_osv_results(scoped, root)
+            locations = vulnerability_paths(scoped, root)
             dropped_vulnerabilities = len(vulnerabilities) - len(scoped_vulnerabilities)
             vulnerabilities = scoped_vulnerabilities
             if include_licenses:
@@ -937,6 +967,7 @@ def run_osv_scanner(
             dropped_vulnerabilities,
             dropped_licenses,
             license_missing,
+            locations,
         )
     return OsvScanResult(
         "completed",
@@ -951,4 +982,5 @@ def run_osv_scanner(
         out_of_scope_vulnerabilities=dropped_vulnerabilities,
         out_of_scope_licenses=dropped_licenses,
         license_missing=license_missing,
+        vulnerability_paths=locations,
     )
