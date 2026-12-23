@@ -17,7 +17,12 @@ from codespyglass.advisories import cve_ids
 from codespyglass.advisory_severity import display_bucket
 from codespyglass.analyzers.dependencies import Dependency
 from codespyglass.analyzers.inventory import FileInventory
-from codespyglass.analyzers.osv_scanner import PackageLicense, Vulnerability
+from codespyglass.analyzers.osv_scanner import (
+    _PEP440_VERSION,
+    PackageLicense,
+    Vulnerability,
+    _pypi_version,
+)
 from codespyglass.analyzers.package_licenses import DeclaredPackageLicense
 from codespyglass.file_classification import counts_as_team_code
 
@@ -320,11 +325,44 @@ def _severity(value: str | None) -> str:
 
 def _package_key(ecosystem: str, name: str, version: str) -> tuple[str, str, str]:
     system = ecosystem.casefold()
+    version = _pypi_key_version(version) if system == "pypi" else version
     if system == "nuget":
         name = name.casefold()
     elif system == "pypi":
         name = re.sub(r"[-_.]+", "-", name).casefold()
+    elif system == "go" and re.match(r"v\d", version):
+        # go.mod writes "v1.2.3"; OSV-Scanner and deps.dev report Go versions as "1.2.3".
+        version = version[1:]
     return system, name, version
+
+
+def _pypi_key_version(version: str) -> str:
+    """PEP 440 normal form of an exact pin (``==1.1`` and ``1.1.0`` agree).
+
+    Only a bare exact version or a single ``==`` pin is normalized; a trailing
+    requirements line continuation (``\\``) is dropped first. Ranges (``>=1.0``),
+    wildcards (``==1.0.*``), arbitrary equality (``===1.0``) and anything that is
+    not PEP 440 keep their text, so they never equal an exact release.
+    """
+    candidate = version.strip().removesuffix("\\").strip()
+    if candidate.startswith("==") and not candidate.startswith("==="):
+        candidate = candidate[2:].strip()
+    if _PEP440_VERSION.fullmatch(candidate) is None:
+        return version
+    return _pypi_version(candidate)
+
+
+# Bundler writes platform gems as "<version>-<platform>", e.g. "1.19.4-x86_64-linux-gnu".
+_GEM_PLATFORM_VERSION = re.compile(
+    r"(?P<base>[0-9]+(?:\.[0-9A-Za-z]+)*)-[A-Za-z0-9_]*[A-Za-z][A-Za-z0-9_]*(?:-[A-Za-z0-9_.]+)*"
+)
+
+
+def _rubygems_base_key(key: tuple[str, str, str]) -> tuple[str, str, str] | None:
+    """The base-version key of a RubyGems platform gem, or None."""
+    system, name, version = key
+    match = _GEM_PLATFORM_VERSION.fullmatch(version) if system == "rubygems" else None
+    return (system, name, match["base"]) if match else None
 
 
 def _advisory_groups(vulnerabilities: Sequence[Vulnerability]) -> list[list[Vulnerability]]:
@@ -769,14 +807,35 @@ def _licenses(
     analyzers: Sequence[AnalyzerStatus],
 ) -> PriorityAssessment:
     versions = {
-        _package_key(item.ecosystem, item.name, item.version): item for item in dependencies
+        _package_key(item.ecosystem, item.name, item.version): item
+        for item in dependencies
+        if item.version_kind != "non_registry"
     }
+    # Workspace links, local paths, VCS and URL sources name no registry release, so a
+    # registry license lookup does not apply; they are counted apart, never as missing.
+    local = {
+        _package_key(item.ecosystem, item.name, item.version)
+        for item in dependencies
+        if item.version_kind == "non_registry"
+    } - set(versions)
     identified = {
         _package_key(item.ecosystem, item.package, item.version)
         for item in licenses
         if any(value.strip().casefold() not in _UNAVAILABLE_LICENSES for value in item.licenses)
     }
-    missing = sorted(set(versions) - identified)
+    # A platform gem takes the license the lookup returned for its exact base version;
+    # an exact record for the platform version itself still takes precedence.
+    missing = sorted(
+        key
+        for key in versions
+        if key not in identified and _rubygems_base_key(key) not in identified
+    )
+    local_note = (
+        f" {len(local)} first-party or non-registry package(s) (workspace links, local "
+        "paths, VCS or URL sources) are excluded: a registry license lookup does not apply."
+        if local
+        else ""
+    )
     lookup = _status(analyzers, "package_license_lookup")
     inventory_complete = _status(analyzers, "dependency_inventory") == "completed"
     complete = lookup == "completed" and inventory_complete
@@ -792,6 +851,7 @@ def _licenses(
         level = None
         summary = (
             "Usable package-license coverage is unavailable for the selected dependency inventory."
+            + local_note
         )
         action = "Complete the dependency inventory and registry lookup, then confirm any remaining unidentified versions."
     else:
@@ -809,7 +869,7 @@ def _licenses(
         )
         if level >= 4 and not inventory_complete:
             level = None
-        summary = f"{len(versions) - len(missing)} of {len(versions)} inventoried package versions have usable license identifiers; {len(missing)} still need confirmation."
+        summary = f"{len(versions) - len(missing)} of {len(versions)} inventoried package versions have usable license identifiers; {len(missing)} still need confirmation.{local_note}"
         action = (
             f"Confirm the licenses for the {len(missing)} unidentified version(s), retain the evidence and review your allowed-license policy. Missing metadata does not establish infringement."
             if missing

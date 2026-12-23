@@ -568,3 +568,106 @@ def test_function_summaries_explain_the_specific_problem_with_readable_numbers()
     assert _row("maintainability.nesting", language_analysis=[source]).summary == (
         "1 of 1 functions go more than 3 levels deep; deepest 6 levels."
     )
+
+
+def _license_row(deps, licenses):
+    return _row(
+        "dependencies.license_visibility",
+        dependencies=deps,
+        package_licenses=licenses,
+        analyzers=_complete_dependencies(),
+    )
+
+
+def test_license_visibility_matches_requirements_pins_to_normalized_license_records(tmp_path):
+    # Issue #159 case 1: "==" pins, backslash continuations and PEP 440 padding.
+    from codespyglass.analyzers.dependencies import discover_dependencies
+
+    (tmp_path / "requirements.txt").write_text(
+        "attrs ==26.1.0 \\\n    --hash=sha256:00\nhtml5lib==1.1\nCairoSVG ==2.9.1\n",
+        encoding="utf-8",
+    )
+    deps = discover_dependencies(tmp_path)
+    assert isinstance(deps, list) and len(deps) == 3
+    licenses = [
+        PackageLicense("attrs", "PyPI", "26.1.0", ["MIT"], [], None),
+        PackageLicense("html5lib", "PyPI", "1.1.0", ["MIT"], [], None),
+        PackageLicense("cairosvg", "PyPI", "2.9.1", ["LGPL-3.0-or-later"], [], None),
+    ]
+    row = _license_row(deps, licenses)
+    assert row.level == 5
+    assert "3 of 3" in row.summary
+
+
+@pytest.mark.parametrize(
+    "declared",
+    [">=1.0", "==1.0.*", "~=1.0", "===1.0", "==1.0,<2", "!=1.0", "<=1.0", "==1.1"],
+)
+def test_license_visibility_never_matches_ranges_or_other_versions_to_an_exact_record(declared):
+    deps = [Dependency("pypi", "pkg", declared, "requirements.txt", "declared")]
+    licenses = [PackageLicense("pkg", "PyPI", "1.0.0", ["MIT"], [], None)]
+    row = _license_row(deps, licenses)
+    assert "0 of 1" in row.summary
+    assert row.level == 1
+
+
+def test_license_visibility_matches_rubygems_platform_versions_to_their_base_record(tmp_path):
+    # Issue #159 case 2: Bundler platform gems share the base version's registry record.
+    from codespyglass.analyzers.dependencies import discover_dependencies
+
+    (tmp_path / "Gemfile.lock").write_text(
+        "GEM\n  remote: https://rubygems.org/\n  specs:\n"
+        "    nokogiri (1.19.4-arm64-darwin)\n    nokogiri (1.19.4-x86_64-linux-gnu)\n"
+        "    sqlite3 (2.8.0-x86_64-linux-gnu)\n    rack (3.1.0)\n\nPLATFORMS\n  ruby\n",
+        encoding="utf-8",
+    )
+    deps = discover_dependencies(tmp_path)
+    assert isinstance(deps, list) and len(deps) == 4
+    licenses = [
+        PackageLicense("nokogiri", "RubyGems", "1.19.4", ["MIT"], [], None),
+        PackageLicense("sqlite3", "RubyGems", "2.8.0", ["BSD-3-Clause"], [], None),
+        PackageLicense("rack", "RubyGems", "3.1.0", ["MIT"], [], None),
+    ]
+    row = _license_row(deps, licenses)
+    assert row.level == 5
+    assert "4 of 4" in row.summary
+
+
+def test_license_visibility_uses_rubygems_base_record_only_when_the_registry_reported_it():
+    deps = [Dependency("rubygems", "nokogiri", "1.2.3-x86_64-linux", "Gemfile.lock")]
+    for version in ("1.2.4", "1.2.3-java", "1.2"):
+        licenses = [PackageLicense("nokogiri", "RubyGems", version, ["MIT"], [], None)]
+        assert "0 of 1" in _license_row(deps, licenses).summary, version
+    empty = [PackageLicense("nokogiri", "RubyGems", "1.2.3", [], [], None)]
+    assert "0 of 1" in _license_row(deps, empty).summary
+    exact = [PackageLicense("nokogiri", "RubyGems", "1.2.3-x86_64-linux", ["MIT"], [], None)]
+    assert "1 of 1" in _license_row(deps, exact).summary
+    # A platform record never identifies the plain version.
+    plain = [Dependency("rubygems", "nokogiri", "1.2.3", "Gemfile.lock")]
+    assert "0 of 1" in _license_row(plain, exact).summary
+
+
+def test_license_visibility_counts_workspace_links_apart_from_missing_licenses():
+    # Issue #159 case 3: pnpm workspace "link:" packages are first-party, not missing.
+    deps = [
+        Dependency("npm", "@scope/shared", "link:non-registry", "pnpm-lock.yaml", "non_registry"),
+        Dependency("npm", "curriculum", "link:non-registry", "pnpm-lock.yaml", "non_registry"),
+        Dependency("npm", "left-pad", "1.3.0", "pnpm-lock.yaml"),
+    ]
+    licenses = [PackageLicense("left-pad", "npm", "1.3.0", ["WTFPL"], [], None)]
+    row = _license_row(deps, licenses)
+    assert row.level == 5
+    assert "1 of 1" in row.summary
+    assert "2 first-party or non-registry package(s)" in row.summary
+    assert not row.examples
+    only_local = _license_row(deps[:2], [])
+    assert only_local.level is None
+    assert "no usable license identifier" not in " ".join(e.detail for e in only_local.examples)
+
+
+def test_package_key_drops_go_v_prefix_consistently():
+    from codespyglass.priorities import _package_key
+
+    assert _package_key("Go", "example.com/m", "v1.2.3") == ("go", "example.com/m", "1.2.3")
+    assert _package_key("Go", "example.com/m", "1.2.3") == ("go", "example.com/m", "1.2.3")
+    assert _package_key("npm", "m", "v1.2.3") == ("npm", "m", "v1.2.3")
