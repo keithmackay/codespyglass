@@ -759,3 +759,26 @@ def test_checking_a_hidden_folder_admits_its_files_but_not_hidden_files(tmp_path
         )["files"]
     }
     assert ".config/tool.py" in checked and ".config/.secret" not in checked
+
+
+def test_only_subfolders_of_a_top_level_deps_folder_are_vendored(tmp_path):
+    # nodejs/node layout (issue #208); deps/ itself and deeper deps/ folders stay checked.
+    root = tmp_path / "p"
+    for relative in (
+        "deps/common.gypi",
+        "deps/openssl/crypto/aes.c",
+        "deps/v8/src/api.cc",
+        "Deps/Sqlite/sqlite3.c",
+        "src/deps/resolver/walk.py",
+        "src/deps.py",
+    ):
+        _write(root, relative)
+    selection = build_folder_selection(root)
+    states = _states(selection)
+    assert states["deps"] == (True, None)
+    for path in ("deps/openssl", "deps/v8", "Deps/Sqlite"):
+        assert states[path] == (False, "vendored"), path
+        assert "heuristic" in (selection.states[path].reason or "")
+    assert states["deps/openssl/crypto"][0] is False
+    assert states["src/deps"] == (True, None)
+    assert states["src/deps/resolver"] == (True, None)
