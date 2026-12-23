@@ -23,7 +23,7 @@ from codespyglass.insights.import_packages import CONFIDENCE_LABELS
 
 _LIMIT = 300
 MAX_ROW_FILES = 10  # per advisory row; results.json keeps up to 30 per package with totals
-_SEVERITY_LABELS = {"unknown": "Unclassified"}
+_SEVERITY_LABELS = {"unknown": "Unrated"}
 NO_IMPORT_NOTE = (
     "No importing file found. This is not proof the package is unused: dynamic imports, "
     "dependency injection, reflection, configuration-driven loading and build-only tools "

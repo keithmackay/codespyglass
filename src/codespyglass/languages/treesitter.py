@@ -414,6 +414,39 @@ def text(node: Node, source: bytes) -> str:
     return source[node.start_byte : node.end_byte].decode("utf-8")
 
 
+_SUITE_CALLEES = frozenset({"describe", "context", "suite"})
+_SUITE_MODIFIERS = frozenset({"only", "skip", "todo", "concurrent", "sequential", "each"})
+
+
+def is_suite_callback(function: Node, source: bytes) -> bool:
+    """A JavaScript/TypeScript callback of `describe(...)` and similar: a container of tests.
+
+    Covers `describe.only(...)`, `describe.each(rows)(...)` and the like. `it` and `test`
+    callbacks are units of logic and are not matched.
+    """
+    if function.type not in {"arrow_function", "function_expression"}:
+        return False
+    arguments = function.parent
+    call = arguments.parent if arguments is not None else None
+    if arguments is None or arguments.type != "arguments":
+        return False
+    if call is None or call.type != "call_expression":
+        return False
+    callee = call.child_by_field_name("function")
+    while callee is not None and callee.type == "call_expression":  # describe.each(rows)(...)
+        callee = callee.child_by_field_name("function")
+    while callee is not None and callee.type == "member_expression":
+        name = callee.child_by_field_name("property")
+        if name is None or text(name, source) not in _SUITE_MODIFIERS:
+            return False
+        callee = callee.child_by_field_name("object")
+    return (
+        callee is not None
+        and callee.type == "identifier"
+        and text(callee, source) in _SUITE_CALLEES
+    )
+
+
 def measure(
     root: Node,
     source: bytes,
@@ -451,6 +484,8 @@ def measure(
             continue
         body = function.child_by_field_name("body")
         if body is None:  # Abstract signatures and declarations have no executable body.
+            continue
+        if is_suite_callback(function, source):  # Tests inside it are measured on their own.
             continue
         decisions, nesting = 1, 0
         pending = [(body, 0)]

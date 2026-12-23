@@ -318,6 +318,11 @@ def build_dependency_usage(
         for row in rows
         if row["matches"]["critical"] or row["matches"]["high"]
     }
+    unrated = {
+        (row["ecosystem"], name_key(row["ecosystem"], row["name"]))
+        for row in rows
+        if row["matches"]["unknown"]
+    }
     produced = {
         (row["ecosystem"], name_key(row["ecosystem"], row["name"]))
         for row in rows
@@ -326,6 +331,7 @@ def build_dependency_usage(
     summary |= {
         "responsible_direct_dependencies": len(distinct),
         "responsible_for_critical_or_high": len(severe),
+        "responsible_for_unrated": len(unrated),
         "responsible_imported_by_production": len(produced),
     }
     lockfile_rows = [
@@ -382,6 +388,7 @@ def _classify(
     introducers: dict[tuple[str, ...], dict[str, Any]] = {}
     responsible: list[dict[str, Any]] = []
     relations: set[str] = set()
+    direct_in: set[tuple[str, str]] = set()
     notes: list[str] = []
     for lockfile in entry["lockfiles"]:
         graph = graphs.get(lockfile)
@@ -399,6 +406,8 @@ def _classify(
         is_direct = any(len(path) == 1 for _, path in found)
         for root, path in found:
             owners = sorted(graph.root_owners.get(root, {graph.directory}))
+            if len(path) == 1:
+                direct_in.update((lockfile, owner) for owner in owners)
             project = _project_of(owners[0], structure)
             name, version = graph.nodes[root][1], graph.nodes[root][2]
             steps = [_display(graph, node) for node in path]
@@ -439,6 +448,9 @@ def _classify(
     entry["relation"] = (
         "direct" if "direct" in relations else "transitive" if relations else "unknown"
     )
+    entry["direct_in"] = [
+        {"lockfile": lockfile, "folder": folder} for lockfile, folder in sorted(direct_in)
+    ]
     entry["kinds"] = kinds
     entry["development_only"] = bool(kinds) and set(kinds) <= {"development"}
     entry["introducers_total"] = len(ordered)
@@ -458,10 +470,12 @@ def usage_statement(usage: Mapping[str, Any] | None) -> str | None:
     produced = int(summary.get("responsible_imported_by_production") or 0)
     lead = f"{traced:,} of {total:,}" if traced != total else f"{total:,}"
     severe = int(summary.get("responsible_for_critical_or_high") or 0)
+    unrated = int(summary.get("responsible_for_unrated") or 0)
+    unrated_text = f", {unrated:,} behind unrated matches" if unrated else ""
     return (
         f"{lead} advisory matches trace to {direct:,} direct "
         f"dependenc{'y' if direct == 1 else 'ies'} ({severe:,} behind critical or high "
-        f"matches); {produced:,} of them {'is' if produced == 1 else 'are'} imported by "
+        f"matches{unrated_text}); {produced:,} of them {'is' if produced == 1 else 'are'} imported by "
         "production code."
     )
 
@@ -471,7 +485,11 @@ def responsible_examples(usage: Mapping[str, Any] | None, limit: int = 3) -> lis
     examples = []
     for row in ((usage or {}).get("responsible") or [])[:limit]:
         matches = row["matches"]
-        parts = [f"{matches[name]} {name}" for name in SEVERITIES if matches.get(name)]
+        parts = [
+            f"{matches[name]} {'unrated' if name == 'unknown' else name}"
+            for name in SEVERITIES
+            if matches.get(name)
+        ]
         imports = row["imports"]
         examples.append(
             {

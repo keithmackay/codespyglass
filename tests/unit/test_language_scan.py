@@ -116,7 +116,7 @@ def test_six_language_cli_scan_reconciles_portable_metrics_and_reports(tmp_path)
     output = tmp_path / "output"
     payload = _scan(project, output)
     analysis = payload["language_analysis"]
-    assert analysis["contract_version"] == "2.0"
+    assert analysis["contract_version"] == "2.1"
     assert analysis["metric_profile"] == "per-pack-capabilities-v2"
     assert set(analysis["metric_profiles"]) == {
         "syntax-decisions-v1",

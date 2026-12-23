@@ -195,3 +195,42 @@ def test_report_script_ships_the_donut_label_handler_once():
     from codespyglass.renderers.brief import BRIEF_SCRIPT
 
     assert BRIEF_SCRIPT.count('id="codespyglass-donut-labels"') == 1
+
+
+def _window(**overrides):
+    window = {
+        "window_days": 90,
+        "commits_in_window": 9400,
+        "history_covers_window": True,
+        "from": "2026-03-03",
+        "to": "2026-06-01",
+    }
+    return {**window, **overrides}
+
+
+def test_heading_names_the_period_and_sample_size():
+    text = _text(render_work_mix(_mix(commits_classified=1000, window=_window())))
+    assert "Recent work, classified (last 90 days: 1,000 of 9,400 commits sampled)" in text
+    assert "Covers commits from 2026-03-03 to 2026-06-01." in text
+    assert "even sample across the period" in text and "partial view" not in text
+
+    whole = _text(render_work_mix(_mix(window=_window(commits_in_window=199))))
+    assert "(last 90 days: 199 commits)" in whole and "sample" not in whole
+
+
+def test_history_shorter_than_the_period_is_marked_partial():
+    text = _text(render_work_mix(_mix(window=_window(history_covers_window=False))))
+    assert "does not cover the full 90 days" in text and "partial view" in text
+
+
+def test_fallback_window_keeps_the_newest_commits_heading():
+    window = {"window_days": None, "commits_in_window": 199, "from": "2025-01-01", "to": "<b>"}
+    html = render_work_mix(_mix(window=window))
+    assert "(most recent 199 commits)" in html and "Too few commits" in html
+    assert "&lt;b&gt;" in html and "<b>" not in html
+    assert "(most recent 199 commits)" in render_work_mix(_mix(window="nope"))
+
+
+def test_history_that_starts_inside_the_period_is_marked_partial():
+    text = _text(render_work_mix(_mix(window=_window(history_starts_in_window=True))))
+    assert "The history starts less than 90 days ago" in text and "partial view" in text
