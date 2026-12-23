@@ -39,7 +39,7 @@ from typing import Any
 
 from codespyglass.coverage_wording import reported_total, share_phrase
 from codespyglass.hosted_budget import PROGRESS_SECONDS, request_phrase, time_phrase
-from codespyglass.hosted_coverage import Window, coverage
+from codespyglass.hosted_coverage import PARTIAL, Window, coverage
 from codespyglass.hosted_paging import (
     CONNECTION,
     MALFORMED,
@@ -1312,15 +1312,25 @@ def _run_coverage(
         covered_to=today if covered_from is not None else None,
         stop=stop,
         limit=limit,
+        # A capped total is never "every matched row read", even when nothing stopped
+        # the reading (a truncated busy minute), so the record cannot be complete.
+        state=PARTIAL if read.total_capped else None,
     )
     entry = record.record("workflow runs")
     if read.total_capped:  # GitHub gave a count, but a capped one: say so, not "no total"
-        entry["sentence"] = entry["sentence"].replace(
-            "the provider did not report a total",
+        capped = (
             f"the window holds at least {read.total_at_least or 0:,} (GitHub reports a total "
-            f"above {TOTAL_COUNT_CAP:,} as {TOTAL_COUNT_CAP:,}, so the full total is not known)",
+            f"above {TOTAL_COUNT_CAP:,} as {TOTAL_COUNT_CAP:,}, so the full total is not known)"
         )
+        sentence = entry["sentence"]
+        if _NO_TOTAL in sentence:
+            entry["sentence"] = sentence.replace(_NO_TOTAL, capped)
+        else:  # the shared wording changed: still state the cap rather than drop it
+            entry["sentence"] = sentence.rstrip(".") + f"; {capped}."
     return entry
+
+
+_NO_TOTAL = "the provider did not report a total"
 
 
 def _pipelines(state: _Repository) -> tuple[dict[str, Any], str | None]:

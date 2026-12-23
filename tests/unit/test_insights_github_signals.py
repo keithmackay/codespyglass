@@ -3137,3 +3137,17 @@ def test_a_quiet_window_is_one_date_range_request_as_before(tmp_path):
         "truncated_days": [], "run_cap": 5000, "run_cap_reached": False,
         "incomplete_reason": None,
     }  # fmt: skip
+
+
+def test_a_capped_busy_minute_without_a_stop_is_never_complete(tmp_path):
+    # Review of #206: a one-minute slice holding 3,000 runs is truncated at 1,000 and GitHub
+    # reports its count as 2,500. Nothing stopped the read, but the capped total means not
+    # every run was read, so the coverage record must be partial, not "the read was complete".
+    fake = CappingGitHub(quiet=0, runs=_busy_minute(3000))
+    pipelines = _group(_budgeted(tmp_path, fake, groups=("pipelines",)), "pipelines")
+    window = pipelines["window"]
+    assert window["complete"] is False and window["runs_total_capped"] is True
+    entry = pipelines["coverage"][0]
+    assert entry["state"] == "partial" and entry["matched"] is None
+    assert "complete" not in entry["sentence"]
+    assert "at least" in entry["sentence"] and "did not report a total" not in entry["sentence"]
