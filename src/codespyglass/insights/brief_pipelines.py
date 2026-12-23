@@ -258,7 +258,7 @@ def _external_checks(row: Mapping[str, Any], t: Thresholds) -> tuple[int, int] |
 
     Commit statuses and check runs posted by an outside CI system (Prow, Buildkite,
     Jenkins, CircleCI) show on pull requests but not as workflow runs. Only a check whose
-    name reads as a test counts (``pull-kubernetes-unit``, ``ci/jenkins: e2e``), so a CLA,
+    name reads as a test counts (``pull-kubernetes-e2e-gce``, ``ci/jenkins: integration``), so a CLA,
     DCO or deploy-preview status alone is not taken for CI. This is a heuristic on names.
     It needs at least ``pr_checks.min_merged`` merged pull requests, and at most
     ``pr_checks.unchecked_share_warn`` of them without a passing test check at merge."""
