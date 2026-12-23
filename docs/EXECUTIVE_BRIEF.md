@@ -812,7 +812,7 @@ status outcomes, past approval waits, flaky tests and coverage values are not co
 | Working rhythm | active weeks, longest gap, weekend and after-hours share (author-local time) | sustained team, side project, or crunch |
 | Commit size | median and 90th-percentile changed lines | reviewability of changes |
 | Fixes versus new work | commit-subject convention, then keywords | rework load; revert rate points to failures found after merge |
-| Tests change with code | share of source commits that also touch a test file | whether testing is part of normal work |
+| Tests change with code | share of source commits that also touch a test file (a test-path source-code file; docs and images in test or `doc/specs` folders do not count) | whether testing is part of normal work |
 | AI-assisted commits | allowlisted AI `Co-authored-by` trailers | how much review discipline matters |
 | Who does the work | accounts needed for half of commits, recent activity, share of lines from inactive accounts | single-person dependency, inherited code |
 | Release cadence | spacing of tags | whether releases are marked and regular |
