@@ -196,8 +196,8 @@ RUBRICS = {
     "security.exposed_secrets": _criteria(
         "A live-looking private key or cloud credential matches a confirmed key format in the working tree or scanned Git history; a match is not proof the credential is valid.",
         "A live-looking credential matches another confirmed token, URL-credential or connection-string format.",
-        "Only random-looking values under secret-like names or medium-severity confirmed formats remain outside test, example, placeholder and development-default use.",
-        "Only development defaults or test, example or placeholder candidates remain, or the working tree is clean but Git history was not fully scanned.",
+        "Only medium-severity confirmed formats, such as a JSON Web Token or an encrypted private key, remain outside test, example, placeholder and development-default use.",
+        "No confirmed credential was found: only random-looking values to check, development defaults or test, example or placeholder candidates remain, or the working tree is clean but Git history was not fully scanned.",
         "The working tree and all reachable Git history were scanned with no candidate beyond values merely named like a secret; the named rules do not detect every credential format.",
     ),
     "security.cryptography": _criteria(
@@ -1209,6 +1209,15 @@ def _is_confirmed(row: Mapping[str, Any]) -> bool:
     return row.get("confidence") == "confirmed_pattern"
 
 
+def _upstream_note(rows: Sequence[Mapping[str, Any]]) -> str:
+    upstream = sum(row.get("upstream_example") is True for row in rows)
+    return (
+        f", of which {upstream} only in vendored code, probably upstream example material"
+        if upstream
+        else ""
+    )
+
+
 def _secret_summary(part: Mapping[str, Any], rows: Sequence[Mapping[str, Any]]) -> str:
     """Confirmed credentials first; guesses are separate figures, never one mixed total."""
     counts = _secret_counts(part, rows)
@@ -1220,9 +1229,18 @@ def _secret_summary(part: Mapping[str, Any], rows: Sequence[Mapping[str, Any]]) 
     )
     random = counts["live_looking"] - confirmed
     found = [
-        f"{confirmed} confirmed credential pattern(s)"
-        + (f" ({marked} corroborated by another scanner)" if marked else ""),
-        *([f"{random} random-looking value(s) under a secret-like name"] if random else []),
+        (
+            f"{confirmed} confirmed credential pattern(s)"
+            + (f" ({marked} corroborated by another scanner)" if marked else "")
+            + _upstream_note(rows)
+            if confirmed
+            else "No confirmed credential was found"
+        ),
+        *(
+            [f"{random} random-looking value(s) under a secret-like name, to check"]
+            if random
+            else []
+        ),
     ]
     rest = [
         f"{counts[key]} {words}"
@@ -1272,9 +1290,9 @@ def exposed_secrets(review: Mapping[str, Any] | None) -> PriorityAssessment:
         for row in live
     ):
         level = 2
-    elif live:
+    elif any(map(_is_confirmed, live)):
         level = 3
-    elif graded:
+    elif graded:  # random-looking values are guesses to check, never a top risk on their own
         level = 4
     elif working.get("status") != "completed":
         level = None
