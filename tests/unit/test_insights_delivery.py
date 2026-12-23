@@ -293,7 +293,7 @@ def test_unreadable_repository_marks_the_period_partial_but_an_empty_one_does_no
     ],
 )
 def test_active_week_share_never_exceeds_one(tmp_path, dates, share):
-    # deepseek-ai/deepseek-harness reported 1.0526 (#172): active weeks were counted on
+    # A real scan reported 1.0526 (#172): active weeks were counted on
     # a fixed week grid, but the span was measured from the first commit.
     _history(tmp_path, "weeks", dates)
     report = collect_delivery_insights(tmp_path, ["weeks"], now=NOW).report
