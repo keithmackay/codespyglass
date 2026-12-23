@@ -327,6 +327,15 @@ _PROJECT_FORMATS = {
     ".sln": "Visual Studio solution",
     ".slnx": "Visual Studio solution",
 }
+# Unified/context diffs kept in the repository: upstream patch queues (``patches/``),
+# ``patch-package`` patches and Debian ``.debdiff`` files. Matched by suffix only; ``.orig``
+# (a pre-patch copy of a source file) and ``.rej`` (leftover rejected hunks) are not.
+PATCH_FORMAT = "Diff/Patch"
+PATCH_SUFFIXES = frozenset({".patch", ".diff", ".debdiff"})
+PATCH_BASIS = (
+    "Diff/patch file extension (.patch, .diff, .debdiff): a change set applied to other "
+    "code, not standalone source, so it is data rather than source code."
+)
 _USER_SETTINGS_SUFFIXES = tuple(
     suffix + ".user" for suffix in _PROJECT_FORMATS if suffix.endswith("proj")
 ) + (".pubxml.user",)
@@ -493,6 +502,8 @@ def _format_name(filename: str, language: str, binary: bool) -> str:
         return "Java bytecode"
     if suffix == ".tsbuildinfo":
         return "TypeScript build cache"
+    if suffix in PATCH_SUFFIXES:
+        return PATCH_FORMAT
     if filename.endswith(".pubxml.user"):
         return "Publish profile user settings"
     if filename.endswith(_USER_SETTINGS_SUFFIXES):
@@ -639,6 +650,9 @@ def classify_file(item: FileInventory) -> FileClassification:
             "dependency_metadata",
             "Conventional dependency lock, package manifest or project/build metadata filename.",
         )
+    if suffix in PATCH_SUFFIXES:
+        # Before documentation and source: a diff's lines are other files' code and context.
+        return result("configuration_data", PATCH_BASIS)
     if suffix in _DOCUMENT_FORMATS or filename.split(".")[0] in _DOCUMENT_NAMES:
         return result(
             "documentation",
@@ -795,6 +809,7 @@ def category_classifier_metadata() -> dict[str, Any]:
         "method": "Exclusive filename/path/inventory-flag purpose categories and file-format labels; no target file contents are read.",
         "limitations": [
             "Categories and formats are descriptive heuristics, not verified authorship, runtime use or parser support.",
+            "Diff/patch files (.patch, .diff, .debdiff) are configuration/data, not source code or unrecognized files; their lines still count in all-file LOC.",
             "Generated and third-party filename/path conventions take precedence over other purposes. Binary/asset flags precede manifest/documentation/source categories.",
             "Paths declared with --vendored are third-party unless a generated/build convention matches first; the declaration is the user's, not a verified provenance.",
             "Source-code LOC excludes configuration/data, dependency/project metadata, documentation, generated/vendor artifacts, assets/binaries and unrecognized files; it is not an analyzer coverage denominator.",

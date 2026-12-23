@@ -253,6 +253,14 @@ LOC and the same eligible set across projects. This is presentation only: the
 normalized `languages` arrays, per-file fields, CSV and embedded evidence remain
 complete and unaggregated. A displayed Other group is not the `unknown` category.
 
+Unified diff and patch files (`.patch`, `.diff`, `.debdiff`: upstream patch queues such
+as `patches/chromium/*.patch`, `patch-package` patches, Debian debdiffs) have format
+`Diff/Patch` and category `configuration_data`, matched by extension only. They are
+neither `unknown` nor `source_code`, so they stay out of the `Unrecognized` format row and
+out of `source_loc`; their nonblank lines still count in all-file LOC like other
+maintained text. Generated, third-party, test-fixture and binary rules still take
+precedence. `.orig` and `.rej` leftovers from applying a patch are not matched.
+
 The complete evidence browser filters inventory by category and lists largest
 files first. Older imported JSON remains readable with explicit missing
 classification labels rather than being reclassified as genuine unknowns.
