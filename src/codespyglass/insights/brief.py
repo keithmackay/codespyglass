@@ -164,6 +164,20 @@ def _days(value: object) -> str:
     return f"{value:.1f} days" if value < 10 else f"{round(value)} days"
 
 
+def _days_against(value: object, limit: float) -> str:
+    """Days as `_days` writes them, with enough decimals to keep the comparison with `limit`.
+
+    Rounding 21.1 to "21 days" next to a "within 21 days" target reads as meeting it, so
+    a value whose rounded form lands on the other side of `limit` gets more precision.
+    """
+    if not isinstance(value, (int, float)) or value < 1:
+        return _days(value)
+    for digits in (0 if value >= 10 else 1, 1, 2):
+        if (round(value, digits) > limit) == (value > limit):
+            return f"{round(value, digits):.{digits}f} days"
+    return f"{value:.2f} days"
+
+
 def _hours(value: object) -> str:
     return _days(value / 24) if isinstance(value, (int, float)) else "unknown"
 
@@ -409,7 +423,8 @@ def delivery_signals(
         median_days, p90 = lifetime.get("median_days"), lifetime.get("p90_days")
         detail = (
             f"Across {lifetime['measured_branches']} merged branches the median lifetime is "
-            f"{_days(median_days)} and 90% merge within {_days(p90)}."
+            f"{_days_against(median_days, short_median)} and 90% merge within "
+            f"{_days_against(p90, long_tail)}."
         )
         if isinstance(p90, (int, float)) and p90 > long_tail:
             signals.append(
@@ -1008,8 +1023,8 @@ def shop_profile(
         tile(
             "branch-lifetime",
             "Feature branch lifetime",
-            f"{_days(median_days)} median",
-            f"90% merge within {_days(p90)}; longest {_days(lifetime.get('longest_days'))}, over "
+            f"{_days_against(median_days, t.number('branches.short_median_days'))} median",
+            f"90% merge within {_days_against(p90, t.number('branches.long_tail_p90_days'))}; longest {_days(lifetime.get('longest_days'))}, over "
             f"{lifetime['measured_branches']} merged branches. "
             + (
                 "Short branches mean work is integrated continuously in small steps."

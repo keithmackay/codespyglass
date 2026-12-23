@@ -220,3 +220,34 @@ def test_often_edited_test_suites_are_not_churn_hotspots():
     metrics = {"tests/hooks/hooks.test.js": 273, "src/hooks/run.js": 60}
     rows = _hotspots(metrics, stats, default_thresholds())
     assert [row["path"] for row in rows] == ["src/hooks/run.js"]
+
+
+def test_branch_lifetime_keeps_precision_where_rounding_would_meet_the_target():
+    from codespyglass.insights.brief import _days_against, delivery_signals, shop_profile
+
+    delivery = {
+        "aggregate": {
+            "branch_lifetime": {
+                "measured_branches": 123,
+                "median_days": 2.61,
+                "p90_days": 21.1,
+                "longest_days": 123.6,
+            }
+        }
+    }
+    signal = next(
+        s for s in delivery_signals(delivery, None) if s.title.startswith("Some branches live")
+    )
+    assert "90% merge within 21.1 days." in signal.detail
+    assert "median lifetime is 2.6 days" in signal.detail
+    assert signal.target.startswith("90% of branches merge within 21 days")
+    tile = next(t for t in shop_profile(delivery, None) if t["id"] == "branch-lifetime")
+    assert "90% merge within 21.1 days;" in tile["detail"]
+
+    assert _days_against(21.1, 21) == "21.1 days"
+    assert _days_against(21.04, 21) == "21.04 days"
+    assert _days_against(21.0, 21) == "21 days"
+    assert _days_against(20.6, 21) == "21 days"
+    assert _days_against(45.3, 21) == "45 days"
+    assert _days_against(3.04, 3) == "3.04 days"
+    assert _days_against(None, 3) == "unknown"
