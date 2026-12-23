@@ -71,6 +71,12 @@ class InsightOptions:
     llm_model: str | None = None
     llm_excerpts: bool = False
     thresholds: Thresholds | None = None
+    # Vendored trees (relative globs) that also get their own section; set by the scan.
+    assess_vendored: tuple[str, ...] = ()
+    # Their files the folder selection leaves out, with language rows read for that section
+    # alone: kept out of results.json's ``files`` and ``language_analysis`` (#127, decision B).
+    assessed_paths: tuple[str, ...] = ()
+    assessed_sources: tuple[Mapping[str, Any], ...] = ()
     # File types left out of the work-mix estimate's default view (report filters still list them).
     work_mix_exclude: tuple[str, ...] = ()
     # "auto" uses the inference; "yes" and "no" are the user's own answer.
@@ -253,6 +259,18 @@ def build_insights(
     source = [row for row in files if row.get("file_category") == "source_code"]
     source_paths = [str(row["path"]) for row in source if not row.get("is_binary")]
     thresholds = options.thresholds or default_thresholds()
+    from codespyglass.insights.vendored_assessment import (
+        AssessedTrees,
+        build_vendored_assessment,
+    )
+
+    assessed = AssessedTrees(
+        payload,
+        options.assess_vendored,
+        extra_paths=options.assessed_paths,
+        extra_sources=options.assessed_sources,
+    )
+    separate_stats: dict[str, FileStat] = {}
 
     collection = (
         collect_delivery_insights(
@@ -263,6 +281,8 @@ def build_insights(
             until=until,
             thresholds=thresholds,
             work_mix_exclude=options.work_mix_exclude,
+            separate_paths=assessed.source_paths(),
+            separate_stats=separate_stats,
         )
         if options.delivery and repository_paths
         else DeliveryCollection({"status": "not_requested", "aggregate": None, "repositories": []})
@@ -414,6 +434,18 @@ def build_insights(
         "hidden_coupling": hidden,
         "llm": model,
         "thresholds": thresholds.report(),
+        **(
+            {
+                "vendored_assessment": build_vendored_assessment(
+                    payload,
+                    assessed,
+                    changed=separate_stats,
+                    rank_hotspots=lambda scores: _hotspots(scores, separate_stats, thresholds),
+                )
+            }
+            if options.assess_vendored
+            else {}
+        ),
     }
     if guide_review is not None:
         # Moved into the ai_readiness block by the scan; never left in `insights`.

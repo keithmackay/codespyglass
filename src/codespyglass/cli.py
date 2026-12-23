@@ -397,6 +397,15 @@ def build_parser() -> argparse.ArgumentParser:
         "separately as in vendored code",
     )
     scan.add_argument(
+        "--assess-vendored",
+        action="append",
+        default=[],
+        metavar="GLOB",
+        help="like --vendored, and also give the matching tree its own report section with size, "
+        "complexity, change hotspots, code patterns, dependencies, advisories and secrets "
+        "(repeatable). First-party grades and totals are the same as with --vendored",
+    )
+    scan.add_argument(
         "--include-hidden", action="store_true", help="include files in hidden folders"
     )
     add_folder_arguments(scan)
@@ -1728,6 +1737,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 report_layout=reporting.report_layout,
                 activity_view=reporting.activity_view,
                 subproject_discovery=subproject_discovery,
+                assess_vendored=tuple(args.assess_vendored),
                 developer_pseudonyms=bool(args.developer_pseudonyms or args.developer_decoder),
                 developer_decoder_path=args.developer_decoder,
                 developer_handle_mapping_path=args.developer_handle_mapping,
