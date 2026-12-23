@@ -985,8 +985,8 @@ These signals come from Git history, hosted pull-request and issue data, Azure D
 
 | Signal | Grade | Condition | Notes |
 |---|---|---|---|
-| Code changes rarely come with tests | D | Share of source-changing commits that also change a test is below 10%. | Heuristic. Needs `tests.min_source_commits` source-changing commits. |
-| Tests accompany only some changes | C | Share is at least 10% and below 25%. | Heuristic. Needs `tests.min_source_commits` source-changing commits. |
+| Code changes rarely come with tests | D | Share of source-changing commits that also change a test is below 10%. | Heuristic. Needs `tests.min_source_commits` source-changing commits. Not raised when at least `tests.inline_language_share` of them change Rust source, whose unit tests sit inline in the same file. |
+| Tests accompany only some changes | C | Share is at least 10% and below 25%. | Heuristic. Needs `tests.min_source_commits` source-changing commits. Not raised when at least `tests.inline_language_share` of them change Rust source, whose unit tests sit inline in the same file. |
 | Tests change alongside code | B | Share is at least 40% and below 60%. Shares between the 'some' and 'good' limits produce no signal. | Heuristic. Needs `tests.min_source_commits` source-changing commits. |
 | Tests change alongside code | A | Share is at least 60%. | Heuristic. Needs `tests.min_source_commits` source-changing commits. |
 | Failing tests do not fail the pipeline | C | A pipeline's successful runs carry more than 10% and at most 50% of tests that did not pass. | Azure DevOps Test Management (Read). Judged per pipeline with at least `published_tests.min_results` results in successful runs. |

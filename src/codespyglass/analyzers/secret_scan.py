@@ -34,6 +34,7 @@ from codespyglass.analyzers.review_rules import (
     read_text_file,
     shannon_entropy,
 )
+from codespyglass.analyzers.rust_tests import rust_test_lines
 from codespyglass.git_stream import git_command, git_environment
 
 SECRET_CATALOGUE = "secret-rules-v1.json"
@@ -271,6 +272,13 @@ def scan_secret_lines(
     folded = text.casefold()
     index = LineIndex(list(lines))
     test_path = is_test_or_example_path(path)
+    # Inline Rust tests (#225) are found only in a whole file, where the attribute and
+    # the braces around it are all present; a history hunk is a fragment.
+    inline_tests = (
+        rust_test_lines(lines)
+        if not test_path and line_numbers is None and path.casefold().endswith(".rs")
+        else frozenset()
+    )
     confirmed_positions: set[int] = set()
     heuristic_positions: set[int] = set()
     found: dict[tuple[int, str], SecretMatch] = {}
@@ -309,7 +317,7 @@ def scan_secret_lines(
                 source=source,
                 fingerprint=fingerprint(salt, rule.category, fingerprint_value),
                 likely_placeholder=placeholder,
-                test_or_example=test_path,
+                test_or_example=test_path or position in inline_tests,
                 commit=commit,
             )
             (heuristic_positions if heuristic else confirmed_positions).add(position)
