@@ -20,3 +20,8 @@ def inline_code(value: str) -> str:
     longest_run = max((len(run) for run in re.findall(r"`+", normalized)), default=0)
     delimiter = "`" * (longest_run + 1)
     return f"{delimiter}{normalized}{delimiter}"
+
+
+def table_code(value: str) -> str:
+    """Inline code for a table cell: GFM splits cells on ``|`` even inside code spans."""
+    return inline_code(value).replace("|", r"\|")
