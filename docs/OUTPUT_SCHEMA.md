@@ -208,9 +208,11 @@ Exclusive category IDs are `source_code`, `configuration_data`,
 `dependency_metadata`, `documentation`, `generated_build`, `third_party`,
 `test_fixture`, `assets_binary` and `unknown`. `test_fixture` holds every file under
 a `testdata/`, `test_data/` or `test-data/` folder (the Go convention for test input);
-like generated and third-party files, these are not judged as the team's code, so
-they stay out of complexity, nesting, parse-coverage and source security-rule
-headlines. Categories use reviewed filename/path/binary-flag
+like generated and third-party files, these are not judged as the team's code
+(`counts_as_team_code`), so they stay out of complexity, nesting, parse-coverage,
+source security-rule, test/documentation evidence, developer-activity and
+AI-attribution code totals. Their raw records stay in `files`, and their `code_origin`
+is still `team`. Categories use reviewed filename/path/binary-flag
 rules, not verified authorship or runtime use. The classifier never reads source
 contents. Raw file/LOC/byte totals are preserved, including zero-line binaries.
 

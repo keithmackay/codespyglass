@@ -251,7 +251,7 @@ def test_test_data_folders_are_fixtures_not_team_code(path):
     assert selected.category_label == "Test fixture data"
     assert "test-data folder" in selected.basis
     assert counts_as_team_code(path) is False
-    assert code_origin(path)[0] == "team"
+    assert code_origin(path) == ("team", selected.basis)
 
 
 @pytest.mark.parametrize(

@@ -669,7 +669,7 @@ NOT_TEAM_CODE_CATEGORIES = frozenset({"generated_build", "third_party", "test_fi
 # Source origins that may be the team's code. ``unknown`` only marks a path outside the
 # bounded classification rules; it is kept rather than silently hiding findings.
 TEAM_CODE_ORIGINS = frozenset({"project", "unknown"})
-NOT_GRADED_NOTE = "in generated or vendored code (not graded)"
+NOT_GRADED_NOTE = "in generated, vendored or test-fixture code (not graded)"
 
 
 @lru_cache(maxsize=65536)
@@ -719,6 +719,9 @@ def _code_origin(path: str, declared: tuple[str, ...]) -> tuple[CodeOrigin, str]
         return "vendored", selected.basis
     if selected.category == "generated_build":
         return "generated", selected.basis
+    if selected.category == "test_fixture":
+        # Written by the team, but fixture input: labelled team, with the reason that matched.
+        return "team", selected.basis
     if selected.basis == _UNCLASSIFIABLE_BASIS:
         return "unknown", selected.basis
     return "team", TEAM_CODE_REASON
