@@ -286,3 +286,29 @@ def test_test_class_suffix_needs_a_capital_test_word(path, expected):
     from codespyglass.file_classification import is_test_path
 
     assert is_test_path(path) is expected
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "packages/effect-codex-app-server/src/_generated/schema.gen.ts",
+        "packages/effect-acp/src/_generated/meta.gen.ts",
+        "packages/effect-acp/src/_generated/index.ts",
+        "web/src/__generated__/AppQuery.graphql.ts",
+        "apps/web/src/routeTree.gen.ts",
+        "api/client.gen.go",
+    ],
+)
+def test_codegen_directories_and_gen_filenames_are_generated_build(path):
+    """#216: ``_generated/`` folders and ``*.gen.<ext>`` files are not team code."""
+    selected = classify_file(file(path, "TypeScript", 1000))
+    assert selected.category == "generated_build"
+    assert counts_as_team_code(path) is False
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["src/generated/helpers.ts", "src/gen/routes.ts", "src/codegen.ts", "src/_generated.ts"],
+)
+def test_lookalike_generated_names_stay_source_code(path):
+    assert classify_file(file(path, "TypeScript", 10)).category == "source_code"
