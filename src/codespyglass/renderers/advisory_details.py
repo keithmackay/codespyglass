@@ -18,18 +18,26 @@ def advisory_anchor(item: Vulnerability) -> str:
     return "advisory-" + hashlib.sha256(identity.encode("utf-8", errors="replace")).hexdigest()[:20]
 
 
+_NON_PRODUCTION_LABELS = {"fixture": "Test fixture", "archived": "Archived"}
+
+
 def render_advisory_preview(
     vulnerabilities: Sequence[Vulnerability], *, escape: Callable[[object], str], limit: int = 100
 ) -> str:
     e = escape
     # Team matches first, then those only in vendored lockfiles; every match is counted.
+    # Then those only in test-fixture or archived lockfiles, listed but not graded.
     ordered = sorted(
-        vulnerabilities, key=lambda item: (item.vendored, vulnerability_sort_key(item))
+        vulnerabilities,
+        key=lambda item: (item.non_production, item.vendored, vulnerability_sort_key(item)),
     )
     vendored = sum(item.vendored for item in ordered)
+    non_production = sum(item.non_production for item in ordered)
     counts = (
-        f"{len(ordered) - vendored:,} first-party, {vendored:,} in vendored code"
-        if vendored
+        f"{len(ordered) - vendored - non_production:,} first-party"
+        + (f", {vendored:,} in vendored code" if vendored else "")
+        + (f", {non_production:,} in test-fixture or archived lockfiles" if non_production else "")
+        if vendored or non_production
         else f"{len(ordered):,}"
     )
     out = [
@@ -51,6 +59,20 @@ def render_advisory_preview(
                 )
             ]
             if vendored
+            else []
+        ),
+        *(
+            [
+                (
+                    f"<p>{non_production:,} match(es) come from lockfiles in test-fixture or "
+                    "archived folders (<code>fixtures/</code>, <code>testdata/</code>, "
+                    "<code>archived/</code> and similar names; a folder-name heuristic). They are "
+                    "listed last and labelled <strong>Test fixture</strong> or "
+                    "<strong>Archived</strong>, but do not count toward the Dependencies "
+                    "grade.</p>"
+                )
+            ]
+            if non_production
             else []
         ),
         f'<p><a href="#evidence-explorer" data-explorer-section="vulnerabilities">Browse all {len(ordered):,} advisory matches with search and filters</a></p>',
@@ -81,6 +103,12 @@ def render_advisory_preview(
                 f"<td>{e(', '.join(item.fixed_versions) or 'No fixed version supplied')}</td>",
                 f'<td><span class="path">{e(item.source_path or "Source manifest not supplied")}</span>'
                 + ("<br><strong>In vendored code</strong>" if item.vendored else "")
+                + (
+                    f'<br><strong title="{e(item.origin_reason)}">'
+                    f"{_NON_PRODUCTION_LABELS[item.origin]} (not graded)</strong>"
+                    if item.non_production
+                    else ""
+                )
                 + (
                     "<br>" + origin_badge_html(item.code_origin, item.code_origin_reason, e)
                     if item.source_path and item.code_origin != "team"
