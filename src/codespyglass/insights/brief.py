@@ -632,10 +632,12 @@ def _module_graph_notes(non_production: int, layering: Sequence[Mapping[str, Any
         )
     if layering:
         first = layering[0]
+        folders = first.get("folders") or []
+        example = f"{first['source']} → {folders[0] if folders else first['target']}"
         notes += (
             f" {len(layering)} production module dependenc{'ies' if len(layering) != 1 else 'y'}"
-            f" reach into a scripts or tools folder (for example {first['source']} → "
-            f"{first['target']}); a layering note, not graded."
+            f" reach into a scripts or tools folder (for example {example}); a layering note,"
+            " not graded."
         )
     return notes
 

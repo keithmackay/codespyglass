@@ -29,8 +29,11 @@ _TOOLING_CONFIG = re.compile(
     r")$",
     re.IGNORECASE,
 )
-# Build and maintenance scripts: anything under a `scripts/` or `tools/` folder, at any depth.
-_TOOLING_DIR = re.compile(r"(^|/)(?:scripts|tools)/", re.IGNORECASE)
+# Build and maintenance scripts: a `scripts/` or `tools/` folder, at any depth, unless it sits
+# inside an application source root. `src/tools/` (agent tools) and `static/js/editor/tools/`
+# (editor tools) are first-party runtime code, not repository tooling.
+_TOOLING_DIRS = frozenset({"scripts", "tools"})
+_SOURCE_ROOTS = frozenset({"src", "app", "lib", "pkg", "static", "frontend", "backend"})
 
 
 def is_tooling_config(path: str) -> bool:
@@ -38,9 +41,25 @@ def is_tooling_config(path: str) -> bool:
     return bool(_TOOLING_CONFIG.search(path))
 
 
+def tooling_folder(path: str) -> str | None:
+    """The `scripts/` or `tools/` folder a file sits in, e.g. `web/scripts/`, or None.
+
+    A folder of that name below an application source root (`src/`, `app/`, `lib/`, `pkg/`,
+    `static/`, `frontend/`, `backend/`) is application code, so it does not count.
+    """
+    folders = path.replace("\\", "/").split("/")[:-1]
+    for index, folder in enumerate(folders):
+        name = folder.lower()
+        if name in _SOURCE_ROOTS:
+            return None
+        if name in _TOOLING_DIRS:
+            return "/".join(folders[: index + 1]) + "/"
+    return None
+
+
 def is_tooling_path(path: str) -> bool:
-    """A file inside a `scripts/` or `tools/` folder."""
-    return bool(_TOOLING_DIR.search(path))
+    """A file inside a `scripts/` or `tools/` folder outside an application source root."""
+    return tooling_folder(path) is not None
 
 
 def source_role(path: str) -> str:

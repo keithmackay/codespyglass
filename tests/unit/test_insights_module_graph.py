@@ -160,8 +160,15 @@ def test_feedback_edges_prefer_cutting_the_lightest_dependency():
         ("rollup.config.mjs", "build-config"),
         ("scripts/gen.ts", "tooling"),
         ("web/scripts/check.ts", "tooling"),
-        ("app/tools/lib/x.py", "tooling"),
+        ("tools/lib/x.py", "tooling"),
+        ("packages/web/tools/x.py", "tooling"),
         ("app/src/scriptsy/x.ts", "production"),
+        # #227: a tools/ or scripts/ folder inside an application source root is app code.
+        ("src/tools/vault.py", "production"),
+        ("static/js/editor/tools/crop.js", "production"),
+        ("app/tools/lib/x.py", "production"),
+        ("packages/web/src/scripts/x.ts", "production"),
+        ("backend/agent/tools/notes.py", "production"),
     ],
 )
 def test_source_role_classifies_each_importing_file(path, role):
@@ -259,7 +266,25 @@ def test_production_imports_of_a_tooling_folder_are_a_layering_note_not_a_cycle(
     [note] = graph["layering_notes"]
     assert note["target"].startswith("scripts") and note["imports"] == 1
     assert note["examples"] == [{"from": "app/src/services/tree.ts", "to": "scripts/lib/walk.mjs"}]
+    assert note["folders"] == ["scripts/"]
     signals = structure_signals(graph, [], None, [])
     flow = next(s for s in signals if s.area == "architecture")
     assert "layering note, not graded" in flow.detail
+    assert f"for example {note['source']} → scripts/)" in flow.detail
     assert any("layering note" in example["detail"] for example in flow.examples)
+
+
+def test_nested_tools_packages_in_a_source_root_are_not_layering_notes(tmp_path):
+    # #227: agent tools under src/ and editor tools under static/ are first-party runtime code.
+    files = _project(
+        tmp_path,
+        {
+            "src/agent_runtime/run.py": "from src.tools import vault\n",
+            "src/tools/vault.py": "x = 1\n",
+            "static/js/galleryEditor.js": "import { crop } from './editor/tools/crop.js';\n",
+            "static/js/editor/tools/crop.js": "export const crop = 1;\n",
+        },
+    )
+    graph = build_module_graph(tmp_path, files, STRUCTURE)
+
+    assert graph["layering_notes"] == []

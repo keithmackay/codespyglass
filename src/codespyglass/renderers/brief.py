@@ -725,7 +725,9 @@ def _module_map(graph: Mapping[str, Any], changes: str = "last year") -> str:
         panel.append(
             "<strong>Production code using a scripts or tools folder</strong><ul>"
             + "".join(
-                f"<li>{_e(note['source'])} → {_e(note['target'])} ({_e(note['imports'])})</li>"
+                f"<li>{_e(note['source'])} → "
+                f"{_e(', '.join(note.get('folders') or []) or note['target'])} "
+                f"({_e(note['imports'])})</li>"
                 for note in layering[:5]
             )
             + "</ul>"
