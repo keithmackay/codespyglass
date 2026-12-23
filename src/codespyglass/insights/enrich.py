@@ -61,6 +61,10 @@ class InsightOptions:
     thresholds: Thresholds | None = None
     # Vendored trees (relative globs) that also get their own section; set by the scan.
     assess_vendored: tuple[str, ...] = ()
+    # Their files the folder selection leaves out, with language rows read for that section
+    # alone: kept out of results.json's ``files`` and ``language_analysis`` (#127, decision B).
+    assessed_paths: tuple[str, ...] = ()
+    assessed_sources: tuple[Mapping[str, Any], ...] = ()
     # File types left out of the work-mix estimate's default view (report filters still list them).
     work_mix_exclude: tuple[str, ...] = ()
 
@@ -223,7 +227,12 @@ def build_insights(
         build_vendored_assessment,
     )
 
-    assessed = AssessedTrees(payload, options.assess_vendored)
+    assessed = AssessedTrees(
+        payload,
+        options.assess_vendored,
+        extra_paths=options.assessed_paths,
+        extra_sources=options.assessed_sources,
+    )
     separate_stats: dict[str, FileStat] = {}
 
     collection = (

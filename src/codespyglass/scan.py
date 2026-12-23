@@ -89,6 +89,7 @@ from codespyglass.git_history_bounds import analyzer_window
 from codespyglass.identity_crypto import encrypt_identity_map
 from codespyglass.identity_mapping import IdentityMapping
 from codespyglass.insights.enrich import InsightOptions, build_insights
+from codespyglass.insights.vendored_assessment import assessed_tree_paths
 from codespyglass.languages.runner import (
     SourceAnalysis,
     analyze_language_bundle,
@@ -790,6 +791,20 @@ def write_scan(
             if not folder_selection.metric_file(item.path)
             and purpose_kinds(item.path) & {"ci", "infrastructure"}
         ]
+    # Trees to assess on their own stay unchecked and out of every first-party total, yet
+    # their files are read for that section alone (#127, decision B): ``assessed_items``
+    # never joins ``items`` or ``language_results``, so it feeds no language metric.
+    assessed_items: list[FileInventory] = []
+    assess_patterns = tuple(dict.fromkeys(filter(None, assess_vendored)))
+    if folder_selection is not None and assess_patterns:
+        retained_paths = {item.path for item in retained_items}
+        left_out = [
+            item
+            for item in all_items
+            if item.path not in retained_paths and folder_selection.vendored_by_default(item.path)
+        ]
+        in_trees = assessed_tree_paths([item.path for item in left_out], assess_patterns)
+        assessed_items = [item for item in left_out if item.path in in_trees]
     sql_parsed = selected_sections is None or wanted("security", "architecture")
 
     def language_packs() -> tuple[list[SourceAnalysis], list[Finding], SqlDialectSelection]:
@@ -823,6 +838,22 @@ def write_scan(
         ),
     )
     language_results, language_findings, sql_selection = language_bundle
+    assessed_sources: list[SourceAnalysis] = []
+    if assessed_items and language_error is None:
+        # Findings are dropped: these files are vendored and graded nowhere. A failure only
+        # leaves the section without function checks, as if the tree had none measured.
+        assessed_sources = _run_isolated(
+            "vendored_assessment_sources",
+            lambda: analyze_language_bundle(
+                root,
+                assessed_items,
+                sql_dialect=sql_selection.dialect,
+                sql_dialect_overrides=sql_dialect_overrides,
+                c_header_language=c_header_language,
+                **language_options,
+            )[0],
+            cast(list[SourceAnalysis], []),
+        )[0]
     application_layers, layer_error, layer_failure = run_selected(
         "application_layer_context",
         lambda: classify_application_layers(items),
@@ -1816,7 +1847,11 @@ def write_scan(
         repo_paths if wanted("repository") else [],
         replace(
             insight_options or InsightOptions(delivery=analysis_profile != "minimal"),
-            assess_vendored=tuple(dict.fromkeys(filter(None, assess_vendored))),
+            assess_vendored=assess_patterns,
+            assessed_paths=tuple(item.path for item in assessed_items),
+            assessed_sources=tuple(
+                json.loads(json.dumps(asdict(source))) for source in assessed_sources
+            ),
         ),
         git_since,
         git_until,

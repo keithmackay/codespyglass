@@ -9,7 +9,7 @@ rows no first-party grade uses and cannot change one.
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from typing import Any
 
 from codespyglass.path_globs import matches_glob_subtree
@@ -28,28 +28,67 @@ def _rows(value: object) -> list[Row]:
     return [row for row in value if isinstance(row, Mapping)] if isinstance(value, list) else []
 
 
-class AssessedTrees:
-    """The vendored trees holding a file that matches a selected pattern."""
+def _select(
+    index: TreeIndex, paths: Iterable[str], patterns: Sequence[str]
+) -> tuple[dict[str, TreeRoot], list[str]]:
+    vendored = [(path, tree) for path in paths if (tree := index.tree_for(path))]
+    selected: dict[str, TreeRoot] = {}
+    unmatched: list[str] = []
+    for pattern in patterns:
+        found = {
+            tree.path: tree for path, tree in vendored if matches_glob_subtree(path, (pattern,))
+        }
+        selected.update(found)
+        if not found:
+            unmatched.append(pattern)
+    return selected, unmatched
 
-    def __init__(self, payload: Mapping[str, Any], patterns: Sequence[str]) -> None:
+
+def assessed_tree_paths(paths: Sequence[str], patterns: Sequence[str]) -> set[str]:
+    """The paths that lie in a vendored tree a pattern selects (decision B of issue #127).
+
+    The scan uses it to read these files apart from the folder selection, for this section only.
+    """
+    if not patterns:
+        return set()
+    index = TreeIndex()
+    selected, _ = _select(index, paths, patterns)
+    return {path for path in paths if (tree := index.tree_for(path)) and tree.path in selected}
+
+
+class AssessedTrees:
+    """The vendored trees holding a file that matches a selected pattern.
+
+    ``extra_paths`` and ``extra_sources`` are the tree files the folder selection leaves
+    out (vendored folders are unchecked by default, #181) and their language rows. They are
+    read for this section only, never stored in ``files`` or ``language_analysis``, so they
+    feed no first-party total or language metric.
+    """
+
+    def __init__(
+        self,
+        payload: Mapping[str, Any],
+        patterns: Sequence[str],
+        *,
+        extra_paths: Sequence[str] = (),
+        extra_sources: Sequence[Row] = (),
+    ) -> None:
         self._index = TreeIndex()
-        self.selected: dict[str, TreeRoot] = {}
-        self.unmatched: list[str] = []
-        vendored = [
-            (path, tree)
-            for row in (_rows(payload.get("files")) if patterns else [])
-            if (tree := self._index.tree_for(path := str(row.get("path"))))
-        ]
-        for pattern in patterns:
-            found = {
-                tree.path: tree for path, tree in vendored if matches_glob_subtree(path, (pattern,))
-            }
-            self.selected.update(found)
-            if not found:
-                self.unmatched.append(pattern)
+        paths = (
+            [str(row.get("path")) for row in _rows(payload.get("files"))] + list(extra_paths)
+            if patterns
+            else []
+        )
+        self.selected, self.unmatched = _select(self._index, paths, patterns)
         self.sources: dict[str, list[Row]] = defaultdict(list)
-        for row in _rows((payload.get("language_analysis") or {}).get("files")):
-            if owner := self.owner(row.get("path")):
+        listed = _rows((payload.get("language_analysis") or {}).get("files"))
+        seen: set[str] = set()
+        for row in [*listed, *extra_sources]:
+            path = str(row.get("path"))
+            if path in seen:
+                continue
+            seen.add(path)
+            if owner := self.owner(path):
                 self.sources[owner].append(row)
 
     def owner(self, path: object) -> str | None:

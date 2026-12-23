@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from codespyglass.cli import main
+from codespyglass.folder_selection import FolderChoices, build_folder_selection
 from codespyglass.insights.vendored_assessment import AssessedTrees, build_vendored_assessment
 from codespyglass.languages.source_origin import declared_vendored_paths
 from codespyglass.priorities import function_level
@@ -80,6 +81,25 @@ def test_first_party_results_are_identical_with_and_without_the_option(scans) ->
     for key in ("brief", "hotspots", "hidden_coupling", "knowledge", "module_graph"):
         assert plain["insights"][key] == assessed["insights"][key], key
     assert [row["path"] for row in plain["insights"]["hotspots"]] == ["app/main.py"]
+
+
+def test_assessed_trees_stay_unchecked_and_feed_no_language_metric(scans) -> None:
+    # Decision B on #127: the tree stays out of the folder selection and every total; its
+    # files are read for the separate section alone.
+    plain, _, out = scans
+    assessed = json.loads((out / "assessed" / "results.json").read_text())
+    assert plain["project_structure"] == assessed["project_structure"]
+    assert plain["language_analysis"] == assessed["language_analysis"]
+    assert plain["files"] == assessed["files"]
+    assert plain["metric_assessments"] == assessed["metric_assessments"]
+    assert plain["folder_selection"] == assessed["folder_selection"]
+    for data in (plain, assessed):
+        assert not any(
+            row["path"].startswith("upstream/") for row in data["language_analysis"]["files"]
+        )
+        assert not any(row["path"].startswith("upstream/") for row in data["files"])
+    (tree,) = assessed["insights"]["vendored_assessment"]["trees"]
+    assert tree["source_files"] == 1 and tree["complexity"]["functions"] == 1
 
 
 def test_the_vendored_tree_has_complexity_and_hotspots_of_its_own(scans) -> None:
@@ -282,3 +302,19 @@ def test_complexity_left_out_of_the_scan_is_not_checked() -> None:
     row = {**_source("a/x.py"), "functions": None, "status": "skipped"}
     text = _markdown(_assess(_payload([row]), "a"))
     assert "Complexity: not checked. This scan measured no function in this tree." in text
+
+
+def test_only_files_unchecked_for_being_vendored_are_read_for_the_section(tmp_path: Path) -> None:
+    for path in ("app/main.py", "vendor/lib/x.py", "vendor/tests/test_x.py"):
+        (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / path).write_text("x = 1\n")
+    selection = build_folder_selection(tmp_path)
+    assert selection.vendored_by_default("vendor/lib/x.py")
+    # A test folder inside the tree stays out, as first-party tests do; checked code is not "left out".
+    assert not selection.vendored_by_default("vendor/tests/test_x.py")
+    assert not selection.vendored_by_default("app/main.py")
+    # An explicit uncheck wins, and so does a recheck (the file is then in the metrics).
+    excluded = build_folder_selection(tmp_path, FolderChoices(exclude_folders=("vendor",)))
+    assert not excluded.vendored_by_default("vendor/lib/x.py")
+    included = build_folder_selection(tmp_path, FolderChoices(include_folders=("vendor",)))
+    assert not included.vendored_by_default("vendor/lib/x.py")

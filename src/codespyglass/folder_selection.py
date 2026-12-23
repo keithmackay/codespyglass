@@ -714,6 +714,27 @@ class FolderSelection:
         """
         return self.file_checked(relative_file) or is_conventional_ci_path(relative_file)
 
+    def vendored_by_default(self, relative_file: str) -> bool:
+        """Whether a file is out of the code metrics only because its tree is vendored.
+
+        True when the folder that unchecks it is a vendored folder left at its default.
+        A test or build folder inside the tree, or a folder the user unchecked, is not.
+        """
+        if self.metric_file(relative_file):
+            return False
+        parent = relative_file.rsplit("/", 1)[0] if "/" in relative_file else "."
+        root = self.states.get(self.state_for(parent).unchecked_root or "")
+        if root is None or root.category != "vendored" or root.decision != "default":
+            return False
+        # A collapsed tree lists no inner folders, so judge those below the root here.
+        parts = parent.split("/")
+        for depth in range(len(root.path.split("/")) + 1, len(parts) + 1):
+            rule = folder_rule("/".join(parts[:depth]))
+            if rule is not None and rule.category != "vendored":
+                if not (rule.category == "hidden" and self.include_hidden):
+                    return False
+        return True
+
     def checked_folders(self) -> list[str]:
         return [path for path, state in self.states.items() if state.checked and path != "."]
 
