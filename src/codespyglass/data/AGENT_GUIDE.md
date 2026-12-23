@@ -152,11 +152,11 @@ Ask: *"The contributors section counts commits by author. Choose one: (a) generi
 
 ### Step 6. Dependency advisory and licence lookup (only if `dependencies` or `licenses` is included)
 
-Ask: *"To find known vulnerabilities, the tool can send your dependencies' names, versions and ecosystems (not your source) to OSV.dev, and package metadata to deps.dev for licences. Do you want that?"*
+Ask: *"To find known vulnerabilities, the tool can send your dependencies' names, versions and ecosystems, and the public IDs of advisories that lack a severity (not your source), to OSV.dev, and package metadata to deps.dev for licences. Do you want that?"*
 
 | Choice | Flags | Sends |
 |---|---|---|
-| Online (the tool's default) | none (or `--vulnerability-scan online`) | package names, versions, ecosystems to OSV.dev; package metadata to deps.dev |
+| Online (the tool's default) | none (or `--vulnerability-scan online`) | package names, versions, ecosystems and public IDs of advisories without a severity to OSV.dev; package metadata to deps.dev |
 | Advisories only | `--no-license-scan` | OSV.dev only |
 | Offline | `--vulnerability-scan offline --no-license-scan` | nothing; reads a local advisory database, and the result is marked partial because its age is unknown |
 | Off | `--vulnerability-scan disabled --no-license-scan` | nothing; no advisory result. `--no-license-scan` is required, otherwise the tool exits with "--license-scan requires --vulnerability-scan online". |
@@ -184,6 +184,7 @@ Tool ids: `scc`, `gitleaks`, `ruff`, `bandit`, `hadolint`, `osv`, `sonarqube`. A
 - **Hidden folders**: `--include-hidden` (conventional CI configuration is always included).
 - **Thresholds**: *"Do you have a thresholds file that changes how grades are decided?"* `--thresholds FILE`, a JSON object of threshold id to value. An unknown id stops the run before any analysis. See [Thresholds](docs/EXECUTIVE_BRIEF.md#thresholds).
 - **SQL dialect** (ask when the target has `.sql` files and no dialect is set): *"The project has SQL files. Which database do they target: PostgreSQL, MySQL, MariaDB, SQL Server, Oracle, SQLite, BigQuery, Snowflake, Redshift, Databricks, Spark SQL, Db2 or Teradata?"* Pass `--sql-dialect NAME` (`postgres`, `mysql`, `mariadb`, `tsql`, `oracle`, `sqlite`, `bigquery`, `snowflake`, `redshift`, `databricks`, `sparksql`, `db2`, `teradata`), or `--sql-dialect-for 'GLOB=NAME'` per folder when several are mixed. If the person does not know, leave it out: CodeSpyglass infers a dialect only when drivers, database images or dialect-only syntax clearly point to one, labels it `inferred` with the evidence, and otherwise leaves SQL unparsed and names the candidates and the flag in the report. `.sql` alone never selects a dialect.
+- **Accepted advisories**: *"Do you keep a record of dependency advisories you have reviewed and accepted?"* Common files in the repository (`osv-scanner.toml`, `.trivyignore`, `.nsprc`, `audit-ci` JSON, `advisory-exceptions.md` or `.csv`) are read automatically; pass one kept elsewhere with `--advisory-exceptions PATH`. Accepted advisories are listed apart and not graded. Tell the person about any exception reported as lapsed, without a reason, or stale. See [Recorded advisory exceptions](docs/DEPENDENCIES.md#recorded-advisory-exceptions).
 - **Git insights**: `--no-insights` omits the Git working-practice insights.
 - **Lookup time limit**: `--lookup-timeout SECONDS` (default 600) bounds the OSV-Scanner run and each deps.dev licence request; raise it only if a large tree reports that OSV-Scanner did not finish in time.
 

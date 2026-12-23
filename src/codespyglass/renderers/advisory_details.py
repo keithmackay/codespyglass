@@ -7,6 +7,7 @@ from collections.abc import Callable, Sequence
 
 from codespyglass.advisories import advisory_url, vulnerability_sort_key
 from codespyglass.analyzers.osv_scanner import Vulnerability
+from codespyglass.renderers.advisory_fixes import fix_text, import_text, relation_text
 from codespyglass.renderers.origin_labels import origin_badge_html
 
 
@@ -98,7 +99,7 @@ def render_advisory_preview(
             [
                 f'<tr id="{advisory_anchor(item)}">',
                 f'<th scope="row">{e(item.package)}@{e(item.version)}<br><small>{e(item.ecosystem)}</small></th>',
-                f"<td>{e(item.severity or 'Not supplied')}</td><td>{cves}</td>",
+                f"<td>{e(item.severity or 'Unrated')}</td><td>{cves}</td>",
                 f"<td>{e(', '.join(item.fixed_versions) or 'No fixed version supplied')}</td>",
                 f'<td><span class="path">{e(item.source_path or "Source manifest not supplied")}</span>'
                 + ("<br><strong>In vendored code</strong>" if item.vendored else "")
@@ -112,6 +113,16 @@ def render_advisory_preview(
                     "<br>" + origin_badge_html(item.code_origin, item.code_origin_reason, e)
                     if item.source_path and item.code_origin != "team"
                     else ""
+                ),
+                (
+                    "<br><strong>Fix for this version:</strong> "
+                    f"{e(fix_text(item.fix_status, item.fixed_version, item.bump_kind))}; "
+                    f"{e(relation_text(item.direct))}"
+                    + (
+                        f"; imported: {e(import_text(item.first_party_import).lower())} (inferred)"
+                        if item.first_party_import
+                        else ""
+                    )
                 ),
                 f"<br>{primary}<details><summary>Why flagged and affected versions</summary>",
                 f"<p>{e(item.summary or 'No advisory description was supplied. Open the advisory overview for details.')}</p>",

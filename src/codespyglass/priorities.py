@@ -14,6 +14,7 @@ from pathlib import PurePosixPath
 from typing import Any
 
 from codespyglass.advisories import cve_ids
+from codespyglass.advisory_fixes import lacks_fix
 from codespyglass.advisory_severity import display_bucket
 from codespyglass.analyzers.dependencies import Dependency
 from codespyglass.analyzers.inventory import FileInventory
@@ -36,7 +37,11 @@ PRIORITY_LABELS = {
     5: "Best practice",
 }
 PRIORITY_COLORS = {1: "red", 2: "orange", 3: "yellow", 4: "light-green", 5: "dark-green"}
-_SEVERITY = {"critical": 1, "high": 2, "medium": 3, "low": 4, "unknown": 3}
+# Priority level per advisory severity. An unrated advisory may be critical, so it holds
+# the level a high match would get until it is rated.
+_SEVERITY = {"critical": 1, "high": 2, "medium": 3, "low": 4, "unknown": 2}
+# Worst first among records of one vulnerability: any rating beats a missing one.
+_RATED_FIRST = ("critical", "high", "medium", "low", "unknown")
 _UNAVAILABLE_LICENSES = {"", "unknown", "noassertion", "none", "not specified"}
 _VALIDATED_KINDS = {"validated_security_issue", "confirmed_security_issue"}
 _REVIEWED_KINDS = _VALIDATED_KINDS | {"reviewed_security_issue"}
@@ -118,8 +123,8 @@ def _criteria(*descriptions: str) -> list[PriorityCriterion]:
 RUBRICS = {
     "dependencies.known_advisories": _criteria(
         "At least one published critical-severity advisory matches an inventoried package version.",
-        "No critical match; at least one published high-severity advisory matches.",
-        "No critical/high match; a medium/moderate or unknown-severity advisory matches.",
+        "No critical match; at least one published high-severity or unrated advisory matches.",
+        "No critical/high or unrated match; a medium/moderate-severity advisory matches.",
         "Only low-severity advisory matches remain.",
         "The advisory lookup completed and returned no matches for the inventoried scope.",
     ),
@@ -230,6 +235,16 @@ RUBRICS = {
     ),
 }
 
+# Rules that adjust a criterion's level, printed with it in docs/GRADING_CRITERIA.md.
+RUBRIC_NOTES = {
+    "dependencies.known_advisories": (
+        "A match whose advisory names no fixed release counts one level less severe than its "
+        "severity (a critical one as high, down to low), so fixable matches left unfixed weigh "
+        "more. Malicious packages, matches with no severity and matches whose fix could not be "
+        "identified keep their full weight."
+    ),
+}
+
 
 def _status(analyzers: Sequence[AnalyzerStatus], name: str) -> str | None:
     return next((item.status for item in analyzers if item.name == name), None)
@@ -318,6 +333,11 @@ def _severity(value: str | None) -> str:
     return display_bucket(value)
 
 
+def _group_severity(group: Sequence[Vulnerability]) -> str:
+    """The worst rating any record of one vulnerability carries, or ``unknown``."""
+    return min((_severity(item.severity) for item in group), key=_RATED_FIRST.index)
+
+
 def _package_key(ecosystem: str, name: str, version: str) -> tuple[str, str, str]:
     system = ecosystem.casefold()
     if system == "nuget":
@@ -361,7 +381,7 @@ def _advisory_groups(vulnerabilities: Sequence[Vulnerability]) -> list[list[Vuln
         sorted(
             group,
             key=lambda item: (
-                _SEVERITY[_severity(item.severity)],
+                _RATED_FIRST.index(_severity(item.severity)),
                 item.advisory_id,
                 item.source_path or "",
                 item.package,
@@ -373,7 +393,8 @@ def _advisory_groups(vulnerabilities: Sequence[Vulnerability]) -> list[list[Vuln
     return sorted(
         ordered_groups,
         key=lambda group: (
-            min(_SEVERITY[_severity(item.severity)] for item in group),
+            _SEVERITY[_group_severity(group)],
+            _group_severity(group) == "unknown",
             group[0].package.casefold(),
             group[0].version,
             group[0].advisory_id,
@@ -426,10 +447,7 @@ def _dependencies(
     complete = status == "completed" and _status(analyzers, "dependency_inventory") == "completed"
 
     def severity_counts(selected: list[list[Vulnerability]]) -> Counter[str]:
-        return Counter(
-            min((_severity(item.severity) for item in group), key=lambda value: _SEVERITY[value])
-            for group in selected
-        )
+        return Counter(_group_severity(group) for group in selected)
 
     severities = severity_counts(groups)
     refs = sorted({f"advisory:{item.advisory_id}" for group in listed for item in group})
@@ -442,7 +460,7 @@ def _dependencies(
             key=lambda value: (
                 value.non_production,
                 value.vendored,
-                _SEVERITY[_severity(value.severity)],
+                _RATED_FIRST.index(_severity(value.severity)),
             ),
         )
         fixes = sorted({version for match in group for version in match.fixed_versions})
@@ -460,6 +478,9 @@ def _dependencies(
             if identifiers
             else "No CVE ID was supplied; review the advisory. "
         )
+        # One vulnerability has one rating, even when this record of it carries none.
+        rating = _group_severity(group)
+        rating = "unrated" if rating == "unknown" else rating
         where = (
             f" {_NON_PRODUCTION_WHERE[item.origin]}"
             if item.non_production
@@ -471,13 +492,20 @@ def _dependencies(
             PriorityExample(
                 _path(item.source_path),
                 None,
-                f"{item.package} {item.version}: {_severity(item.severity)} advisory match.{where} "
+                f"{item.package} {item.version}: {rating} advisory match.{where} "
                 f"{identifier_text}{fix_text}",
                 f"advisory:{item.advisory_id}",
             )
         )
     if groups:
-        level = min(_SEVERITY[value] for value in severities)
+        unfixable = [
+            lacks_fix(group) and "unknown" not in severity_counts([group]) for group in groups
+        ]
+        level = min(
+            min(4, _SEVERITY[value] + no_fix)
+            for group, no_fix in zip(groups, unfixable, strict=True)
+            for value in severity_counts([group])
+        )
         versions = {
             _package_key(item.ecosystem, item.package, item.version)
             for group in groups
@@ -486,20 +514,35 @@ def _dependencies(
         summary = (
             f"{len(groups)} distinct package-version/advisory matches affect {len(versions)} package versions: "
             f"{severities['critical']} critical, {severities['high']} high, "
-            f"{severities['medium'] + severities['unknown']} medium or unclassified, {severities['low']} low."
+            f"{severities['medium']} medium, {severities['low']} low, {severities['unknown']} unrated."
         )
         action = "Update the affected packages to suitable supported fixed releases. Start with critical/high matches; check reachability, and remove or isolate a dependency when a fix is unavailable."
+        if severities["unknown"]:
+            summary += (
+                " An unrated advisory has no published severity, could be critical, and is "
+                "graded like a high match until it is rated."
+            )
+            action += " Look up the severity of each unrated match."
         if vendored:
 
             def split(selected: list[list[Vulnerability]]) -> str:
                 counts = severity_counts(selected)
-                return f"{len(selected)} ({counts['critical']} critical, {counts['high']} high)"
+                unrated = f", {counts['unknown']} unrated" if counts["unknown"] else ""
+                return (
+                    f"{len(selected)} ({counts['critical']} critical, "
+                    f"{counts['high']} high{unrated})"
+                )
 
             summary += (
                 f" By origin: {split(first_party)} in first-party dependencies and "
                 f"{split(vendored)} only in vendored code (--vendored or conventional third-party folders)."
             )
             action += " For matches in vendored code, update the vendored copy from a fixed upstream release."
+        if any(unfixable):
+            summary += (
+                f" {sum(unfixable)} match(es) have no fixed release and are graded one level less "
+                "severe than their severity."
+            )
         summary += _non_production_note(non_production)
     elif complete:
         level, summary = (

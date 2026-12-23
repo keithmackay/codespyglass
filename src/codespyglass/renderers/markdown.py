@@ -26,6 +26,8 @@ from codespyglass.priorities import (
     PriorityAssessment,
     build_priority_assessments,
 )
+from codespyglass.renderers.advisory_exceptions import accepted_count, exceptions_markdown
+from codespyglass.renderers.advisory_fixes import fix_text, ready_markdown, relation_text
 from codespyglass.renderers.ai_attribution import render_ai_attribution_markdown
 from codespyglass.renderers.composition_formats import (
     FORMAT_GROUPING_DESCRIPTION,
@@ -456,7 +458,7 @@ def _responsible_lines(usage: Mapping[str, Any] | None) -> list[str]:
         + EVIDENCE_ANCHOR
         + "). An import shows use, not that the vulnerable code is called.",
         "",
-        "| Direct dependency | Project | Kind | Critical | High | Medium | Low | Unclassified | Matches | Imported by (production / test / tooling) |",
+        "| Direct dependency | Project | Kind | Critical | High | Medium | Low | Unrated | Matches | Imported by (production / test / tooling) |",
         "|---|---|---|---:|---:|---:|---:|---:|---:|---|",
     ]
     for row in rows[:MAX_MARKDOWN_RESPONSIBLE]:
@@ -569,6 +571,7 @@ def render_report(
     findings: Sequence[Finding] = (),
     dependencies: Sequence[Dependency] = (),
     vulnerabilities: Sequence[Vulnerability] = (),
+    advisory_exceptions: Mapping[str, Any] | None = None,
     analyzers: Sequence[AnalyzerStatus] = (),
     package_licenses: Sequence[PackageLicense] = (),
     declared_package_licenses: Sequence[DeclaredPackageLicense] = (),
@@ -955,7 +958,7 @@ def render_report(
     if vulnerabilities:
         lines.extend(
             [
-                "| Advisory | CVE overview | Package | Version | What is wrong | Affected range(s) | Severity | Fixed version(s) | Advisory updated | Source |",
+                "| Advisory | CVE overview | Package | Version | What is wrong | Affected range(s) | Severity | Fixed release | Advisory updated | Source |",
                 "|---|---|---|---|---|---|---|---|---|---|",
             ]
         )
@@ -978,7 +981,10 @@ def render_report(
                 "; ".join(f"[{overview.id}]({overview.url})" for overview in item.cve_overviews)
                 or "No CVE ID supplied; review the advisory."
             )
-            fixed = _table_cell(", ".join(item.fixed_versions) or "Not provided")
+            fixed = _table_cell(
+                fix_text(item.fix_status, item.fixed_version, item.bump_kind, item.fixed_versions)
+                + f"; {relation_text(item.direct)}"
+            )
             affected = _table_cell("; ".join(item.affected_ranges) or "Not provided")
             source = _table_cell(
                 (item.source_path or "Not provided")
@@ -1009,11 +1015,15 @@ def render_report(
                     "",
                 ]
             )
+        lines.extend(ready_markdown(dependency_usage))
         lines.extend(_responsible_lines(dependency_usage))
     else:
         lines.append(
             "No vulnerability results are available; see analyzer status for whether scanning was disabled or incomplete."
+            if not accepted_count(advisory_exceptions)
+            else "No open advisory matches; every match is accepted (recorded)."
         )
+    lines.extend(exceptions_markdown(advisory_exceptions))
     lines.extend(["", "## Analyzer status", "", "| Analyzer | Status | Details |", "|---|---|---|"])
     for analyzer in analyzers:
         detail = _table_cell(analyzer.message or "")

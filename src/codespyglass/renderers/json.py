@@ -47,6 +47,7 @@ def render_results(
     analyzers: Sequence[AnalyzerStatus] = (),
     dependencies: Sequence[Dependency] = (),
     vulnerabilities: Sequence[Vulnerability] = (),
+    advisory_exceptions: dict[str, Any] | None = None,
     package_licenses: Sequence[PackageLicense] = (),
     scope: ScanScope | None = None,
     started_at: datetime | None = None,
@@ -170,6 +171,8 @@ def render_results(
         payload["sonarqube"] = sonarqube
     if run_contact is not None:
         payload["run_contact"] = run_contact_to_dict(run_contact)
+    if advisory_exceptions is not None:
+        payload["advisory_exceptions"] = advisory_exceptions
     if scan_timing is not None:
         payload["scan_timing"] = scan_timing
     if secrets_crypto is not None:

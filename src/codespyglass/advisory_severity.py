@@ -222,7 +222,7 @@ def display_bucket(value: object) -> str:
     """Report bucket for stored severity: critical, high, medium, low or unknown.
 
     A CVSS ``none`` (score 0.0) is classified, so it is listed with low rather than
-    as unclassified.
+    as unrated.
     """
     level = severity_level(value)
     return "low" if level == "none" else level

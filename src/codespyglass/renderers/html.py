@@ -13,6 +13,7 @@ from html import escape
 from typing import Any
 
 from codespyglass.advisories import vulnerability_sort_key
+from codespyglass.advisory_severity import display_bucket
 from codespyglass.analyzers.application_layers import (
     LayerClassification,
     application_layer_summary,
@@ -28,6 +29,8 @@ from codespyglass.languages.runner import LIMITATIONS, SourceAnalysis, summaries
 from codespyglass.models import AnalyzerStatus, Finding, MetricAssessment, MetricCoverage, ScanScope
 from codespyglass.priorities import PriorityAssessment, build_priority_assessments
 from codespyglass.renderers.advisory_details import advisory_anchor, render_advisory_preview
+from codespyglass.renderers.advisory_exceptions import exceptions_note, render_exceptions
+from codespyglass.renderers.advisory_fixes import render_ready
 from codespyglass.renderers.ai_attribution import render_ai_attribution_html
 from codespyglass.renderers.brief import (
     BRIEF_SCRIPT,
@@ -436,6 +439,7 @@ def render_html_report(
     findings: Sequence[Finding] = (),
     dependencies: Sequence[Dependency] = (),
     vulnerabilities: Sequence[Vulnerability] = (),
+    advisory_exceptions: Mapping[str, Any] | None = None,
     analyzers: Sequence[AnalyzerStatus] = (),
     package_licenses: Sequence[PackageLicense] = (),
     declared_package_licenses: Sequence[DeclaredPackageLicense] = (),
@@ -563,12 +567,13 @@ def render_html_report(
     vulnerability_facts = len(vulnerabilities)
     license_facts = len(package_licenses) + len(declared_package_licenses)
     vulnerability_severity = Counter(
-        (vulnerability.severity or "unknown").strip().casefold()
-        for vulnerability in vulnerabilities
+        display_bucket(vulnerability.severity) for vulnerability in vulnerabilities
     )
     critical_high_vulnerabilities = (
         vulnerability_severity["critical"] + vulnerability_severity["high"]
     )
+    unrated_vulnerabilities = vulnerability_severity["unknown"]
+    unrated_note = f", {unrated_vulnerabilities:,} unrated" if unrated_vulnerabilities else ""
     continuity_candidates = sum(
         finding.category
         in {
@@ -623,9 +628,13 @@ def render_html_report(
         else "No potential local-secrets filename candidate was recorded; this is not proof that secrets are absent."
     )
     vendored_vulnerabilities = [item for item in vulnerabilities if item.vendored]
+    vendored_severity = Counter(display_bucket(item.severity) for item in vendored_vulnerabilities)
+    vendored_unrated = (
+        f", {vendored_severity['unknown']:,} unrated" if vendored_severity["unknown"] else ""
+    )
     vendored_note = (
         f" Of these, {len(vendored_vulnerabilities):,} are in vendored code "
-        f"({sum((item.severity or '').strip().casefold() in {'critical', 'high'} for item in vendored_vulnerabilities):,} critical/high), "
+        f"({vendored_severity['critical'] + vendored_severity['high']:,} critical/high{vendored_unrated}), "
         "from lockfiles in vendored folders (--vendored or conventional third-party folders); "
         "they are included in the totals."
         if vendored_vulnerabilities
@@ -638,17 +647,19 @@ def render_html_report(
             "lockfiles (a folder-name heuristic); they are listed but do not count toward the "
             "Dependencies grade."
         )
+    if accepted_note := exceptions_note(advisory_exceptions):
+        vendored_note += f" {accepted_note}"
     if vulnerability_lookup_state == "completed":
         vulnerability_summary = (
             f"{len(vulnerabilities):,} known advisory match(es) "
             f"({vulnerability_severity['critical']:,} critical, "
-            f"{vulnerability_severity['high']:,} high); Lookup status: completed."
+            f"{vulnerability_severity['high']:,} high{unrated_note}); Lookup status: completed."
             f"{vendored_note}"
         )
     elif vulnerability_lookup_state in {"partial", "failed"}:
         vulnerability_summary = (
             f"Known advisory lookup {vulnerability_lookup_state}; "
-            f"{len(vulnerabilities):,} match record(s) available, with incomplete coverage."
+            f"{len(vulnerabilities):,} match record(s) available{unrated_note}, with incomplete coverage."
             f"{vendored_note}"
         )
     else:
@@ -658,10 +669,12 @@ def render_html_report(
         )
     if vulnerability_lookup_state == "completed":
         vulnerability_kpi_value = f"{critical_high_vulnerabilities:,}"
-        vulnerability_kpi_label = "Critical/high advisory matches"
+        vulnerability_kpi_label = f"Critical/high advisory matches{unrated_note}"
     elif vulnerability_lookup_state in {"partial", "failed"}:
         vulnerability_kpi_value = f"{critical_high_vulnerabilities:,}" if vulnerabilities else "—"
-        vulnerability_kpi_label = f"Critical/high results · lookup {vulnerability_lookup_state}"
+        vulnerability_kpi_label = (
+            f"Critical/high results{unrated_note} · lookup {vulnerability_lookup_state}"
+        )
     else:
         vulnerability_kpi_value = "—"
         vulnerability_kpi_label = f"Critical/high advisory lookup · {vulnerability_lookup_state}"
@@ -1227,7 +1240,10 @@ def render_html_report(
                 "the files that import each vulnerable package</a>.</p>"
             )
         if group.id == "security-privacy" and vulnerabilities:
+            out.append(render_ready(dependency_usage))
             out.append(render_advisory_preview(vulnerabilities, escape=_e))
+        if group.id == "security-privacy" and advisory_exceptions:
+            out.append(render_exceptions(advisory_exceptions))
         if group.id == "dependency-sustainability":
             if dependencies:
                 out.append(
