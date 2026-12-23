@@ -1,24 +1,33 @@
 """Score how easy a repository is for AI coding agents to work in.
 
 Every signal is measured locally and deterministically from file names, sizes and the
-parsed-function data the scan already has. Only agent-guide and README files are read,
-and no text from them is copied into the result: the section records checks passed,
-counts, paths and thresholds.
+parsed-function data the scan already has. Agent-guide and README files are read, and
+first-party source files are read for their import statements only; no text from them is
+copied into the result: the section records checks passed, counts, paths and thresholds.
 """
 
 from __future__ import annotations
 
+import math
 import re
 from collections import Counter
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path, PurePosixPath
 from typing import Any
 
 from codespyglass.analyzers.inventory import FileInventory
 from codespyglass.file_classification import classify_file, counts_as_team_code, is_test_path
+from codespyglass.insights.module_graph import (
+    MAX_FILES,
+    SUPPORTED_SUFFIXES,
+    _cycles,
+    _feedback_edges,
+    collect_imports,
+)
+from codespyglass.insights.path_roles import PRODUCTION, source_role
 from codespyglass.languages.runner import SourceAnalysis
 
-CONTRACT_VERSION = "1.0"
+CONTRACT_VERSION = "1.1"
 # A rough, language-neutral estimate: about four bytes of source per model token.
 BYTES_PER_TOKEN = 4
 TOKEN_THRESHOLDS = (10_000, 25_000, 50_000)
@@ -28,6 +37,15 @@ DEEP_NESTING = 4
 FLAT_DIRECTORY_FILES = 50
 MAX_GUIDE_BYTES = 512 * 1024
 LIST_LIMIT = 10
+# Import structure: a file is an outlier when its fan-in (or fan-out) is above both the
+# 95th percentile of the repository's files and this floor.
+FAN_PERCENTILE = 0.95
+FAN_FLOOR = 20
+# Cut suggestions use a greedy ordering that is quadratic in the cycle's size.
+MAX_CUT_CYCLE = 300
+CUTS_PER_CYCLE = 3
+CYCLE_MEMBERS_SHOWN = 5
+IMPORT_LANGUAGES = "Python, JavaScript/TypeScript, Go, Rust, C#, Java, Kotlin, Scala and PHP"
 
 AGENT_GUIDE_NAMES = frozenset(
     {"agents.md", "claude.md", "gemini.md", ".cursorrules", ".windsurfrules"}
@@ -131,6 +149,7 @@ WEIGHTS = {
     "tests": 15,
     "deterministic_setup": 10,
     "guard_rails": 10,
+    "import_structure": 10,
 }
 LABELS = {
     "agent_guidance": "Agent guidance",
@@ -141,10 +160,10 @@ LABELS = {
     "tests": "Tests an agent can run",
     "deterministic_setup": "Deterministic setup",
     "guard_rails": "Guard rails",
+    "import_structure": "Import cycles and hub files",
 }
 NOT_MEASURED = (
     "Change coupling and commit hotspots from Git history",
-    "Import fan-in and fan-out outliers and dependency cycles",
     "Share of typed code (annotations, TypeScript strictness)",
     "Naming consistency and duplicate file names",
     "Test run time (project tests are never executed)",
@@ -169,10 +188,11 @@ def _signal(
     measurement: str,
     threshold: str,
     actions: Iterable[str] = (),
+    evidence: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     weight = WEIGHTS[signal_id]
     fraction = None if fraction is None else max(0.0, min(1.0, fraction))
-    return {
+    row = {
         "id": signal_id,
         "label": LABELS[signal_id],
         "weight": weight,
@@ -190,6 +210,9 @@ def _signal(
         "threshold": threshold,
         "actions": list(actions),
     }
+    if evidence is not None:
+        row["evidence"] = dict(evidence)
+    return row
 
 
 def _safe_file(root: Path, relative: str) -> Path | None:
@@ -595,6 +618,177 @@ def _guard_rails(root: Path, items: Sequence[FileInventory]) -> dict[str, Any]:
     )
 
 
+def _percentile(values: Sequence[int], share: float) -> int:
+    """Nearest-rank percentile; ``values`` must be non-empty."""
+    ordered = sorted(values)
+    return ordered[max(0, math.ceil(share * len(ordered)) - 1)]
+
+
+def _outliers(degree: Counter[str], nodes: Sequence[str]) -> tuple[int, list[tuple[str, int]]]:
+    limit = max(FAN_FLOOR, _percentile([degree[node] for node in nodes], FAN_PERCENTILE))
+    ranked = sorted(
+        ((node, degree[node]) for node in nodes if degree[node] > limit),
+        key=lambda pair: (-pair[1], pair[0]),
+    )
+    return limit, ranked
+
+
+def _import_structure(root: Path, items: Sequence[FileInventory]) -> dict[str, Any]:
+    """Import cycles and fan-in/fan-out outliers between first-party production files.
+
+    Reuses the module graph's bounded import reader and its iterative Tarjan cycle search;
+    only paths and counts are kept.
+    """
+    threshold = (
+        "No import cycle between first-party production files (half credit while cycles "
+        "cover at most 5% of the files), and at most 1% of the files with a fan-in or fan-out "
+        f"above both the {FAN_PERCENTILE:.0%} percentile and {FAN_FLOOR} (half credit up to 3%)."
+    )
+    production = [
+        item
+        for item in _team_source(items)
+        if not is_test_path(item.path) and source_role(item.path) == PRODUCTION
+    ]
+    supported = sorted(
+        (
+            item
+            for item in production
+            if PurePosixPath(item.path).suffix.lower() in SUPPORTED_SUFFIXES
+        ),
+        key=lambda item: item.path,
+    )
+    supported_paths = {item.path for item in supported}
+    skipped = Counter(item.language for item in production if item.path not in supported_paths)
+    skipped_text = (
+        " Not assessed (no import extraction): "
+        + ", ".join(f"{language} ({count})" for language, count in sorted(skipped.items()))
+        + "."
+        if skipped
+        else ""
+    )
+    if not supported:
+        return _signal(
+            "import_structure",
+            None,
+            "No first-party production source in a language with import extraction "
+            f"({IMPORT_LANGUAGES}).{skipped_text}",
+            threshold,
+        )
+    chosen = {item.path for item in supported[:MAX_FILES]}
+    rows: list[dict[str, Any]] = [
+        {"path": item.path, "file_category": "source_code", "loc": item.loc}
+        for item in supported[:MAX_FILES]
+    ] + [{"path": item.path, "file_category": "other"} for item in items if item.path not in chosen]
+    try:
+        scan = collect_imports(root, rows, {})
+    except Exception as exc:  # noqa: BLE001 - one failed signal must not fail the section
+        return _signal(
+            "import_structure",
+            None,
+            f"Import extraction failed ({type(exc).__name__}).{skipped_text}",
+            threshold,
+        )
+    nodes = sorted(scan.targets)
+    if not nodes:
+        return _signal(
+            "import_structure", None, f"No source file could be read.{skipped_text}", threshold
+        )
+    node_set = frozenset(nodes)
+    # A file importing itself is not a dependency between files and is ignored.
+    edges = sorted(
+        {
+            (source, target)
+            for source, targets in scan.targets.items()
+            for target in targets
+            if target != source and target in node_set
+        }
+    )
+    fan_in: Counter[str] = Counter(target for _, target in edges)
+    fan_out: Counter[str] = Counter(source for source, _ in edges)
+    cycles = _cycles(nodes, edges)
+    member = {node: index for index, cycle in enumerate(cycles) for node in cycle}
+    inside: dict[int, dict[tuple[str, str], int]] = {}
+    for source, target in edges:
+        index = member.get(source)
+        if index is not None and index < LIST_LIMIT and member.get(target) == index:
+            inside.setdefault(index, {})[(source, target)] = 1
+    cycle_rows: list[dict[str, Any]] = [
+        {
+            "size": len(cycle),
+            "files": cycle[:LIST_LIMIT],
+            "cut": [
+                {"from": source, "to": target}
+                for source, target in sorted(_feedback_edges(cycle, inside.get(index, {})))[
+                    :CUTS_PER_CYCLE
+                ]
+            ]
+            if len(cycle) <= MAX_CUT_CYCLE
+            else [],
+        }
+        for index, cycle in enumerate(cycles[:LIST_LIMIT])
+    ]
+    in_limit, hubs = _outliers(fan_in, nodes)
+    out_limit, spreaders = _outliers(fan_out, nodes)
+    in_cycles = len(member)
+    cycle_share = in_cycles / len(nodes)
+    outlier_share = len({path for path, _ in hubs + spreaders}) / len(nodes)
+    cycle_part = 1.0 if not cycles else 0.5 if cycle_share <= 0.05 else 0.0
+    outlier_part = 1.0 if outlier_share <= 0.01 else 0.5 if outlier_share <= 0.03 else 0.0
+    languages = sorted(
+        {item.language for item in supported if item.path in node_set}, key=str.casefold
+    )
+    actions: list[str] = []
+    for row in cycle_rows[:CYCLE_MEMBERS_SHOWN]:
+        files = row["files"][:CYCLE_MEMBERS_SHOWN]
+        more = ", …" if row["size"] > len(files) else ""
+        cut = (
+            " Start by removing " + "; ".join(f"{c['from']} → {c['to']}" for c in row["cut"]) + "."
+            if row["cut"]
+            else ""
+        )
+        actions.append(
+            f"Break the import cycle among {row['size']} files ({', '.join(files)}{more}).{cut}"
+        )
+    if hubs:
+        shown = ", ".join(f"{path} ({count})" for path, count in hubs[:LIST_LIMIT])
+        actions.append(f"Split or narrow the most-imported files (fan-in): {shown}.")
+    if spreaders:
+        shown = ", ".join(f"{path} ({count})" for path, count in spreaders[:LIST_LIMIT])
+        actions.append(f"Split files that import many others (fan-out): {shown}.")
+    notes = []
+    if len(supported) > MAX_FILES:
+        notes.append(f" Only the first {MAX_FILES:,} files by path were read.")
+    if scan.unreadable:
+        notes.append(f" {scan.unreadable} file(s) could not be read.")
+    return _signal(
+        "import_structure",
+        0.6 * cycle_part + 0.4 * outlier_part,
+        f"{len(nodes):,} first-party production file(s) ({', '.join(languages)}) with "
+        f"{len(edges):,} resolved in-project import(s); {len(cycles)} import cycle(s) covering "
+        f"{in_cycles} file(s); {len(hubs)} fan-in outlier(s) (over {in_limit}) and "
+        f"{len(spreaders)} fan-out outlier(s) (over {out_limit})." + "".join(notes) + skipped_text,
+        threshold,
+        actions,
+        {
+            "files": len(nodes),
+            "import_edges": len(edges),
+            "languages": languages,
+            "languages_not_assessed": dict(sorted(skipped.items())),
+            "files_truncated": max(0, len(supported) - MAX_FILES),
+            "files_unreadable": scan.unreadable,
+            "cycle_count": len(cycles),
+            "files_in_cycles": in_cycles,
+            "cycles": cycle_rows,
+            "fan_in_limit": in_limit,
+            "fan_out_limit": out_limit,
+            "fan_in_outliers": [{"path": p, "fan_in": c} for p, c in hubs[:LIST_LIMIT]],
+            "fan_out_outliers": [{"path": p, "fan_out": c} for p, c in spreaders[:LIST_LIMIT]],
+            "fan_in_outlier_count": len(hubs),
+            "fan_out_outlier_count": len(spreaders),
+        },
+    )
+
+
 def analyze_ai_readiness(
     root: Path,
     items: Sequence[FileInventory],
@@ -612,6 +806,7 @@ def analyze_ai_readiness(
         _tests(root, items, source),
         _deterministic_setup(root, items),
         _guard_rails(root, items),
+        _import_structure(root, items),
     ]
     assessed = [signal for signal in signals if signal["points"] is not None]
     possible = sum(signal["weight"] for signal in assessed)
@@ -650,6 +845,12 @@ def analyze_ai_readiness(
             (
                 "Guide quality checks look for commands and headings, not whether the "
                 "instructions are correct."
+            ),
+            (
+                "Import cycles and hub files come from statically resolved import statements "
+                f"in {IMPORT_LANGUAGES} production files; dynamic imports, reflection and "
+                "dependency injection are not seen; imports inside functions or type-checking "
+                "blocks count; other languages are not assessed."
             ),
         ],
     }
