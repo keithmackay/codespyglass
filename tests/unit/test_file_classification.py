@@ -14,6 +14,7 @@ from codespyglass.file_classification import (
     code_origin,
     counts_as_team_code,
 )
+from codespyglass.subprojects import build_project_composition
 
 
 def file(path, language="unknown", loc=10, binary=False):
@@ -286,3 +287,26 @@ def test_test_class_suffix_needs_a_capital_test_word(path, expected):
     from codespyglass.file_classification import is_test_path
 
     assert is_test_path(path) is expected
+
+
+def test_cuda_and_hip_kernels_are_source_code():
+    # Shaped like vllm-project/vllm (#223): 259 GPU kernel files fell into "Unrecognized".
+    items = [
+        file("csrc/activation_kernels.cu", loc=1315),
+        file("csrc/async_util.cuh", loc=93),
+        file("csrc/rocm/attention.hip", loc=700),
+        file("csrc/ops.cpp", "C/C++", loc=200),
+        file("KERNEL.CU", loc=7),
+    ]
+    expected = ["CUDA", "CUDA", "HIP", "C/C++", "CUDA"]
+    for item, file_format in zip(items, expected, strict=True):
+        selected = classify_file(item)
+        assert selected.category == "source_code"
+        assert selected.file_format == file_format
+    composition = build_project_composition(items)
+    assert composition["source_loc"] == 2315
+    languages = {row["language"]: row for row in composition["languages"]}
+    assert languages["CUDA"]["files"] == 3
+    assert languages["CUDA"]["loc"] == 1415
+    assert languages["HIP"]["loc"] == 700
+    assert "Unrecognized" not in languages
