@@ -44,6 +44,7 @@ from codespyglass.insights.hosted import (
     collect_hosted_activity,
     summarize_issues,
 )
+from codespyglass.insights.security_alerts import merge_sources
 from codespyglass.insights.thresholds import ThresholdsError, merge_overrides
 from codespyglass.renderers.brief import render_brief
 
@@ -1387,6 +1388,71 @@ def test_only_dependabot_high_alerts_name_dependabot_alone(tmp_path):
     )
     assert signal.action == "Resolve open Dependabot (dependencies) alerts"
     assert "fix the flagged code" not in signal.how and "merge the Dependabot" in signal.how
+
+
+def _secret_alert(days_ago, secret_type, **fields):
+    return {"state": "open", "created_at": _iso(days_ago), "secret": PLANTED[12],
+            "secret_type": secret_type, **fields}  # fmt: skip
+
+
+def _custom_alert(days_ago, name="PII (e-mail address)"):
+    return _secret_alert(days_ago, "pii_email", secret_type_display_name=name,
+                         provider="", provider_slug=None)  # fmt: skip
+
+
+def _secrets_report(tmp_path, secrets):
+    return _hosted(
+        tmp_path,
+        FakeGitHub({"/secret-scanning/alerts": {"value": secrets},
+                    "/dependabot/alerts": {"value": []}}),
+    )  # fmt: skip
+
+
+def test_custom_pattern_secret_alerts_are_counted_apart_from_credentials(tmp_path):
+    token = _secret_alert(3, "github_personal_access_token", provider="GitHub",
+                          provider_slug="github")  # fmt: skip
+    report = _secrets_report(tmp_path, [token, _custom_alert(90), _custom_alert(80)])
+    alerts = _facts(report)["advanced_security"]["alerts"]
+    assert alerts["open_secrets"] == 1 and alerts["oldest_graded_high_days"] == 3.0
+    source = next(s for s in alerts["open_by_source"] if s["source"] == "secret_scanning")
+    assert source["open"] == 1 and source["oldest_open_days"] == 3.0
+    assert source["custom_pattern"] == {"open": 2, "by_type": {"PII (e-mail address)": 2}}
+    signal = next(s for s in pipeline_signals(report) if s.title.startswith("Open critical"))
+    assert (
+        'secret scanning 1 open, plus 2 from custom patterns (for example "PII (e-mail '
+        'address)"), which match text an organisation defined and are not credential alerts; '
+        "not graded" in signal.detail
+    )
+    assert "revoke and rotate" in signal.how
+    assert PLANTED[12] not in json.dumps(report)
+
+
+def test_only_custom_pattern_alerts_are_not_graded_as_exposed_credentials(tmp_path):
+    report = _secrets_report(tmp_path, [_custom_alert(90)])
+    signals = pipeline_signals(report)
+    assert not any(s.title.startswith("Open critical") for s in signals)
+    signal = next(s for s in signals if s.title == "No open high-severity security alerts")
+    assert "secret scanning 0 open, plus 1 from custom patterns" in signal.detail
+    assert not any("revoke and rotate" in (s.how or "") for s in signals)
+
+
+@pytest.mark.parametrize("fields", [{}, {"provider": "", "provider_slug": None}])
+def test_generic_private_keys_and_missing_provider_stay_credentials(tmp_path, fields):
+    report = _secrets_report(tmp_path, [_secret_alert(3, "rsa_private_key", **fields)])
+    alerts = _facts(report)["advanced_security"]["alerts"]
+    assert alerts["open_secrets"] == 1
+    assert all("custom_pattern" not in source for source in alerts["open_by_source"])
+
+
+def test_custom_pattern_counts_merge_across_repositories():
+    def entry(opened, names):
+        return [{"source": "secret_scanning", "label": "secret scanning", "open": opened,
+                 "custom_pattern": {"open": sum(names.values()), "by_type": names}}]  # fmt: skip
+
+    merged = merge_sources([entry(1, {"A": 1}), entry(0, {"B": 3, "A": 1})])
+    assert merged[0]["open"] == 1
+    assert merged[0]["custom_pattern"] == {"open": 5, "by_type": {"B": 3, "A": 2}}
+    assert list(merged[0]["custom_pattern"]["by_type"]) == ["B", "A"]
 
 
 def test_older_alert_facts_without_sources_keep_a_labelled_combined_total():

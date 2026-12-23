@@ -95,6 +95,8 @@ from codespyglass.insights.security_alerts import (
     NOT_GRADED_WORDS,
     alert_record,
     apply_prior,
+    custom_pattern_summary,
+    is_custom_pattern,
     prior_dismissals,
     source_entries,
     tool_name,
@@ -1990,7 +1992,13 @@ def _alert_tool(
         if error.status in {403, 404}:
             return {"status": "not_permitted"}, permission
         raise
+    custom: list[Mapping[str, Any]] = []
+    if tool == "secret_scanning":  # custom patterns match any text, not credentials (issue #77)
+        custom = [row for row in rows if is_custom_pattern(row)]
+        rows = [row for row in rows if not is_custom_pattern(row)]
     summary = _alert_counts(state, tool, rows)
+    if custom:
+        summary["custom_pattern"] = custom_pattern_summary(custom)
     if tool == "code_scanning":  # one summary per code-scanning tool (CodeQL or another)
         by_tool: dict[str, list[Mapping[str, Any]]] = {}
         for row in rows:
@@ -2180,7 +2188,9 @@ def _advanced_security(state: _Repository) -> tuple[dict[str, Any], str | None]:
         "(Dependabot; code scanning per tool, such as CodeQL; secret scanning), never as one "
         "merged count: open_by_severity is the combined Dependabot and code-scanning total, and "
         "open_by_source has each source's own counts. Secret-scanning alerts have no severity "
-        "and are counted on their own. Each Dependabot and code-scanning alert is classified "
+        "and are counted on their own; alerts from custom patterns, which match text an "
+        "organisation defined, are counted apart (custom_pattern) and never graded as "
+        "credentials. Each Dependabot and code-scanning alert is classified "
         "by where its file (or manifest) lives, with the scan's own path rules: application, "
         "test, script or tooling, generated, or vendored and third-party; only application "
         "code (and, for Dependabot, runtime or unknown scope) is graded, and the rest is "
