@@ -7,6 +7,7 @@ from collections.abc import Callable, Sequence
 
 from codespyglass.advisories import advisory_url, vulnerability_sort_key
 from codespyglass.analyzers.osv_scanner import Vulnerability
+from codespyglass.renderers.advisory_fixes import fix_text, import_text, relation_text
 from codespyglass.renderers.origin_labels import origin_badge_html
 
 
@@ -84,6 +85,16 @@ def render_advisory_preview(
                     "<br>" + origin_badge_html(item.code_origin, item.code_origin_reason, e)
                     if item.source_path and item.code_origin != "team"
                     else ""
+                ),
+                (
+                    "<br><strong>Fix for this version:</strong> "
+                    f"{e(fix_text(item.fix_status, item.fixed_version, item.bump_kind))}; "
+                    f"{e(relation_text(item.direct))}"
+                    + (
+                        f"; imported: {e(import_text(item.first_party_import).lower())} (inferred)"
+                        if item.first_party_import
+                        else ""
+                    )
                 ),
                 f"<br>{primary}<details><summary>Why flagged and affected versions</summary>",
                 f"<p>{e(item.summary or 'No advisory description was supplied. Open the advisory overview for details.')}</p>",

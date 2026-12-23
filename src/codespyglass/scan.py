@@ -16,6 +16,16 @@ from time import perf_counter
 from typing import Any, ParamSpec, TypeVar, cast
 
 from codespyglass import ai_attribution as ai_attribution_module
+from codespyglass.advisory_exceptions import (
+    ExceptionFile,
+    ExceptionOutcome,
+    annotate_assessments,
+    apply_exceptions,
+    detect_exception_files,
+    exceptions_note,
+    load_exception_file,
+)
+from codespyglass.advisory_fixes import ready_to_apply, with_usage
 from codespyglass.analyzer_reasons import record_reasons
 from codespyglass.analyzers.application_layers import (
     LayerClassification,
@@ -477,11 +487,18 @@ def write_scan(
     tool_max_bytes: int = DEFAULT_TOOL_MAX_BYTES,
     lookup_timeout: int = DEFAULT_LOOKUP_TIMEOUT_SECONDS,
     secret_history_commits: int = DEFAULT_HISTORY_COMMITS,
+    advisory_exceptions: Path | None = None,
+    _inherited_exceptions: tuple[ExceptionFile, ...] = (),
     rework_window_days: int = DEFAULT_REWORK_WINDOW_DAYS,
     folder_choices: FolderChoices | None = None,
     ai_attribution: bool = True,
 ) -> None:
     from codespyglass.sections import normalize_sections
+
+    # Reject an unusable exceptions file before any analysis or report artifact.
+    named_exceptions = (
+        [load_exception_file(advisory_exceptions, root)] if advisory_exceptions is not None else []
+    )
 
     validate_tool_limits(tool_max_files, tool_max_bytes)
 
@@ -644,6 +661,7 @@ def write_scan(
                 "vulnerability_mode": vulnerability_mode,
                 "osv_scanner": osv_scanner,
                 "lookup_timeout": lookup_timeout,
+                "advisory_exceptions": advisory_exceptions,
                 "include_package_licenses": include_package_licenses,
                 "git_since": git_since,
                 "git_until": git_until,
@@ -1211,7 +1229,7 @@ def write_scan(
                 include_licenses=include_package_licenses,
                 dependencies=dependencies,
                 **(
-                    {"include_vulnerabilities": wanted("dependencies")}
+                    cast(dict[str, Any], {"include_vulnerabilities": wanted("dependencies")})
                     if selected_sections is not None
                     else {}
                 ),
@@ -1226,6 +1244,41 @@ def write_scan(
         )
     )
     vulnerability_result, vulnerability_error, vulnerability_failure = vulnerability_run
+    exceptions = ExceptionOutcome(vulnerability_result.vulnerabilities)
+    exceptions_error: AnalyzerStatus | None = None
+    exceptions_failure: Finding | None = None
+    if vulnerability_mode is not None and wanted("dependencies"):
+        manifests = {path for item in dependencies for path in item.source_paths}
+        manifests.update(item.source_path for item in dependencies)
+        manifests.update(
+            path for path in dependency_scope or () if path.rpartition("/")[2] == "osv-scanner.toml"
+        )
+        exceptions, exceptions_error, exceptions_failure = _run_isolated(
+            "advisory_exceptions",
+            lambda: apply_exceptions(
+                root,
+                vulnerability_result,
+                [
+                    *named_exceptions,
+                    *_inherited_exceptions,
+                    *detect_exception_files(root, manifests, excludes),
+                ],
+                today=started_at.date(),
+                rescan=lambda config: run_osv_scanner(
+                    root,
+                    executable=osv_scanner,
+                    timeout_seconds=lookup_timeout,
+                    scope_paths=dependency_scope,
+                    mode=vulnerability_mode,
+                    dependencies=dependencies,
+                    config=config,
+                ),
+            ),
+            # A crash may have lost advisories OSV-Scanner left out, so nothing is "clean".
+            replace(exceptions, incomplete=True),
+        )
+        vulnerability_result = replace(vulnerability_result, vulnerabilities=exceptions.open)
+    exceptions_section = exceptions.section
     lookup_seconds = perf_counter() - lookup_started if vulnerability_mode is not None else 0.0
     analyzer_failures = [
         failure
@@ -1242,6 +1295,7 @@ def write_scan(
             dependency_failure,
             declared_license_failure,
             vulnerability_failure,
+            exceptions_failure,
             security_failure,
             secrets_crypto_failure,
             layer_failure,
@@ -1289,6 +1343,11 @@ def write_scan(
                 else ""
             )
             + (f" {vulnerability_result.message}" if vulnerability_result.message else "")
+        )
+    if exceptions_section is not None:
+        exception_notes = [exceptions_note(exceptions_section), *exceptions_section["notes"]]
+        vulnerability_message = " ".join(
+            note for note in (vulnerability_message, *exception_notes) if note
         )
     analyzers = [
         inventory_error
@@ -1398,7 +1457,8 @@ def write_scan(
             name="vulnerability_lookup",
             status=(
                 "partial"
-                if vulnerability_mode == "offline" and vulnerability_result.status == "completed"
+                if vulnerability_result.status == "completed"
+                and (vulnerability_mode == "offline" or exceptions.incomplete)
                 else vulnerability_result.status
             ),
             message=vulnerability_message,
@@ -1490,6 +1550,8 @@ def write_scan(
         )
     if language_error is not None:
         analyzers.append(language_error)
+    if exceptions_error is not None:
+        analyzers.append(exceptions_error)
     present_statuses = {analyzer.name for analyzer in analyzers}
     analyzers = [
         AnalyzerStatus(analyzer.name, "skipped", "Not requested for this scan.")
@@ -1517,6 +1579,8 @@ def write_scan(
         language_analysis=language_results,
         secrets_crypto=secrets_crypto.section,
     )
+    if exceptions_section is not None:
+        priority_assessments = annotate_assessments(priority_assessments, exceptions_section)
     if selected_sections is not None:
         metric_assessments = [
             assessment
@@ -1752,6 +1816,7 @@ def write_scan(
         analyzers=analyzers,
         dependencies=dependencies,
         vulnerabilities=vulnerability_result.vulnerabilities,
+        advisory_exceptions=exceptions_section,
         package_licenses=vulnerability_result.licenses,
         package_license_missing=vulnerability_result.license_missing,
         declared_package_licenses=declared_package_licenses,
@@ -1794,6 +1859,20 @@ def write_scan(
         dependency_usage = insights.pop("dependency_usage", None)
         enriched["insights"] = insights
         if dependency_usage is not None:
+            vulnerability_result = replace(
+                vulnerability_result,
+                vulnerabilities=with_usage(vulnerability_result.vulnerabilities, dependency_usage),
+            )
+            enriched["vulnerabilities"] = [
+                item.to_dict() for item in vulnerability_result.vulnerabilities
+            ]
+            ready = ready_to_apply(
+                vulnerability_result.vulnerabilities,
+                dependency_usage,
+                (item.path for item in items),
+            )
+            if ready is not None:
+                dependency_usage["ready_to_apply"] = ready
             enriched["dependency_usage_contract_version"] = dependency_usage.get("version")
             enriched["dependency_usage"] = dependency_usage
             if enriched.get("remediation_plan") is not None:
@@ -1820,6 +1899,7 @@ def write_scan(
                 findings=findings,
                 dependencies=dependencies,
                 vulnerabilities=vulnerability_result.vulnerabilities,
+                advisory_exceptions=exceptions_section,
                 analyzers=analyzers,
                 package_licenses=vulnerability_result.licenses,
                 declared_package_licenses=declared_package_licenses,
@@ -1855,6 +1935,7 @@ def write_scan(
                 findings=findings,
                 dependencies=dependencies,
                 vulnerabilities=vulnerability_result.vulnerabilities,
+                advisory_exceptions=exceptions_section,
                 analyzers=analyzers,
                 package_licenses=vulnerability_result.licenses,
                 declared_package_licenses=declared_package_licenses,
