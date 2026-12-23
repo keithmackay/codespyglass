@@ -74,6 +74,7 @@ from codespyglass.insights.ado_pipelines import (
     summarize_default_branch,
     summarize_liveness,
 )
+from codespyglass.insights.change_path import measure_change_path
 from codespyglass.insights.hosted import (
     DEFAULT_MAX_REQUESTS,
     DEFAULT_MAX_RUNS,
@@ -761,6 +762,18 @@ class _Repository:
                 self.pulls_cut = self.pulls_cut.replace("this group's", f"the {group} group's")
             self.pulls_group = group
         return self._pulls
+
+    def change_path(self) -> dict[str, Any]:
+        """The share of default-branch commits that merged pull requests put there."""
+        days = self.thresholds.integer("pr_checks.window_days")
+        measured: dict[str, Any] = self.once(
+            "change-path",
+            lambda: measure_change_path(
+                self.checkout, self.default_branch, self._pulls or [],
+                self.now - timedelta(days=days), self._pulls is None or self.pulls_cut is not None,
+            ),
+        )  # fmt: skip
+        return {**measured, "window_days": days}
 
     def pulls_note(self) -> str | None:
         """The partial reason for groups built on the merged pull requests, or None."""
@@ -1454,9 +1467,9 @@ _PULLS_QUERY = """
 query($owner:String!,$name:String!,$cursor:String){ rateLimit{cost remaining limit}
 repository(owner:$owner,name:$name){ pullRequests(first:__PAGE__,after:$cursor,states:[MERGED],
 orderBy:{field:CREATED_AT,direction:DESC}){ pageInfo{hasNextPage endCursor}
-nodes{ createdAt mergedAt isCrossRepository baseRefName authorAssociation
+nodes{ createdAt mergedAt isCrossRepository baseRefName authorAssociation mergeCommit{oid}
 author{__typename login}
-commits(last:1){nodes{commit{statusCheckRollup{contexts(first:50){nodes{__typename
+commits(last:1){totalCount nodes{commit{statusCheckRollup{contexts(first:50){nodes{__typename
 ... on CheckRun{name status conclusion completedAt checkSuite{app{slug} workflowRun{event}}}
 ... on StatusContext{context state createdAt}}}}}}}
 reviews(first:50){nodes{state submittedAt author{login}}}
@@ -1621,6 +1634,7 @@ def summarize_pull_checks(
 def _pr_checks(state: _Repository) -> tuple[dict[str, Any], str | None]:
     nodes = state.merged_pulls("pr-checks")
     data = summarize_pull_checks(nodes, state.default_branch)
+    data["change_path"] = state.change_path()
     days = state.thresholds.integer("pr_checks.window_days")
     data.update(
         window_days=days,
@@ -1629,7 +1643,9 @@ def _pr_checks(state: _Repository) -> tuple[dict[str, Any], str | None]:
         "the merge: passed (at least one success and none failed or pending), failing, no "
         "checks, or checks not completed at merge. A failed check that was re-run and passed "
         "counts as its latest attempt. Check and job names are matched for test wording in "
-        "memory and never stored.",
+        "memory and never stored. change_path: the share of the branch's first-parent commits "
+        "in the window, read from the scanned checkout, that a merged pull request put there; "
+        "commit ids are compared in memory only.",
     )
     return data, state.pulls_note()
 
@@ -1708,6 +1724,7 @@ def _reviews(state: _Repository) -> tuple[dict[str, Any], str | None]:
         if node.get("baseRefName") == state.default_branch
     ]
     data = summarize_review_concerns(nodes)
+    data["change_path"] = state.change_path()
     days = state.thresholds.integer("pr_checks.window_days")
     data.update(
         window_days=days,
@@ -2835,10 +2852,11 @@ def _read_repository(
 
 
 _FACT_KEYS = {"pr_checks": ("into_default", "passed", "failing", "no_checks",
-                            "not_completed_at_merge", "unchecked_share", "window_days"),
+                            "not_completed_at_merge", "unchecked_share", "window_days",
+                            "change_path"),
               "reviews": ("merged", "open_concern", "open_concern_share",
                           "merged_with_changes_requested", "unresolved_threads_share",
-                          "window_days")}  # fmt: skip
+                          "window_days", "change_path")}  # fmt: skip
 
 
 def _repository_facts(

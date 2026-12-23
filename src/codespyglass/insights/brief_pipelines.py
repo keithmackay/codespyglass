@@ -831,6 +831,51 @@ def _github_feature_signal(hosted: Mapping[str, Any] | None) -> list[Signal]:
     ]
 
 
+def change_path_text(hosted: Mapping[str, Any] | None, t: Thresholds) -> str:
+    """Says what share of default-branch changes the pull-request figures describe.
+
+    Empty when no repository could be measured.
+    """
+    rows = []
+    for row in code_repositories(hosted, "github"):
+        evidence = row["pipeline_evidence"]
+        for key in ("pr_checks", "reviews"):
+            path = (evidence.get(key) or {}).get("change_path") or {}
+            if path.get("status") == "measured":
+                rows.append((path, evidence.get("merge_gates")))
+                break
+    if not rows:
+        return ""
+    total = sum(path["mainline_commits"] for path, _ in rows)
+    through = sum(path["through_pull_requests"] for path, _ in rows)
+    share = through / total
+    text = (
+        f" {through:,} of {total:,} first-parent commits on the default branch in the last "
+        f"{rows[0][0]['window_days']} days ({_pct(share)}) arrived through a merged pull request"
+    )
+    if share >= t.number("pr_checks.pull_request_share_low"):
+        return text + "."
+    text += (
+        ", so the pull-request figures describe a minority path: most changes reach the default "
+        "branch without a pull request, and neither review nor pull-request checks apply to them."
+    )
+    gates = [found for _, found in rows if isinstance(found, dict)]
+    if not gates:
+        return text
+    bypass = [gate["admins_enforced"] for gate in gates if gate.get("admins_enforced") is not None]
+    return (
+        text + f" Branch protection requires checks in {sum(bool(g.get('build')) for g in gates)} "
+        f"and reviewers in {sum(bool(g.get('reviewers')) for g in gates)} of {len(gates)} "
+        "repositories; "
+        + (
+            f"administrators can bypass it in {sum(not on for on in bypass)} of the {len(bypass)} "
+            "where that is readable."
+            if bypass
+            else "whether administrators can bypass it is not readable with this token."
+        )
+    )
+
+
 def _pr_check_signal(hosted: Mapping[str, Any] | None, t: Thresholds) -> list[Signal]:
     rows = _evidence(hosted, "pr_checks", "github")
     total = sum(int(facts.get("into_default") or 0) for _, facts in rows)
@@ -851,6 +896,7 @@ def _pr_check_signal(hosted: Mapping[str, Any] | None, t: Thresholds) -> list[Si
         f"{passed} had passing checks at merge, {failing} merged with failing checks, {none} had "
         f"no checks and {pending} merged before their checks finished ({_pct(share)} without "
         "passing checks). Judged on each pull request's last commit at the merge time."
+        + change_path_text(hosted, t)
     )
     target = f"No more than {_share(warn)} of merged pull requests lack passing checks at merge."
     if share <= warn:
@@ -903,7 +949,7 @@ def _review_concern_signal(hosted: Mapping[str, Any] | None, t: Thresholds) -> l
             f"{concern} of {merged} pull requests merged into default branches in the last "
             f"{t.integer('pr_checks.window_days')} days ({_pct(concern / merged)}) merged while "
             f"a reviewer's last review requested changes ({requested}) or a review thread was "
-            "unresolved.",
+            "unresolved." + change_path_text(hosted, t),
             action="Settle review concerns before merging",
             how="Turn on 'Require conversation resolution before merging' and 'Dismiss stale "
             "pull request approvals' in the default-branch ruleset, and ask for a re-review "
@@ -1302,6 +1348,17 @@ def _health_tile(found: Found, many: bool, t: Thresholds) -> dict[str, Any]:
     }
 
 
+def _change_path_note(path: Mapping[str, Any]) -> str:
+    if path.get("status") == "measured":
+        return (
+            f" {path['through_pull_requests']:,} of {path['mainline_commits']:,} default-branch "
+            f"commits ({_pct(path['share'])}) arrived through a merged pull request."
+        )
+    if path.get("reason"):
+        return f" The share of changes that use pull requests is unknown: {path['reason']}."
+    return ""
+
+
 def _github_checks_tile(found: Found, many: bool) -> dict[str, Any]:
     result = found.result
     total = result.get("into_default") or 0
@@ -1316,7 +1373,8 @@ def _github_checks_tile(found: Found, many: bool) -> dict[str, Any]:
         + f"In the last {result.get('window_days')} days: {result.get('failing', 0)} merged with "
         f"failing checks, {result.get('no_checks', 0)} with no checks and "
         f"{result.get('not_completed_at_merge', 0)} before checks finished; "
-        f"{result.get('fork_merged', 0)} came from forks. Check apps seen: {apps}.",
+        f"{result.get('fork_merged', 0)} came from forks. Check apps seen: {apps}."
+        + _change_path_note(result.get("change_path") or {}),
         "neutral" if not total else "good" if result.get("passed") == total else "warn",
         "measured",
     )

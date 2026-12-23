@@ -205,6 +205,8 @@ def delivery_signals(
     hosted: Mapping[str, Any] | None,
     thresholds: Thresholds | None = None,
 ) -> list[Signal]:
+    from codespyglass.insights.brief_pipelines import change_path_text
+
     t = thresholds or default_thresholds()
     review_low = t.number("review.independent_share_low")
     review_ok = t.number("review.independent_share_consistent")
@@ -231,7 +233,7 @@ def delivery_signals(
         reviewed = pulls.get("independent_review_share") or 0.0
         detail = (
             f"{_pct(reviewed)} of {merged} merged pull requests had a review from someone other "
-            f"than the author; {_self_merged_clause(pulls)}."
+            f"than the author; {_self_merged_clause(pulls)}." + change_path_text(hosted, t)
         )
         if reviewed < review_low:
             signals.append(
