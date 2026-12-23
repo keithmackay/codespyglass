@@ -271,7 +271,11 @@ def _pipeline_rules() -> list[SignalRule]:
     runs = (
         "Azure DevOps pipelines (Build Read) or GitHub Actions workflows (Actions Read). Share "
         "of scanned hosted repositories with source files that have a pipeline or workflow "
-        "whose last run is within `ci_runs.silent_days`."
+        "whose last run is within `ci_runs.silent_days`. A GitHub repository with no workflow "
+        "also counts when at least `pr_checks.min_merged` pull requests merged into its default "
+        "branch and no more than `pr_checks.unchecked_share_warn` of them had no commit status "
+        "or check run: CI that runs outside GitHub Actions (Prow, Buildkite, Jenkins). Then a "
+        "missing CI file does not lower Build and test automation below level 4."
     )
     health = (
         "Needs at least `ci_runs.min_runs` default-branch runs from Azure DevOps Analytics "

@@ -3069,3 +3069,63 @@ def test_a_quiet_window_is_one_date_range_request_as_before(tmp_path):
         "truncated_days": [], "run_cap": 5000, "run_cap_reached": False,
         "incomplete_reason": None,
     }  # fmt: skip
+
+
+def _external_ci(no_checks=0, total=1021):
+    """kubernetes/kubernetes: Prow posts statuses, GitHub knows no workflow (#200)."""
+    hosted = _github(passed=total - no_checks, total=total)
+    evidence = hosted["repositories"][0]["pipeline_evidence"]
+    evidence["pipelines"] = {"definitions": 0, "enabled": 0, "ran_recently": 0, "never_ran": 0}
+    evidence["pr_checks"]["no_checks"] = no_checks
+    evidence["pr_checks"]["failing"] = 0
+    return hosted
+
+
+def test_checks_on_merged_pull_requests_count_as_ci_run_outside_actions():
+    signals = {s.title: s for s in pipeline_signals(_external_ci())}
+    assert "Pipelines do not run for every repository with code" not in signals
+    ran = signals["Pipelines run for every repository with code"]
+    assert ran.level == 5
+    assert "1 of those repositories run CI outside GitHub Actions" in ran.detail
+    assert "1021 of 1021 pull requests merged in the last 90 days" in ran.detail
+
+
+def test_no_ci_file_is_not_graded_d_when_external_ci_ran():
+    from codespyglass.insights.brief import Signal
+    from codespyglass.insights.brief_pipelines import NO_CI_CONFIG
+    from codespyglass.renderers.priority_dashboard import priority_anchor
+
+    static = Signal("delivery", 2, "Build and test automation",
+                    NO_CI_CONFIG + " It may be managed outside this checkout.",
+                    anchor=priority_anchor("delivery.ci_evidence"))  # fmt: skip
+    annotate_ci_evidence([static], _external_ci(), None)
+    assert static.level == 4
+    assert "CI runs outside it" in static.detail
+    assert "run CI outside GitHub Actions" in static.detail
+
+
+def test_too_few_checked_pull_requests_are_not_external_ci():
+    from codespyglass.insights.brief import Signal
+    from codespyglass.insights.brief_pipelines import NO_CI_CONFIG
+    from codespyglass.renderers.priority_dashboard import priority_anchor
+
+    hosted = _external_ci(no_checks=500)  # half merged with no check at all
+    signals = {s.title for s in pipeline_signals(hosted)}
+    assert "Pipelines do not run for every repository with code" in signals
+    static = Signal("delivery", 2, "Build and test automation", NO_CI_CONFIG,
+                    anchor=priority_anchor("delivery.ci_evidence"))  # fmt: skip
+    annotate_ci_evidence([static], hosted, None)
+    assert static.level == 2
+    few = _external_ci(total=5)  # below pr_checks.min_merged
+    assert "Pipelines do not run for every repository with code" in {
+        s.title for s in pipeline_signals(few)
+    }
+
+
+def test_no_ci_config_text_matches_the_priority_summary():
+    import inspect
+
+    from codespyglass import priorities
+    from codespyglass.insights.brief_pipelines import NO_CI_CONFIG
+
+    assert NO_CI_CONFIG in inspect.getsource(priorities)
