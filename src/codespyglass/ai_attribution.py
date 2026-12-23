@@ -1419,6 +1419,7 @@ def source_classifier(
 ) -> PathClassifier:
     """In-scope team source code only: the same rules as line rework, plus checked folders."""
     from codespyglass.analyzers.inventory import FileInventory
+    from codespyglass.analyzers.notebook import is_notebook_path
     from codespyglass.discovery import detect_language, is_excluded_path
     from codespyglass.file_classification import classify_file, counts_as_team_code
     from codespyglass.languages.source_origin import is_declared_vendored
@@ -1445,7 +1446,7 @@ def source_classifier(
             and (metric_file is None or metric_file(safe))
         ):
             selected = classify_file(FileInventory(safe, detect_language(safe), 0, 0, 0, 0))
-            if selected.category == "source_code":
+            if selected.category == "source_code" and not is_notebook_path(safe):
                 language = selected.file_format
         cache[path] = language
         return language
