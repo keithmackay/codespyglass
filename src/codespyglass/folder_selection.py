@@ -7,8 +7,8 @@ or unchecked with a stated reason. Three families are unchecked by default:
 * ``build``: the issue #119 candidate list (caches, installed dependencies, build
   output, editor, operating-system and CI metadata; see ``candidate_exclusions``);
 * ``vendored``: vendored and third-party folders (``vendor``, ``third_party``,
-  ``external``, bundled libraries, ``--vendored`` declarations and folders that carry
-  vendoring metadata such as an ``UPSTREAM`` file);
+  ``external``, subfolders of a top-level ``deps``, bundled libraries, ``--vendored``
+  declarations and folders that carry vendoring metadata such as an ``UPSTREAM`` file);
 * ``tests``: test folders, judged with the shared test-path classification.
 
 Hidden folders that are not on the #119 list follow ``--include-hidden`` as before.
@@ -189,6 +189,14 @@ def folder_rule(
     if lowered == _PLURAL_VENDOR_NAME and third_party_marker:
         return FolderRule(
             "vendored", f"Folder named {name} holding third-party code ({third_party_marker})."
+        )
+    if len(parts) == 2 and parts[0].casefold() == "deps":
+        # Same heuristic as the file classification (source_origin.ROOT_DEPS_REASON):
+        # only the subfolders of a top-level deps/ folder, never deps/ itself.
+        return FolderRule(
+            "vendored",
+            "Subfolder of a top-level deps/ folder, a common vendored-dependency layout "
+            "(folder-name heuristic).",
         )
     if len(parts) > 1 and (parts[-2].casefold(), lowered) in _VENDORED_PAIRS:
         return FolderRule("vendored", "Bundled front-end library folder.")

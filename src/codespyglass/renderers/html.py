@@ -29,7 +29,10 @@ from codespyglass.languages.runner import LIMITATIONS, SourceAnalysis, summaries
 from codespyglass.models import AnalyzerStatus, Finding, MetricAssessment, MetricCoverage, ScanScope
 from codespyglass.priorities import PriorityAssessment, build_priority_assessments
 from codespyglass.renderers.advisory_details import advisory_anchor, render_advisory_preview
+from codespyglass.renderers.advisory_exceptions import exceptions_note, render_exceptions
+from codespyglass.renderers.advisory_fixes import render_ready
 from codespyglass.renderers.ai_attribution import render_ai_attribution_html
+from codespyglass.renderers.ai_readiness import render_ai_readiness_html
 from codespyglass.renderers.brief import (
     BRIEF_SCRIPT,
     BRIEF_STYLE,
@@ -50,6 +53,7 @@ from codespyglass.renderers.folder_selection import html_section as folder_selec
 from codespyglass.renderers.json import render_results
 from codespyglass.renderers.line_units import format_kloc, format_line_prose
 from codespyglass.renderers.nearby_details import NEARBY_STYLE, render_nearby_details_script
+from codespyglass.renderers.origin_trees import render_vendored_trees_html
 from codespyglass.renderers.priority_dashboard import (
     PRIORITY_STYLE,
     priority_legend,
@@ -438,6 +442,7 @@ def render_html_report(
     findings: Sequence[Finding] = (),
     dependencies: Sequence[Dependency] = (),
     vulnerabilities: Sequence[Vulnerability] = (),
+    advisory_exceptions: Mapping[str, Any] | None = None,
     analyzers: Sequence[AnalyzerStatus] = (),
     package_licenses: Sequence[PackageLicense] = (),
     declared_package_licenses: Sequence[DeclaredPackageLicense] = (),
@@ -639,6 +644,8 @@ def render_html_report(
         if vendored_vulnerabilities
         else ""
     )
+    if accepted_note := exceptions_note(advisory_exceptions):
+        vendored_note += f" {accepted_note}"
     if vulnerability_lookup_state == "completed":
         vulnerability_summary = (
             f"{len(vulnerabilities):,} known advisory match(es) "
@@ -774,6 +781,8 @@ def render_html_report(
                 resolve_priority_ref(f"finding:{rule_id}") or "#evidence-explorer"
             ),
         ),
+        render_vendored_trees_html(project_structure.get("vendored_trees"), escape=_e),
+        render_ai_readiness_html(saved_header.get("ai_readiness"), escape=_e),
         render_language_scorecards(project_structure, escape=_e),
         render_external_tool_results(external_tool_runs or (), escape=_e),
         render_sonarqube_html(saved_header.get("sonarqube"), escape=_e),
@@ -1233,7 +1242,10 @@ def render_html_report(
                 "the files that import each vulnerable package</a>.</p>"
             )
         if group.id == "security-privacy" and vulnerabilities:
+            out.append(render_ready(dependency_usage))
             out.append(render_advisory_preview(vulnerabilities, escape=_e))
+        if group.id == "security-privacy" and advisory_exceptions:
+            out.append(render_exceptions(advisory_exceptions))
         if group.id == "dependency-sustainability":
             if dependencies:
                 out.append(
@@ -1439,7 +1451,7 @@ def render_html_report(
             (
                 '<p class="muted">More information needed and context are kept separate from the scale. A best-practice rating applies only to that measured check. Improvement targets are conditional on meeting the stated criterion; no overall score or cost estimate is calculated.</p>'
                 if not brief_markup
-                else f'<p class="muted">More information needed and context are kept separate from the scale. A best-practice rating applies only to that measured check. The overall grade and area grades in the opening brief are a heuristic roll-up of these metric ratings: each area takes its worst graded signal, and the overall grade averages the graded areas, held within a configured number of steps of the weakest area (two by default; see the thresholds listed at the end of this report). Five-point levels map to letters: {GRADE_LEVEL_MAP}. There is no E. Unmeasured areas are excluded rather than assumed healthy. Improvement targets are conditional on meeting the stated criterion; no cost estimate is calculated.</p>'
+                else f'<p class="muted">More information needed and context are kept separate from the scale. A best-practice rating applies only to that measured check. The overall grade and area grades in the opening brief are a heuristic roll-up of these metric ratings: each area takes its worst graded signal, raised one step when enough of its graded signals are healthy (the brief states the rule, and each area that earned the step says so), and the overall grade averages the graded areas, held within a configured number of steps of the weakest area (two by default; see the thresholds listed at the end of this report). Five-point levels map to letters: {GRADE_LEVEL_MAP}. There is no E. Unmeasured areas are excluded rather than assumed healthy. Improvement targets are conditional on meeting the stated criterion; no cost estimate is calculated.</p>'
             ),
             "</section>",
             '<footer>CodeSpyglass is a decision-support tool. Review evidence, scope, and limitations before drawing conclusions. <a href="#top">Return to top</a></footer>',

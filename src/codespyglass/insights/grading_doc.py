@@ -30,7 +30,7 @@ from codespyglass.languages.registry import (
     manifest,
 )
 from codespyglass.languages.runner import rules
-from codespyglass.priorities import RUBRICS, build_priority_assessments
+from codespyglass.priorities import RUBRIC_NOTES, RUBRICS, build_priority_assessments
 
 REGENERATE = "uv run python -m codespyglass.insights.grading_doc > docs/GRADING_CRITERIA.md"
 # Metrics computed from per-language function measurements (syntax-decisions-v1 only).
@@ -64,6 +64,13 @@ _PROFILE_COUNTS = {
     "sql-static-v1": SQL_METRICS,
     "infrastructure-static-v1": INFRASTRUCTURE_METRICS,
 }
+
+
+_INLINE_TESTS_NOTE = (
+    "Heuristic. Needs `tests.min_source_commits` source-changing commits. Not raised when at "
+    "least `tests.inline_language_share` of them change Rust source, whose unit tests sit "
+    "inline in the same file."
+)
 
 
 def _letter(level: int) -> str:
@@ -100,6 +107,7 @@ def _rubric_table(metric_id: str, titles: dict[str, str], depth: str = "####") -
             ["Grade", "Criterion"],
             [[_letter(level), criteria[level]] for level in range(5, 0, -1)],
         ),
+        *([RUBRIC_NOTES[metric_id], ""] if metric_id in RUBRIC_NOTES else []),
     ]
 
 
@@ -181,7 +189,7 @@ def _language_section(identifier: str, titles: dict[str, str]) -> list[str]:
         lines += [
             (
                 "Function metrics are graded from the highest value found in project source "
-                "(generated, vendored and unknown-origin files are excluded). A or B needs "
+                "(generated, vendored and unknown-origin files are excluded, and so are test files, whose functions stay in the function evidence but do not grade production code health). A or B needs "
                 "complete parsing of every applicable file."
             ),
             "",
@@ -256,7 +264,9 @@ def _pipeline_rules() -> list[SignalRule]:
         "Azure DevOps branch policies (Code Read) or GitHub rulesets and branch protection "
         "(Metadata Read; classic-protection details need Administration Read). Share of scanned "
         "hosted repositories in which the local scan found source files; only enabled, blocking "
-        "policies or active rules covering the default branch count."
+        "policies or active rules covering the default branch count. A protected GitHub "
+        "default branch whose classic-protection details the token cannot read is left out "
+        "of the share: its settings are unknown, not missing."
     )
     runs = (
         "Azure DevOps pipelines (Build Read) or GitHub Actions workflows (Actions Read). Share "
@@ -722,7 +732,7 @@ def _flow_rules() -> list[SignalRule]:
                 "Share of source-changing commits that also change a test is below "
                 f"{_share(t.number('tests.share_rare'))}."
             ),
-            "Heuristic. Needs `tests.min_source_commits` source-changing commits.",
+            _INLINE_TESTS_NOTE,
         ),
         SignalRule(
             "testing",
@@ -732,7 +742,7 @@ def _flow_rules() -> list[SignalRule]:
                 f"Share is at least {_share(t.number('tests.share_rare'))} and below "
                 f"{_share(t.number('tests.share_some'))}."
             ),
-            "Heuristic. Needs `tests.min_source_commits` source-changing commits.",
+            _INLINE_TESTS_NOTE,
         ),
         SignalRule(
             "testing",
@@ -864,7 +874,7 @@ def _flow_rules() -> list[SignalRule]:
             "Complex files are also the most frequently changed",
             3,
             lambda t: (
-                "At least one hotspot file: "
+                "At least one hotspot file (test files are not counted): "
                 f"{t.integer('hotspots.min_recent_commits')} or more commits in {_history(t)} "
                 f"and a function decision score of {t.integer('hotspots.min_decision_score')} or "
                 f"more. Fewer than {t.integer('hotspots.many_files')} such files."

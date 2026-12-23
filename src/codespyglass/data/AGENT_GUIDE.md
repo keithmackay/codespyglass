@@ -92,13 +92,13 @@ Ask: *"Which folder holds the code? Please give the full path."* Do not look ins
 
 1. Confirm it exists and is a directory. Print the resolved absolute path back and get a yes. Quote paths with spaces.
 2. Check it is not the tool folder, unless they really mean it.
-3. Look for repositories with a read-only listing, for example `find TARGET -maxdepth 3 -name .git`. If there are **two or more repositories or package roots** (the tool calls them nested projects), tell the person and ask step 3. The scan prints "Detected N nested project(s)" and, unattended, **refuses to start** without the step 3 flags.
+3. Look for repositories with a read-only listing, for example `find TARGET -maxdepth 3 -name .git`. If there are **two or more repositories or package roots** (the tool calls them nested projects), tell the person and ask step 3. The scan prints "Detected N nested project(s)". Unattended, without the step 3 flags, it falls back to an overall report with aggregate activity and says so, so pass the flags the person chose.
 4. Hidden folders (names starting with `.`) are skipped by default, including lockfiles inside them. Conventional CI configuration is always included without the flag (`.github/workflows`, `.github/actions`, `.github/dependabot.yml`, `.gitlab-ci.yml`, `.gitlab/ci`, `.circleci`, `.buildkite`, `.azure-pipelines`, `.drone.yml`, `.travis.yml`, `.woodpecker`); other hidden files such as `.env` stay out, and `--exclude` still removes CI files. If the person says other important files are in a hidden folder, ask whether to add `--include-hidden`.
 5. **Look for copied upstream projects** as part of step 2a: the folder tree and the upstream-copy suggestions are one conversation, not two.
 
 ### Step 2a. Folders to analyse (always ask; never skip)
 
-Code metrics (composition, complexity, quality, security rules, tests/docs metrics, dependency usage) use only **checked** folders. By default the tool unchecks three kinds of folder: **test files** (`test`, `tests`, `__tests__`, `spec`, `e2e` and language conventions such as `src/test` or `MyApp.Tests`), **build files** (build output, caches, installed dependencies and editor/OS/CI metadata such as `node_modules`, `.venv`, `dist`, `build`, `target`, `.idea`, `.github`) and **vendored files** (`vendor`, `third_party`, `external`, bundled libraries and `--vendored` folders). Dependency manifests and lockfiles, CI workflows and infrastructure files inside unchecked folders are still read by their own checks, and the secret review reads every folder.
+Code metrics (composition, complexity, quality, security rules, tests/docs metrics, dependency usage) use only **checked** folders. By default the tool unchecks three kinds of folder: **test files** (`test`, `tests`, `__tests__`, `spec`, `e2e` and language conventions such as `src/test` or `MyApp.Tests`), **build files** (build output, caches, installed dependencies and editor/OS/CI metadata such as `node_modules`, `.venv`, `dist`, `build`, `target`, `.idea`, `.github`) and **vendored files** (`vendor`, `third_party`, `external`, each subfolder of a top-level `deps/` such as `deps/openssl`, bundled libraries and `--vendored` folders). Dependency manifests and lockfiles, CI workflows and infrastructure files inside unchecked folders are still read by their own checks, and the secret review reads every folder.
 
 1. Before building the command, show the person the folder tree and the plain-words summary. Run the dry listing, which reads only folder names, file sizes and line counts, writes nothing and exits without scanning:
 
@@ -193,6 +193,7 @@ Tool ids: `scc`, `gitleaks`, `ruff`, `bandit`, `hadolint`, `osv`, `sonarqube`. A
 - **Hidden folders**: `--include-hidden` (conventional CI configuration is always included).
 - **Thresholds**: *"Do you have a thresholds file that changes how grades are decided?"* `--thresholds FILE`, a JSON object of threshold id to value. An unknown id stops the run before any analysis. See [Thresholds](docs/EXECUTIVE_BRIEF.md#thresholds).
 - **SQL dialect** (ask when the target has `.sql` files and no dialect is set): *"The project has SQL files. Which database do they target: PostgreSQL, MySQL, MariaDB, SQL Server, Oracle, SQLite, BigQuery, Snowflake, Redshift, Databricks, Spark SQL, Db2 or Teradata?"* Pass `--sql-dialect NAME` (`postgres`, `mysql`, `mariadb`, `tsql`, `oracle`, `sqlite`, `bigquery`, `snowflake`, `redshift`, `databricks`, `sparksql`, `db2`, `teradata`), or `--sql-dialect-for 'GLOB=NAME'` per folder when several are mixed. If the person does not know, leave it out: CodeSpyglass infers a dialect only when drivers, database images or dialect-only syntax clearly point to one, labels it `inferred` with the evidence, and otherwise leaves SQL unparsed and names the candidates and the flag in the report. `.sql` alone never selects a dialect.
+- **Accepted advisories**: *"Do you keep a record of dependency advisories you have reviewed and accepted?"* Common files in the repository (`osv-scanner.toml`, `.trivyignore`, `.nsprc`, `audit-ci` JSON, `advisory-exceptions.md` or `.csv`) are read automatically; pass one kept elsewhere with `--advisory-exceptions PATH`. Accepted advisories are listed apart and not graded. Tell the person about any exception reported as lapsed, without a reason, or stale. See [Recorded advisory exceptions](docs/DEPENDENCIES.md#recorded-advisory-exceptions).
 - **Git insights**: `--no-insights` omits the Git working-practice insights.
 - **Lookup time limit**: `--lookup-timeout SECONDS` (default 600) bounds the OSV-Scanner run and each deps.dev licence request; raise it only if a large tree reports that OSV-Scanner did not finish in time.
 
@@ -230,7 +231,7 @@ Ask: *"An AI model can write short explanations of modules and risky functions, 
 | Claude Code CLI | `--llm claude-cli` | the `claude` command installed and signed in (`claude --version`); no key |
 | Anthropic API | `--llm anthropic-api` | an Anthropic API key; **usage is billed to the key's account** |
 
-Then ask separately: *"By default the model sees only relative file paths, module names, sizes, measured values and up to 200 recent commit subjects (which can contain names or ticket text). Also allow short, credential-masked source excerpts? Masking is pattern-based and cannot guarantee nothing sensitive is sent."* Default **no**. Yes adds `--llm-excerpts` (rejected without `--llm`) and enables security triage; without it triage is skipped and the report says so.
+Then ask separately: *"By default the model sees only relative file paths, module names, sizes, measured values and up to 1,000 commit subjects from the last 90 days (or the newest 200 if that period has fewer than 10), which can contain names or ticket text. Also allow short, credential-masked source excerpts? Masking is pattern-based and cannot guarantee nothing sensitive is sent."* Default **no**. Yes adds `--llm-excerpts` (rejected without `--llm`) and enables security triage; without it triage is skipped and the report says so.
 
 Optional `--llm-model NAME`: `claude-cli` takes names or aliases (default `sonnet`); `anthropic-api` needs a full model id (default `claude-sonnet-5-5`). Details: [Running with LLM enhancements](README.md#running-with-llm-enhancements).
 
@@ -455,8 +456,8 @@ Offer next steps: rerun with an added option (advisory lookup, extra tools, host
 | What you see | Cause and fix |
 |---|---|
 | `codespyglass: output already contains CodeSpyglass artifacts: ... (use --force)` | Folder reused. Choose a new folder, or `--force` with the person's agreement. |
-| `codespyglass: nested projects require a report choice: use --report-layout ...` | Step 3 flags missing. |
-| `codespyglass: choose repository activity presentation with --activity-view separate\|aggregate` | Add `--activity-view`. |
+| `codespyglass: no report layout chosen for an unattended scan; using --report-layout overall ...` | Step 3 flags missing; the scan used the fallback. Re-run with the person's choice if it differs. |
+| `codespyglass: no activity view chosen for an unattended scan; using --activity-view aggregate ...` | Add `--activity-view` if the person wants separate activity. |
 | `codespyglass: seed entry requires an interactive terminal` | Step 5 flag missing. |
 | `codespyglass: --license-scan requires --vulnerability-scan online ...` | Add `--no-license-scan` when advisories are offline or disabled. |
 | `codespyglass: path does not exist` / `path is not a directory` | Re-check the target path. |
