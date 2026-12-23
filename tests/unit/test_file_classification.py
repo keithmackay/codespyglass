@@ -140,6 +140,9 @@ def test_text_obj_is_a_wavefront_mesh_and_binary_obj_stays_an_object_file():
     assert (mesh.category, mesh.file_format) == ("assets_binary", "Wavefront OBJ mesh")
     compiled = classify_file(file("native/lib/helper.obj", loc=0, binary=True))
     assert (compiled.category, compiled.file_format) == ("assets_binary", "Object file")
+    # Path-only callers (setup wizard, history) know no binary flag or line count.
+    path_only = classify_file(file("Release/helper.obj", loc=0))
+    assert path_only.file_format == "Object file"
 
 
 def test_asset_extension_wins_over_an_inventory_language_label():

@@ -235,12 +235,7 @@ like generated and third-party files, these are not judged as the team's code
 (`counts_as_team_code`), so they stay out of complexity, nesting, parse-coverage,
 source security-rule, test/documentation evidence, developer-activity and
 AI-attribution code totals. Their raw records stay in `files`, and their `code_origin`
-is still `team`. `assets_binary` also holds text formats that are scene or sample data
-rather than code: 3D models and scenes (glTF, COLLADA, FBX, STL, PLY, VRML, X3D, USD,
-LDraw), CAD exchange files (IFC, STEP, IGES), G-code toolpaths and color lookup tables
-(`.cube`, `.3dl`, `.csp`). A text `.obj` is named `Wavefront OBJ mesh`; a binary one
-stays `Object file`. `.mpd` is named for both of its common uses (LDraw model or
-MPEG-DASH manifest), since the classifier does not read contents. Categories use reviewed filename/path/binary-flag
+is still `team`. Categories use reviewed filename/path/binary-flag
 rules, not verified authorship or runtime use. The classifier never reads source
 contents. Raw file/LOC/byte totals are preserved, including zero-line binaries.
 
@@ -261,6 +256,16 @@ complete and unaggregated. A displayed Other group is not the `unknown` category
 The complete evidence browser filters inventory by category and lists largest
 files first. Older imported JSON remains readable with explicit missing
 classification labels rather than being reclassified as genuine unknowns.
+
+`assets_binary` also holds text formats that are scene or sample data rather than
+code: 3D models and scenes (glTF, COLLADA, FBX, STL, PLY, VRML, X3D, USD, LDraw), CAD
+exchange files (IFC, STEP, IGES), G-code toolpaths and color lookup tables (`.cube`,
+`.3dl`, `.csp`). They stay out of source-code LOC but are still team files, not
+excluded like generated or vendored code. An `.obj` with measured text lines is named
+`Wavefront OBJ mesh`; otherwise it stays `Object file`. `.mpd` is named for both common
+uses (LDraw model or MPEG-DASH manifest), since the classifier does not read contents.
+Suffixes take precedence, so the rare CSPm `.csp` or STEP 7 `.stl` source is also
+counted as an asset.
 
 ## Suggested and declared vendored folders
 
