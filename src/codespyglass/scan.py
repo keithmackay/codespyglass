@@ -76,6 +76,7 @@ from codespyglass.discovery import (
     folder_filter,
     relative_exclusions,
 )
+from codespyglass.file_classification import without_lockfile_loc
 from codespyglass.folder_selection import (
     CONTRACT_VERSION as FOLDER_SELECTION_CONTRACT_VERSION,
 )
@@ -427,7 +428,8 @@ def collect_inventory(
     resolved_root = root.resolve()
     for discovered in files:
         try:
-            inventory.append(inventory_file(discovered.path, resolved_root))
+            # Lockfiles keep their row but add no LOC (#194).
+            inventory.append(without_lockfile_loc(inventory_file(discovered.path, resolved_root)))
         except OSError:
             unreadable.append(discovered.relative_path)
     return inventory, unreadable

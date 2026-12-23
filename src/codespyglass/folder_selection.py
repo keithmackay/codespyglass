@@ -50,7 +50,12 @@ from codespyglass.discovery import (
     is_conventional_ci_path,
     path_admitted,
 )
-from codespyglass.file_classification import TEST_PARTS, TEST_PATH, classify_file
+from codespyglass.file_classification import (
+    TEST_PARTS,
+    TEST_PATH,
+    classify_file,
+    is_dependency_lockfile,
+)
 from codespyglass.file_classification import is_dockerfile_name as _is_dockerfile_name
 from codespyglass.path_globs import matches_glob, matches_glob_subtree
 
@@ -514,7 +519,9 @@ def walk_folders(
             if not stat.S_ISREG(metadata.st_mode):
                 continue
             lines: int | None = None
-            if metadata.st_size <= MAX_LINE_FILE_BYTES and metadata.st_size <= budget:
+            if is_dependency_lockfile(filename):
+                lines = 0  # Lockfiles add no LOC, as in the inventory (#194).
+            elif metadata.st_size <= MAX_LINE_FILE_BYTES and metadata.st_size <= budget:
                 try:
                     lines = _count_lines(path, metadata.st_size)
                     budget -= metadata.st_size

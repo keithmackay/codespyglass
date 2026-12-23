@@ -19,7 +19,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Protocol
 
 from codespyglass.analyzers.inventory import FileInventory
-from codespyglass.file_classification import classify_file
+from codespyglass.file_classification import classify_file, is_dependency_lockfile
 from codespyglass.git_partial_clone import PARTIAL_CLONE_REASON
 from codespyglass.insights.delivery import _CONVENTIONAL, _KEYWORD_TYPES, _TEST_PATH, _TYPE_ALIASES
 from codespyglass.insights.path_roles import is_tooling_config
@@ -146,31 +146,6 @@ _BUILD_PATH = re.compile(
     r"|\.python-version|\.tool-versions)$",
     re.IGNORECASE,
 )
-_LOCKFILES = frozenset(
-    {
-        "package-lock.json",
-        "npm-shrinkwrap.json",
-        "yarn.lock",
-        "pnpm-lock.yaml",
-        "bun.lock",
-        "bun.lockb",
-        "poetry.lock",
-        "uv.lock",
-        "pdm.lock",
-        "pipfile.lock",
-        "composer.lock",
-        "gemfile.lock",
-        "cargo.lock",
-        "go.sum",
-        "gradle.lockfile",
-        "packages.lock.json",
-        "package.resolved",
-        "pubspec.lock",
-        "mix.lock",
-        "conan.lock",
-    }
-)
-
 RULES = (
     (
         "Merge commits are not classified: they carry no file changes of their own. Commits that "
@@ -301,7 +276,7 @@ def _file_info(
     if found.category != "third_party" and is_declared_vendored(scan_path):
         found = replace(found, category="third_party", basis=DECLARED_VENDORED_REASON)
     name = PurePosixPath(norm).name.casefold()
-    lockfile = name in _LOCKFILES or bool(re.fullmatch(r"pnpm-lock\.[^/]*\.yaml", name))
+    lockfile = is_dependency_lockfile(name)
     file_type = LOCKFILE_TYPE if lockfile or name.endswith(".lock") else found.file_format
     if found.category in {"generated_build", "third_party"}:
         kind = "generated"
