@@ -16,6 +16,7 @@ from codespyglass.analyzers.dependencies import Dependency
 from codespyglass.analyzers.inventory import FileInventory
 from codespyglass.analyzers.osv_scanner import PackageLicense, Vulnerability
 from codespyglass.analyzers.package_licenses import DeclaredPackageLicense
+from codespyglass.discovery import has_language_pack
 from codespyglass.insights.dependency_usage import EVIDENCE_ANCHOR, usage_statement
 from codespyglass.languages.profiles import summary_value
 from codespyglass.languages.runner import LIMITATIONS, SourceAnalysis, summaries
@@ -49,6 +50,18 @@ from codespyglass.renderers.work_estimate import work_estimate_markdown
 from codespyglass.run_contact import RunContact, mailto_href
 from codespyglass.sql_dialect_inference import scope_dialect_text
 from codespyglass.subprojects import build_project_composition
+
+
+def _pack_analysis(language: str, items: Sequence[FileInventory]) -> str:
+    """Whether a reviewed extension-detected pack parses this inventory language's files."""
+    if language == "unknown":
+        return "not applicable (unrecognized)"
+    covered = sum(has_language_pack(item.path) for item in items)
+    if covered == len(items):
+        return "language pack"
+    if covered == 0:
+        return "not analyzed (no language pack)"
+    return f"{covered} of {len(items)} files in a language pack"
 
 
 def _table_cell(value: str) -> str:
@@ -916,14 +929,21 @@ def render_report(
             *folder_selection_markdown(folder_selection),
             "## Language inventory",
             "",
-            "| Language | Files | LOC |",
-            "|---|---:|---:|",
+            (
+                "Language pack analysis counts extension-detected packs; infrastructure packs "
+                "detected by path or content are reported under Language pack metrics."
+            ),
+            "",
+            "| Language | Files | LOC | Language pack analysis |",
+            "|---|---:|---:|---|",
         ]
     )
     for language, count in sorted(language_counts.items(), key=lambda pair: pair[0].casefold()):
-        language_loc = sum(item.loc for item in items if item.language == language)
+        language_items = [item for item in items if item.language == language]
+        language_loc = sum(item.loc for item in language_items)
         lines.append(
-            f"| {_table_cell(language)} | {count} | {_table_cell(format_kloc(language_loc))} |"
+            f"| {_table_cell(language)} | {count} | {_table_cell(format_kloc(language_loc))} "
+            f"| {_pack_analysis(language, language_items)} |"
         )
     if language_analysis:
         lines.extend(

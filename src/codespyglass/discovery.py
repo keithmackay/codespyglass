@@ -170,6 +170,48 @@ LANGUAGE_EXTENSIONS = {
     ".rb": "Ruby",
     ".sql": "SQL",
 }
+# Source extensions named in inventory and composition but with no reviewed language
+# pack: they are recognised, never parsed or measured (see ``has_language_pack``). Names
+# match the file-format names in ``file_classification``. Ambiguous extensions (``.m``
+# MATLAB/Objective-C, ``.pl`` Perl/Prolog, ``.ml``, ``.sc``) and extensions an
+# infrastructure pack detects by path or content (``.tf``, ``.bicep``) stay out.
+RECOGNIZED_UNANALYZED_LANGUAGES = {
+    ".dart": "Dart",
+    ".svelte": "Svelte",
+    ".swift": "Swift",
+    ".vue": "Vue",
+    ".astro": "Astro",
+    ".html": "HTML",
+    ".htm": "HTML",
+    ".xhtml": "HTML",
+    ".css": "CSS",
+    ".scss": "SCSS",
+    ".sass": "Sass",
+    ".less": "Less",
+    ".proto": "Protocol Buffers",
+    ".lua": "Lua",
+    ".r": "R",
+    ".jl": "Julia",
+    ".ex": "Elixir",
+    ".exs": "Elixir",
+    ".erl": "Erlang",
+    ".hrl": "Erlang",
+    ".hs": "Haskell",
+    ".lhs": "Haskell",
+    ".clj": "Clojure",
+    ".cljc": "Clojure",
+    ".cljs": "ClojureScript",
+    ".groovy": "Groovy",
+    ".mm": "Objective-C++",
+    ".fs": "F#",
+    ".fsi": "F#",
+    ".fsx": "F#",
+    ".vb": "Visual Basic",
+    ".zig": "Zig",
+    ".nim": "Nim",
+    ".sol": "Solidity",
+}
+LANGUAGE_EXTENSIONS.update(RECOGNIZED_UNANALYZED_LANGUAGES)
 # Reviewed pack manifests are the single source of language-pack extension rules.
 LANGUAGE_EXTENSIONS.update(
     {
@@ -259,6 +301,14 @@ def detect_language(filename: str | Path) -> str:
     if selected is not None:
         return str(manifest(selected)["name"])
     return LANGUAGE_EXTENSIONS.get(Path(filename).suffix.lower(), "unknown")
+
+
+def has_language_pack(filename: str | Path) -> bool:
+    """Whether a reviewed extension-detected language pack parses this file name.
+
+    Infrastructure packs detected by path or content are not counted here.
+    """
+    return language_for_suffix(Path(filename).suffix) is not None
 
 
 def discover_files(

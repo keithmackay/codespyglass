@@ -208,6 +208,9 @@ _SOURCE_FORMATS = {
     ".graphql": "GraphQL",
     ".gql": "GraphQL",
     ".proto": "Protocol Buffers",
+    ".zig": "Zig",
+    ".nim": "Nim",
+    ".sol": "Solidity",
 }
 _CONFIG_FORMATS = {
     ".json": "JSON",
@@ -529,7 +532,7 @@ def _format_name(filename: str, language: str, binary: bool) -> str:
 
 TEST_PATH = re.compile(
     r"(^|/)(tests?|__tests__|specs?|e2e|testing)/|\.(test|spec)\.[A-Za-z]+$"
-    r"|_test\.(go|py|rs|rb)$|(^|/)test_[^/]*\.py$|(?-i:(?:^|/|[A-Za-z0-9_])Tests?)\.(cs|java|kt)$",
+    r"|_test\.(go|py|rs|rb)$|(^|/)test_[^/]*\.py$|(?-i:(?:^|/|[A-Za-z0-9_])Tests?)\.(cs|java|kt|swift)$",
     re.IGNORECASE,
 )
 """Paths that conventionally hold tests: test directories and test-file naming patterns."""
