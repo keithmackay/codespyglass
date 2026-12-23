@@ -96,6 +96,7 @@ def _hotspots(
             "recent_commits": stat.recent_commits,
             "max_decision_score": metrics[path],
             "author_accounts": len(stat.author_lines),
+            "period": stat.period,
             "score": stat.recent_commits * metrics[path],
         }
         for path, stat in stats.items()
@@ -322,6 +323,7 @@ def build_insights(
             files=files,
             language_files=language_files,
             commit_subjects=collection.recent_subjects,
+            commit_window=collection.subject_window,
             facts=facts,
             cache_dir=llm_cache_dir or llm.default_cache_dir(),
             send_excerpts=options.llm_excerpts,
