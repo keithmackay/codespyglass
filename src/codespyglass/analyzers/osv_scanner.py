@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from codespyglass.advisories import AdvisoryOverview, advisory_url, cve_ids, cve_overviews
+from codespyglass.advisory_aliases import rate_from_aliases
 from codespyglass.advisory_severity import advisory_severity
 from codespyglass.analyzers.dependencies import Dependency
 from codespyglass.file_classification import code_origin
@@ -43,6 +44,8 @@ class Vulnerability:
     # or unknown, with its reason. Metadata only; it never removes a match.
     code_origin: str = "unknown"
     code_origin_reason: str | None = None
+    # The alias record the severity came from when this advisory carries none itself.
+    severity_advisory_id: str | None = None
 
     @property
     def vendored(self) -> bool:
@@ -882,6 +885,7 @@ def run_osv_scanner(
             message=f"OSV-Scanner returned unusable output (exit {result.returncode}).",
             executable_source=source,
         )
+    vulnerabilities, alias_note = rate_from_aliases(vulnerabilities, online=mode == "online")
     license_message = None
     license_status: ScanStatus | None = None
     license_missing: list[MissingLicenseResponse] = []
@@ -915,6 +919,8 @@ def run_osv_scanner(
             "(--vendored or conventional third-party folders); they stay in the totals and are "
             "labelled as in vendored code."
         )
+    if alias_note:
+        notes.append(alias_note)
     note = " ".join(notes) or None
     if result.returncode not in {0, 1}:
         return OsvScanResult(
@@ -922,7 +928,8 @@ def run_osv_scanner(
             mode,
             scanner_version,
             vulnerabilities,
-            f"OSV-Scanner returned exit {result.returncode}; results may be incomplete.",
+            f"OSV-Scanner returned exit {result.returncode}; results may be incomplete."
+            + (f" {alias_note}" if alias_note else ""),
             licenses,
             license_message,
             license_status,

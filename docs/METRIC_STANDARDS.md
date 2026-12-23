@@ -196,7 +196,7 @@ The implemented `syntax-decisions-v1` profile is shared by Python, JavaScript, T
 
 | Stable metric ID | Formula / unit | JSON field within each `language_analysis.files` record |
 |---|---|---|
-| `complexity.functions.count` | Number of parsed callable bodies, including separately measured nested functions/lambdas/methods/constructors as supported by the pack. Module/class initializer code and bodyless declarations are excluded. | `len(functions)`; unavailable when `functions` is null. |
+| `complexity.functions.count` | Number of parsed callable bodies, including separately measured nested functions/lambdas/methods/constructors as supported by the pack. Module/class initializer code and bodyless declarations are excluded, as are JavaScript/TypeScript test-suite container callbacks (`describe`, `context`, `suite`). | `len(functions)`; unavailable when `functions` is null. |
 | `complexity.cyclomatic.syntax` | Per callable: 1 + each if/elif, loop, catch/except, conditional expression, nondefault switch/match arm, and short-circuit AND/OR operator. Each nondefault grouped arm adds one; pattern alternatives add none. Guarded wildcard arms add one; guards themselves add none. | `functions[].cyclomatic` |
 | `complexity.function.physical_lines` | Inclusive callable parser span, `end_line - line + 1`; includes blanks/comments within the span. Leading decorators/attributes are grammar-dependent, as documented per pack. | Derived from `functions[].line` and `end_line`. |
 | `complexity.nesting.syntax` | Maximum nested if/loop/handler/conditional/switch/match controls, baseline 0. Else-if chains stay at the initial if's level; switch arms add no level. | `functions[].nesting` |

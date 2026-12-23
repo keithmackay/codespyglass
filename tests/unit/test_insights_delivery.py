@@ -76,6 +76,15 @@ def test_branch_lifetime_merge_style_and_stale_branches_are_measured(repo):
     assert collection.file_stats["app/core.py"].commits == 2
 
 
+def test_recently_active_accounts_leave_out_bots_like_the_author_total(repo):
+    _commit(repo, "lock.txt", "chore: bump", "2026-05-07T10:00:00+00:00",
+            email="1+helper[bot]@users.noreply.example.com")  # fmt: skip
+    people = collect_delivery_insights(repo, ["."], now=NOW).report["aggregate"]["people"]
+
+    assert people["all_time"]["author_accounts"] == 2
+    assert people["active_last_90_days"] == 2
+
+
 def test_report_contains_no_identities_branch_names_or_subjects(repo):
     collection = collect_delivery_insights(repo, ["."], ["app/core.py"], now=NOW)
     text = json.dumps(collection.report)

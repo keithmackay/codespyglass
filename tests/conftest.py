@@ -42,8 +42,8 @@ def default_guided_folder_selection(request, monkeypatch):
     from codespyglass import setup_wizard
     from codespyglass.folder_selection import FolderChoices, build_folder_selection
 
-    def accept_defaults(root, ask, tell):
-        return FolderChoices(), build_folder_selection(root)
+    def accept_defaults(root, ask, tell, *, excludes=(), vendored=(), suggestions=None):
+        return FolderChoices(), build_folder_selection(root, excludes=excludes, vendored=vendored)
 
     monkeypatch.setattr(setup_wizard, "guided_folder_choices", accept_defaults)
 
@@ -54,6 +54,16 @@ def no_prepared_osv_binary(monkeypatch):
     monkeypatch.setattr(
         "codespyglass.optional_tools.prepared_osv_executable", lambda cache_dir=None: None
     )
+
+
+@pytest.fixture(autouse=True)
+def no_advisory_alias_requests(monkeypatch):
+    """No test asks OSV.dev for an alias record; a test that needs one supplies its own."""
+
+    def unavailable(identifier):
+        raise OSError("network access is disabled in tests")
+
+    monkeypatch.setattr("codespyglass.advisory_aliases.fetch_osv_record", unavailable)
 
 
 @pytest.fixture(autouse=True)

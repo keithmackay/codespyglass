@@ -36,7 +36,11 @@ PRIORITY_LABELS = {
     5: "Best practice",
 }
 PRIORITY_COLORS = {1: "red", 2: "orange", 3: "yellow", 4: "light-green", 5: "dark-green"}
-_SEVERITY = {"critical": 1, "high": 2, "medium": 3, "low": 4, "unknown": 3}
+# Priority level per advisory severity. An unrated advisory may be critical, so it holds
+# the level a high match would get until it is rated.
+_SEVERITY = {"critical": 1, "high": 2, "medium": 3, "low": 4, "unknown": 2}
+# Worst first among records of one vulnerability: any rating beats a missing one.
+_RATED_FIRST = ("critical", "high", "medium", "low", "unknown")
 _UNAVAILABLE_LICENSES = {"", "unknown", "noassertion", "none", "not specified"}
 _VALIDATED_KINDS = {"validated_security_issue", "confirmed_security_issue"}
 _REVIEWED_KINDS = _VALIDATED_KINDS | {"reviewed_security_issue"}
@@ -118,8 +122,8 @@ def _criteria(*descriptions: str) -> list[PriorityCriterion]:
 RUBRICS = {
     "dependencies.known_advisories": _criteria(
         "At least one published critical-severity advisory matches an inventoried package version.",
-        "No critical match; at least one published high-severity advisory matches.",
-        "No critical/high match; a medium/moderate or unknown-severity advisory matches.",
+        "No critical match; at least one published high-severity or unrated advisory matches.",
+        "No critical/high or unrated match; a medium/moderate-severity advisory matches.",
         "Only low-severity advisory matches remain.",
         "The advisory lookup completed and returned no matches for the inventoried scope.",
     ),
@@ -318,6 +322,11 @@ def _severity(value: str | None) -> str:
     return display_bucket(value)
 
 
+def _group_severity(group: Sequence[Vulnerability]) -> str:
+    """The worst rating any record of one vulnerability carries, or ``unknown``."""
+    return min((_severity(item.severity) for item in group), key=_RATED_FIRST.index)
+
+
 def _package_key(ecosystem: str, name: str, version: str) -> tuple[str, str, str]:
     system = ecosystem.casefold()
     if system == "nuget":
@@ -361,7 +370,7 @@ def _advisory_groups(vulnerabilities: Sequence[Vulnerability]) -> list[list[Vuln
         sorted(
             group,
             key=lambda item: (
-                _SEVERITY[_severity(item.severity)],
+                _RATED_FIRST.index(_severity(item.severity)),
                 item.advisory_id,
                 item.source_path or "",
                 item.package,
@@ -373,7 +382,8 @@ def _advisory_groups(vulnerabilities: Sequence[Vulnerability]) -> list[list[Vuln
     return sorted(
         ordered_groups,
         key=lambda group: (
-            min(_SEVERITY[_severity(item.severity)] for item in group),
+            _SEVERITY[_group_severity(group)],
+            _group_severity(group) == "unknown",
             group[0].package.casefold(),
             group[0].version,
             group[0].advisory_id,
@@ -396,10 +406,7 @@ def _dependencies(
     complete = status == "completed" and _status(analyzers, "dependency_inventory") == "completed"
 
     def severity_counts(selected: list[list[Vulnerability]]) -> Counter[str]:
-        return Counter(
-            min((_severity(item.severity) for item in group), key=lambda value: _SEVERITY[value])
-            for group in selected
-        )
+        return Counter(_group_severity(group) for group in selected)
 
     severities = severity_counts(groups)
     refs = sorted({f"advisory:{item.advisory_id}" for group in groups for item in group})
@@ -409,7 +416,7 @@ def _dependencies(
     for group in groups[:10]:
         item = min(
             group,
-            key=lambda value: (value.vendored, _SEVERITY[_severity(value.severity)]),
+            key=lambda value: (value.vendored, _RATED_FIRST.index(_severity(value.severity))),
         )
         fixes = sorted({version for match in group for version in match.fixed_versions})
         fix_text = (
@@ -426,12 +433,15 @@ def _dependencies(
             if identifiers
             else "No CVE ID was supplied; review the advisory. "
         )
+        # One vulnerability has one rating, even when this record of it carries none.
+        rating = _group_severity(group)
+        rating = "unrated" if rating == "unknown" else rating
         where = " In vendored code." if item.vendored else ""
         examples.append(
             PriorityExample(
                 _path(item.source_path),
                 None,
-                f"{item.package} {item.version}: {_severity(item.severity)} advisory match.{where} "
+                f"{item.package} {item.version}: {rating} advisory match.{where} "
                 f"{identifier_text}{fix_text}",
                 f"advisory:{item.advisory_id}",
             )
@@ -446,14 +456,24 @@ def _dependencies(
         summary = (
             f"{len(groups)} distinct package-version/advisory matches affect {len(versions)} package versions: "
             f"{severities['critical']} critical, {severities['high']} high, "
-            f"{severities['medium'] + severities['unknown']} medium or unclassified, {severities['low']} low."
+            f"{severities['medium']} medium, {severities['low']} low, {severities['unknown']} unrated."
         )
         action = "Update the affected packages to suitable supported fixed releases. Start with critical/high matches; check reachability, and remove or isolate a dependency when a fix is unavailable."
+        if severities["unknown"]:
+            summary += (
+                " An unrated advisory has no published severity, could be critical, and is "
+                "graded like a high match until it is rated."
+            )
+            action += " Look up the severity of each unrated match."
         if vendored:
 
             def split(selected: list[list[Vulnerability]]) -> str:
                 counts = severity_counts(selected)
-                return f"{len(selected)} ({counts['critical']} critical, {counts['high']} high)"
+                unrated = f", {counts['unknown']} unrated" if counts["unknown"] else ""
+                return (
+                    f"{len(selected)} ({counts['critical']} critical, "
+                    f"{counts['high']} high{unrated})"
+                )
 
             summary += (
                 f" By origin: {split(first_party)} in first-party dependencies and "
@@ -1142,6 +1162,33 @@ def _origin_breakdown(counts: object, key: str) -> str:
     )
 
 
+def _confirmed_breakdown(counts: object, live: int) -> str:
+    """`` (2 confirmed credential patterns and 815 heuristic candidates)``, when counted."""
+    confirmed = counts.get("live_looking_confirmed") if isinstance(counts, Mapping) else None
+    if type(confirmed) is not int or not 0 <= confirmed <= live or not live:
+        return ""
+    return (
+        f" ({confirmed} confirmed credential pattern(s) and {live - confirmed} heuristic "
+        "candidate(s))"
+    )
+
+
+def _secret_totals(
+    part: Mapping[str, Any], rows: Sequence[object], live: Sequence[object]
+) -> tuple[int, int, int]:
+    """Total, live-looking and marked candidates from the scanner's complete counts.
+
+    The row list is capped and keeps live-looking rows first, so it is counted only when
+    the complete counts are absent or do not fit the rows.
+    """
+    counts = part.get("counts")
+    if isinstance(counts, Mapping):
+        total, looking = counts.get("total"), counts.get("live_looking")
+        if type(total) is int and type(looking) is int and total >= len(rows):
+            return total, looking, max(total - looking, 0)
+    return len(rows), len(live), len(rows) - len(live)
+
+
 def _exposed_secrets(review: Mapping[str, Any] | None) -> PriorityAssessment:
     """Graded only from rows the native scanner produced; values are never present."""
     part = _review_part(review, "secrets")
@@ -1185,17 +1232,27 @@ def _exposed_secrets(review: Mapping[str, Any] | None) -> PriorityAssessment:
     if level is None:
         summary = "The working-tree secret scan was incomplete and found no candidate; no green rating is assigned."
     elif rows:
+        total, looking, marked = _secret_totals(part, rows, live)
         summary = (
-            f"{len(rows)} secret candidate(s): {len(live)} live-looking and "
-            f"{len(rows) - len(live)} marked test, example or placeholder"
+            f"{total} secret candidate(s): {looking} live-looking"
+            + _confirmed_breakdown(part.get("counts"), looking)
+            + f" and {marked} marked test, example or placeholder"
+            + (f" (the {len(rows)} highest-priority are listed)" if len(rows) < total else "")
             + _origin_breakdown(part.get("counts"), "by_origin")
             + ". A secret is rated the same in team, vendored, generated or unknown-origin "
             "code. Values are never recorded; a match is not proof a credential is valid."
+            + (
+                " The working-tree scan was partial, so these counts are a lower bound."
+                if working.get("status") == "partial"
+                else ""
+            )
         )
     else:
         summary = "No secret candidate in the working tree. " + str(history.get("message", ""))
-    if live:
-        action = "Rotate or revoke each live-looking credential first, then remove it from the code and purge it from Git history; load secrets from a secrets manager."
+    if live and not any(row.get("confidence") == "confirmed_pattern" for row in live):
+        action = "Check each live-looking heuristic candidate, since some are ordinary identifiers. Rotate or revoke any real credential, then remove it from the code and purge it from Git history."
+    elif live:
+        action = "Start with the confirmed patterns, then check the heuristic candidates. Rotate or revoke each live-looking credential first, then remove it from the code and purge it from Git history; load secrets from a secrets manager."
     elif rows:
         action = "Confirm the marked rows privately, keep real values out of examples and scan the full history before release."
     else:

@@ -1084,12 +1084,18 @@ def _count_text(node: FolderNode) -> str:
 
 
 def tree_rows(
-    selection: FolderSelection, expanded: set[str] | None = None, *, max_rows: int = 400
+    selection: FolderSelection,
+    expanded: set[str] | None = None,
+    *,
+    max_rows: int = 400,
+    notes: Mapping[str, str] | None = None,
 ) -> tuple[list[tuple[str, str]], int]:
     """Visible (path, text) rows for a tree; children show only for expanded folders.
 
     ``expanded=None`` shows every folder except the contents of unchecked folders, which
-    follow their parent. Returns the rows and how many folders were not shown.
+    follow their parent. ``notes`` adds a remark to a folder's row (the guided flow's
+    possible-upstream-copy suggestions). Returns the rows and how many folders were not
+    shown.
     """
     rows: list[tuple[str, str]] = []
     hidden = 0
@@ -1123,6 +1129,8 @@ def tree_rows(
                 )
             elif state.user_changed:
                 note = f"  -- checked ({_decision_text(state)})"
+            if notes and child in notes:
+                note += f"  -- {notes[child]}"
             indent = "  " * (child_node.depth - 1)
             more = "" if show_children or not child_node.children else " (+)"
             rows.append(

@@ -183,6 +183,17 @@ def test_repository_limit_keeps_unreviewed_repositories_visible(tmp_path):
     assert report.repositories[1].commits is None
     assert "limit" in report.repositories[1].reason
     assert any("not reviewed" in reason for reason in report.limitations)
+    assert not any("only in part" in reason for reason in report.limitations)
+
+
+def test_commit_limit_says_the_repository_was_reviewed_in_part(tmp_path):
+    _repo(tmp_path / "one")
+    for i in range(3):
+        _commit(tmp_path / "one", i)
+    report = collect_repository_activity(tmp_path, ["one"], commit_limit=2)
+    assert report.repositories[0].commits == 2
+    assert any("reviewed only in part" in reason for reason in report.limitations)
+    assert not any("not reviewed" in reason for reason in report.limitations)
 
 
 def test_paths_cannot_escape_or_follow_symlinks(tmp_path):
