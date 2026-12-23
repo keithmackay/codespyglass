@@ -20,10 +20,12 @@ Package license declarations are collected separately from dependency coordinate
 | `composer.lock` | Composer | Names and versions from production and development package lists | Does not parse `composer.json` declarations. |
 | `Gemfile.lock` | RubyGems | Name and version entries under the `specs` section | Does not parse `Gemfile` declarations or platform/source metadata. |
 | `pom.xml` | Maven | XML `dependency` elements with group, artifact, and version | Properties remain literal (for example `${version}`); profile activation and scopes are not evaluated. |
+| `gradle.lockfile`, `buildscript-gradle.lockfile` | Maven | `group:artifact:version=configurations` lines, recorded as resolved `group:artifact` versions | Configurations are not represented. `buildscript-gradle.lockfile` locks the build's own plugins and classpath, not the application's runtime dependencies, and is counted the same way. Legacy per-configuration files under `gradle/dependency-locks/` and `build.gradle` declarations are not parsed. |
+| `pubspec.lock` | Pub (Dart/Flutter) | Package name and resolved version for packages hosted on pub.dev (or the legacy pub.dartlang.org) | Git and other-host packages appear as `non_registry`. SDK packages (such as `flutter`) and path packages are first-party and omitted. `pubspec.yaml` constraints are not versions and are not parsed. The package licence lookup does not cover Pub, so Pub versions count as unidentified in licence visibility. |
 | `*.csproj` | NuGet | `PackageReference` name and version attributes or child elements | Central package versions and imported MSBuild properties are not resolved. |
 | `packages.lock.json` | NuGet | Resolved package versions grouped by target framework | Target framework and dependency type are not included in the normalized record. |
 
-Unsupported formats include Gradle, `build.sbt`, `Pipfile.lock`, npm shrinkwrap, branch-specific pnpm lockfile names and package-manager-specific formats not listed above. This list describes parser coverage, not a statement that other formats are absent from a project. Recognizing a lockfile's purpose in Composition does not itself establish parser coverage.
+Unsupported formats include `build.gradle` and other Gradle build scripts, `pubspec.yaml`, `build.sbt`, `Pipfile.lock`, npm shrinkwrap, branch-specific pnpm lockfile names and package-manager-specific formats not listed above. This list describes parser coverage, not a statement that other formats are absent from a project. Recognizing a lockfile's purpose in Composition does not itself establish parser coverage.
 
 The pnpm reader constructs inert maps/lists/strings from YAML events; it never
 executes package scripts, resolves imports or downloads dependencies. It rejects
