@@ -768,7 +768,6 @@ def test_only_subfolders_of_a_top_level_deps_folder_are_vendored(tmp_path):
         "deps/common.gypi",
         "deps/openssl/crypto/aes.c",
         "deps/v8/src/api.cc",
-        "Deps/Sqlite/sqlite3.c",
         "src/deps/resolver/walk.py",
         "src/deps.py",
     ):
@@ -776,9 +775,20 @@ def test_only_subfolders_of_a_top_level_deps_folder_are_vendored(tmp_path):
     selection = build_folder_selection(root)
     states = _states(selection)
     assert states["deps"] == (True, None)
-    for path in ("deps/openssl", "deps/v8", "Deps/Sqlite"):
+    for path in ("deps/openssl", "deps/v8"):
         assert states[path] == (False, "vendored"), path
         assert "heuristic" in (selection.states[path].reason or "")
     assert states["deps/openssl/crypto"][0] is False
     assert states["src/deps"] == (True, None)
     assert states["src/deps/resolver"] == (True, None)
+
+
+def test_a_capitalised_top_level_deps_folder_is_vendored_too(tmp_path):
+    # Its own root: "Deps" and "deps" are one folder on case-insensitive filesystems (the default
+    # on macOS and Windows), so they must not share a tree.
+    root = tmp_path / "p"
+    _write(root, "Deps/Sqlite/sqlite3.c")
+    selection = build_folder_selection(root)
+    states = _states(selection)
+    assert states["Deps/Sqlite"] == (False, "vendored")
+    assert "heuristic" in (selection.states["Deps/Sqlite"].reason or "")
