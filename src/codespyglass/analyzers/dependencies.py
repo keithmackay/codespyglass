@@ -531,16 +531,25 @@ def _bun_install_name(key: str) -> str:
     return parts[-1]
 
 
+# The public npm registry as Bun records it: "" for the default registry, else its URL.
+_BUN_PUBLIC_REGISTRIES = frozenset(
+    {"", "https://registry.npmjs.org/", "https://registry.npmjs.org", *_YARN_V1_REGISTRIES}
+)
+
+
 def _bun_lock(path: Path, relative: str) -> list[Dependency]:
     """Bun's text lockfile (``bun.lock``, Bun 1.2+): a ``packages`` map of install key to
     ``["name@version", registry, info, integrity]``. Workspace, link and root entries are the
-    project's own packages; git, file and tarball entries are recorded as non-registry."""
+    project's own packages; git, file, tarball and custom-registry entries are recorded as
+    non-registry, so a private package name is never sent to a public lookup."""
     data = _jsonc_loads(path.read_text(encoding="utf-8"))
     if not isinstance(data, dict) or not isinstance(data.get("lockfileVersion"), int):
         raise TypeError("unsupported or malformed bun.lock")
     packages = data.get("packages", {})
     if not isinstance(packages, dict):
         raise TypeError("bun.lock packages must be an object")
+    if len(packages) > MAX_LOCK_RECORDS:
+        raise ValueError("bun.lock exceeds the package record limit")
     found = []
     for key, entry in packages.items():
         if not isinstance(key, str) or not isinstance(entry, list) or not entry:
@@ -554,7 +563,10 @@ def _bun_lock(path: Path, relative: str) -> list[Dependency]:
             continue
         if spec.startswith("npm:") and (aliased := _yarn_split(spec[4:])):
             name, spec = aliased
-        registry = len(entry) > 1 and isinstance(entry[1], str) and ":" not in spec
+        source = entry[1] if len(entry) > 1 else None
+        registry = isinstance(source, str) and ":" not in spec
+        if registry and source not in _BUN_PUBLIC_REGISTRIES:
+            spec, registry = "custom-registry", False  # a private or mirror registry
         if registry:
             record = _lock_record("npm", name, spec, relative)
             install = _bun_install_name(key)
@@ -571,10 +583,14 @@ def _bun_lock(path: Path, relative: str) -> list[Dependency]:
 
 def _bun_lockb(path: Path, relative: str) -> list[Dependency]:
     """Bun's binary lockfile (before Bun 1.2) is not read; the gap is reported, not guessed."""
-    raise _UnreadLockfile(
-        "binary Bun lockfile is not read; its packages are not inventoried (Bun 1.2+ writes a "
-        "text bun.lock, or run `bun install --save-text-lockfile`)"
-    )
+    raise _UnreadLockfile(UNREAD_BUN_LOCKB)
+
+
+UNREAD_MARKER = "not read: "
+UNREAD_BUN_LOCKB = (
+    UNREAD_MARKER + "binary Bun lockfile; its packages are not inventoried (Bun 1.2+ writes a "
+    "text bun.lock, or run `bun install --save-text-lockfile`)"
+)
 
 
 class _UnreadLockfile(TypeError):

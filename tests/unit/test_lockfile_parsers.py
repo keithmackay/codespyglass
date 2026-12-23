@@ -356,7 +356,48 @@ def test_binary_bun_lockb_is_reported_not_skipped(tmp_path):
     assert found == []
     assert errors == [
         (
-            "bun.lockb: binary Bun lockfile is not read; its packages are not inventoried (Bun 1.2+ "
+            "bun.lockb: not read: binary Bun lockfile; its packages are not inventoried (Bun 1.2+ "
             "writes a text bun.lock, or run `bun install --save-text-lockfile`)"
         )
     ]
+
+
+def test_bun_custom_registry_packages_are_never_public_coordinates(tmp_path):
+    """A private registry URL in the entry keeps the name out of public lookups (#185)."""
+    (tmp_path / "bun.lock").write_text(
+        '{"lockfileVersion": 1, "packages": {'
+        '"@corp/secret": ["@corp/secret@1.0.0", "https://npm.corp.example/", {}, "sha512-x"],'
+        '"lodash": ["lodash@4.17.21", "https://registry.npmjs.org/", {}, "sha512-y"],'
+        '"left-pad": ["left-pad@1.3.0", "", {}, "sha512-z"]}}',
+        encoding="utf-8",
+    )
+    found, errors = _scan(tmp_path)
+    assert errors == []
+    assert {(d.name, d.version, d.version_kind) for d in found} == {
+        ("@corp/secret", "custom:non-registry", "non_registry"),
+        ("lodash", "4.17.21", "resolved"),
+        ("left-pad", "1.3.0", "resolved"),
+    }
+
+
+def test_a_scan_names_the_unread_bun_lockb_and_why(tmp_path):
+    import json
+
+    from codespyglass.scan import write_scan
+
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / "bun.lockb").write_bytes(b"\x00bun-lockfile-format-v0\n")
+    output = tmp_path / "out"
+    write_scan(project, output)
+    results = json.loads((output / "results.json").read_text(encoding="utf-8"))
+    status = next(a for a in results["analyzers"] if a["name"] == "dependency_inventory")
+    assert status["status"] == "partial"
+    assert "1 lockfile(s) not read (binary bun.lockb: bun.lockb)" in status["message"]
+    assert "parse error" not in status["message"]
+    finding = next(f for f in results["findings"] if f["id"] == "DEPENDENCY-PARSE-001")
+    assert finding["evidence"][0]["kind"] == "manifest_not_read"
+    assert "could not be parsed" not in finding["summary"]
+    assert any("binary Bun lockfile" in line for line in finding["limitations"])
+    report = (output / "report.md").read_text(encoding="utf-8")
+    assert "binary Bun lockfile; its packages are not inventoried" in report
