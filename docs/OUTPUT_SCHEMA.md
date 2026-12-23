@@ -136,13 +136,15 @@ has no findings. The block holds SonarQube's own values, never CodeSpyglass grad
   source text, flows or authors;
 - `analysis_warnings` (owned summaries, never SonarQube's text), `snapshot` counts
   and `skipped`: each selected file SonarQube did not analyse, by relative path and
-  reason (`file_bytes`, `files`, `snapshot_bytes`, `unreadable`, `binary`, `policy`,
-  `skipped_needs_build`, `not_in_community_build`), grouped by reason, at most
+  reason, grouped in this order (`file_bytes`, `skipped_needs_build`,
+  `not_in_community_build`, `unreadable`, `binary`, `policy`, `snapshot_bytes`,
+  `files`), at most
   `skipped_row_limit` (500) rows with the complete count in `skipped_total`. Binary
   files are recognised before the 2 MiB per-file limit is applied, so a large font or
   image counts as binary, not as first-party code the limit left out. report.md lists
   the first 25 and report.html all listed rows. Contract 1.1 added `skipped`,
-  `skipped_total` and `skipped_row_limit`. Also `timings`, `cleanup` (`deleted` or `failed`), and the fixed `data_handling`,
+  `skipped_total` and `skipped_row_limit`;
+- `timings`, `cleanup` (`deleted` or `failed`), and the fixed `data_handling`,
   `edition_limits` and `comparison_notes` texts plus run `limitations`.
 
 ## Developer activity contract 1.0

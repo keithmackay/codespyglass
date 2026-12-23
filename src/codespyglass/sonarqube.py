@@ -159,17 +159,17 @@ COVERAGE_LABELS = {
     _NOT_IN_EDITION: "Not in Community Build",
     "measured_only": "Measured by SonarQube",
 }
-# Why a selected file was not analysed, in report order. The first six come from the
-# shared snapshot rules; the last two from SonarQube's own language coverage.
+# Why a selected file was not analysed, in report order. The snapshot-wide caps come
+# last, so a run over --tool-max-files cannot push the per-file reasons off the list.
 SKIP_REASONS = {
     "file_bytes": "Larger than the 2 MiB per-file limit",
-    "files": "Over the file-count snapshot limit (--tool-max-files)",
-    "snapshot_bytes": "Over the snapshot size limit (--tool-max-bytes)",
+    "skipped_needs_build": "Needs a build (SonarScanner for .NET)",
+    "not_in_community_build": "Language not analysed by Community Build",
     "unreadable": "Could not be read safely",
     "binary": "Binary file",
     "policy": "Left out by the fixed input policy",
-    "skipped_needs_build": "Needs a build (SonarScanner for .NET)",
-    "not_in_community_build": "Language not analysed by Community Build",
+    "snapshot_bytes": "Over the snapshot size limit (--tool-max-bytes)",
+    "files": "Over the file-count snapshot limit (--tool-max-files)",
 }
 # Coverage report names SonarQube can import, by the analysis property that reads them.
 _COVERAGE_REPORTS = {

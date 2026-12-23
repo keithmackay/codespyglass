@@ -702,10 +702,10 @@ def test_skipped_files_are_listed_and_large_binaries_are_binary(tmp_path, fake, 
     skipped = block["snapshot"]["skipped"]
     assert skipped == [
         {"path": "data/huge.py", "reason": "file_bytes"},
-        {"path": "fonts/SimHei.ttf", "reason": "binary"},
-        {"path": "sonar-project.properties", "reason": "policy"},
         {"path": "dotnet/Program.cs", "reason": "skipped_needs_build"},
         {"path": "native/main.c", "reason": "not_in_community_build"},
+        {"path": "fonts/SimHei.ttf", "reason": "binary"},
+        {"path": "sonar-project.properties", "reason": "policy"},
     ]
     assert block["snapshot"]["skipped_total"] == 5
     # The large font is binary, so only the oversized source file costs coverage.
@@ -741,6 +741,19 @@ def test_skipped_file_lists_are_bounded_with_complete_counts():
     html = render_sonarqube_html(block, escape=lambda value: str(value))
     assert "Files SonarQube did not analyse (700)" in html
     assert "Showing 30 of 700 skipped files here" in html
+
+
+def test_skipped_paths_are_escaped_in_html_and_markdown():
+    from html import escape
+
+    block = sonarqube.empty_block("partial", "reason")
+    block["snapshot"].update(
+        skipped=[{"path": "a|b\n<img src=x>.py", "reason": "binary"}], skipped_total=1
+    )
+    html = render_sonarqube_html(block, escape=escape)
+    assert "<img src=x>" not in html and "&lt;img src=x&gt;" in html
+    markdown = "\n".join(render_sonarqube_markdown(block))
+    assert "| a\\|b <img src=x>.py | Binary file |" in markdown
 
 
 def test_coverage_report_is_imported_only_when_found(tmp_path, fake, cache):

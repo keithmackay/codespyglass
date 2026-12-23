@@ -500,7 +500,7 @@ def render_sonarqube_markdown(block: Mapping[str, Any] | None) -> list[str]:
                 for row in shown
             )
             note = _skipped_note(
-                len(shown), skipped_total, "here; report.html and results.json list more"
+                len(shown), skipped_total, "here; report.html lists more and results.json up to 500"
             )
             if note:
                 lines.extend(["", note])
@@ -547,4 +547,4 @@ def render_sonarqube_markdown(block: Mapping[str, Any] | None) -> list[str]:
 
 
 def _cell(value: str) -> str:
-    return value.replace("|", "\\|").replace("\n", " ")
+    return value.replace("|", "\\|").replace("\r", " ").replace("\n", " ")
