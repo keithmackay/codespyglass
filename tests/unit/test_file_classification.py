@@ -139,7 +139,8 @@ def test_unbounded_or_outside_paths_are_kept_unrecognized_without_io(path):
 def test_categories_partition_all_files_and_reconcile_loc_bytes_and_denominators():
     items = [
         file("src/main.py", "Python", 20),
-        file("settings.json", loc=10),
+        file("settings.json", loc=6),
+        file("locales/en.json", loc=4),
         file("package-lock.json", loc=30),
         file("README.md", loc=5),
         file("obj/project.assets.json", loc=15),
@@ -303,6 +304,20 @@ def test_codegen_directories_and_gen_filenames_are_generated_build(path):
     """#216: ``_generated/`` folders and ``*.gen.<ext>`` files are not team code."""
     selected = classify_file(file(path, "TypeScript", 1000))
     assert selected.category == "generated_build"
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "archify/renderers/shared/generated-validators.mjs",
+        "archify/renderers/shared/generated-brand-marks.mjs",
+        "app/generated_config.ts",
+    ],
+)
+def test_generated_filename_prefix_is_generated_build(path):
+    """#211: a generated- or generated_ basename is generated output, not team code."""
+    classified = classify_file(file(path, "JavaScript", 342))
+    assert classified.category == "generated_build"
     assert counts_as_team_code(path) is False
 
 
@@ -312,3 +327,63 @@ def test_codegen_directories_and_gen_filenames_are_generated_build(path):
 )
 def test_lookalike_generated_names_stay_source_code(path):
     assert classify_file(file(path, "TypeScript", 10)).category == "source_code"
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "src/generator.py",
+        "src/generate_report.py",
+        "src/regenerated-cache.ts",
+        "src/not_generated_yet.ts",
+        "generated/helpers.py",
+        "src/generated-",
+    ],
+)
+def test_generated_needs_a_leading_prefix_on_the_filename(path):
+    assert classify_file(file(path, "Python", 10)).category != "generated_build"
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "thirdparty/accesskit/include/accesskit.h",
+        "thirdparty/freetype/src/base/md5.c",
+        "engine/ThirdParty/zstd/lib/zstd.c",
+    ],
+)
+def test_thirdparty_folders_without_a_separator_are_third_party(path):
+    selected = classify_file(file(path, "C", 10))
+    assert selected.category == "third_party"
+    assert counts_as_team_code(path) is False
+
+
+@pytest.mark.parametrize("path", ["src/thirdparty_api.c", "thirdparty.c", "src/mythirdparty/a.c"])
+def test_thirdparty_outside_a_folder_segment_stays_team_code(path):
+    assert classify_file(file(path, "C", 10)).category == "source_code"
+    assert counts_as_team_code(path) is True
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "packages/excalidraw/tests/__snapshots__/history.test.tsx.snap",
+        "src/__snapshots__/Button.test.js.snap",
+        "crates/parser/tests/snapshots/parser__expr.snap",
+        "crates/parser/tests/snapshots/parser__expr.snap.new",
+        "turbopack/tests/analyzer/graph/react-dom/resolved-effects.snapshot",
+        "web/__snapshots__/page.html",
+    ],
+)
+def test_test_snapshots_are_generated_not_unrecognized_source(path):
+    """#199: 51,685 snapshot lines read as `Unrecognized`, the #2 format on excalidraw."""
+    result = classify_file(file(path, loc=23_420))
+    assert result.category == "generated_build"
+    assert result.file_format == "Test snapshot"
+    assert "Test snapshot" in result.basis
+
+
+def test_a_binary_snap_package_is_not_a_test_snapshot():
+    assert classify_file(file("dist/app_1.0_amd64.snap", binary=True)).file_format != (
+        "Test snapshot"
+    )

@@ -239,6 +239,7 @@ def test_checks_that_did_not_run_are_not_shown_as_zero(project, tmp_path, monkey
         (("**/*.thing.js",), "third_party/z/js/a.thing.js", "third_party/z"),
         (("one.c",), "one.c", "."),
         ((), "third_party/foo/a.c", "third_party/foo"),
+        ((), "thirdparty/freetype/src/md5.c", "thirdparty/freetype"),
         ((), "app/third_party/a.c", "app/third_party"),
         ((), "vendor/github.com/acme/x/a.go", "vendor"),
         ((), "vendor/acme/a.php", "vendor/acme"),
