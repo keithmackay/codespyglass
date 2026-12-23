@@ -530,8 +530,10 @@ def _typed_code(
             continue
         if share.language == "Python":
             actions.append("Run mypy or pyright in strict mode (strict = true).")
-        else:
+        elif share.typed:
             actions.append('Set "strict": true in tsconfig.json.')
+        else:
+            actions.append('Adopt TypeScript with "strict": true in tsconfig.json.')
     return _signal(
         "typed_code",
         (1 - STRICT_SHARE) * typed_share + STRICT_SHARE * strict,
@@ -711,7 +713,8 @@ def analyze_ai_readiness(
             ),
             (
                 "Typed share counts annotations and TypeScript files, not whether the types "
-                "check; tsconfig extends chains are not followed."
+                "check; Python checker settings are read from the scan root, a strict setting "
+                "in any one config file counts, and tsconfig extends chains are not followed."
             ),
         ],
     }

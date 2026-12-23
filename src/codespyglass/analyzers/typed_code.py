@@ -29,7 +29,9 @@ JS_SUFFIXES = frozenset({".js", ".jsx", ".mjs", ".cjs"})
 TS_SUFFIXES = frozenset({".ts", ".tsx", ".mts", ".cts"})
 
 _TS_STRICT = re.compile(r'"strict"\s*:\s*true\b')
-_INI_SECTION = re.compile(r"^\s*\[([^\]]+)\]\s*$", re.MULTILINE)
+# A ``[name]`` or TOML ``[[name]]`` header; only the single-bracket form names a section.
+_INI_SECTION = re.compile(r"^\s*(\[\[?)([^\]]+)\]\]?\s*$", re.MULTILINE)
+_JSON_COMMENT = re.compile(r"/\*.*?\*/|^\s*//[^\n]*", re.DOTALL | re.MULTILINE)
 _INI_STRICT = re.compile(r"^\s*strict\s*=\s*(true|1|yes|on)\b", re.IGNORECASE | re.MULTILINE)
 _PYRIGHT_STRICT = re.compile(r"""["']?typeCheckingMode["']?\s*[:=]\s*["']strict["']""")
 
@@ -77,9 +79,11 @@ def _annotated(function: ast.FunctionDef | ast.AsyncFunctionDef, method: bool) -
         positional = positional[1:]
     parameters = [*positional, *arguments.kwonlyargs]
     parameters += [extra for extra in (arguments.vararg, arguments.kwarg) if extra is not None]
-    return function.returns is not None and all(
-        parameter.annotation is not None for parameter in parameters
-    )
+    annotated = all(parameter.annotation is not None for parameter in parameters)
+    # mypy --strict accepts a constructor with annotated parameters and no return type.
+    if function.returns is None and method and function.name in {"__init__", "__new__"}:
+        return annotated and bool(parameters)
+    return function.returns is not None and annotated
 
 
 def python_function_counts(text: str) -> tuple[int, int] | None:
@@ -106,7 +110,7 @@ def _section(text: str, name: str) -> str | None:
     """The body of an INI- or TOML-style ``[name]`` section, or None when it is absent."""
     matches = list(_INI_SECTION.finditer(text))
     for index, match in enumerate(matches):
-        if match.group(1).strip() == name:
+        if match.group(1) == "[" and match.group(2).strip() == name:
             end = matches[index + 1].start() if index + 1 < len(matches) else len(text)
             return text[match.end() : end]
     return None
@@ -178,6 +182,8 @@ def _typescript(
         for item in source
         if PurePosixPath(item.path).suffix.casefold() in JS_SUFFIXES | TS_SUFFIXES
         and not is_test_path(item.path)
+        # Declaration stubs describe code; they are not the code being typed.
+        and not item.path.casefold().endswith((".d.ts", ".d.mts", ".d.cts"))
     ]
     if not scripts:
         return None, []
@@ -189,7 +195,9 @@ def _typescript(
         and re.fullmatch(r"tsconfig(\.[\w.-]+)?\.json", PurePosixPath(item.path).name)
     )
     strict_configs = [
-        path for path in configs if _TS_STRICT.search(_read(root, path, MAX_CONFIG_BYTES) or "")
+        path
+        for path in configs
+        if _TS_STRICT.search(_JSON_COMMENT.sub("", _read(root, path, MAX_CONFIG_BYTES) or ""))
     ]
     flags = [f"strict: true ({path})" for path in strict_configs]
     flags += [f"not strict ({path})" for path in configs if path not in strict_configs]
@@ -199,7 +207,7 @@ def _typescript(
         len(scripts),
         "file(s) TypeScript",
         len(scripts),
-        bool(strict_configs) if typed else None,
+        bool(strict_configs),
         flags or ["no tsconfig.json found"],
     )
     totals = Counter(str(PurePosixPath(path).parent) for path in scripts)

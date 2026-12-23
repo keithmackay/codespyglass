@@ -398,3 +398,39 @@ def test_typed_code_is_no_longer_listed_as_not_measured(tmp_path):
     section = analyze_ai_readiness(tmp_path, [])
     assert not any("typed code" in row.casefold() for row in section["not_measured"])
     assert section["contract_version"] == "1.1"
+
+
+def test_untyped_javascript_earns_no_strictness_credit(tmp_path):
+    _write(tmp_path, "web/app.js", "module.exports = 1;\n")
+    _write(tmp_path, "web/types/app.d.ts", "export declare const a: number;\n")
+    signal = _typed(tmp_path)
+    assert signal["status"] == "not_met" and signal["points"] == 0
+    assert "(0 of 1 file(s) TypeScript)" in signal["measurement"]  # The .d.ts stub is left out.
+    assert 'Adopt TypeScript with "strict": true in tsconfig.json.' in signal["actions"]
+
+
+def test_constructor_without_return_type_counts_as_annotated(tmp_path):
+    _write(
+        tmp_path,
+        "src/app/box.py",
+        "class Box:\n    def __init__(self, size: int):\n        self.size = size\n\n"
+        "    def __init_subclass__(cls):\n        pass\n",
+    )
+    signal = _typed(tmp_path, ["src/app/box.py"])
+    assert "Python 50% (1 of 2 function(s) fully annotated)" in signal["measurement"]
+
+
+def test_strict_flags_ignore_override_tables_and_commented_options(tmp_path):
+    _write(
+        tmp_path,
+        "pyproject.toml",
+        "[tool.mypy]\nwarn_unused_ignores = true\n\n"
+        '[[tool.mypy.overrides]]\nmodule = "x"\nstrict = true\n',
+    )
+    _write(tmp_path, "src/app/box.py", ANNOTATED)
+    _write(tmp_path, "web/app.ts", "export const a: number = 1;\n")
+    _write(tmp_path, "tsconfig.json", '{\n  "compilerOptions": {\n    // "strict": true,\n  }\n}\n')
+    signal = _typed(tmp_path, ["src/app/box.py"])
+    assert "mypy not strict (pyproject.toml)" in signal["measurement"]
+    assert "not strict (tsconfig.json)" in signal["measurement"]
+    assert signal["status"] == "partial"
