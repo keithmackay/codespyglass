@@ -170,7 +170,16 @@ _GATE_SETTINGS = {
 
 
 def _merge_gate_signal(hosted: Mapping[str, Any] | None, t: Thresholds) -> list[Signal]:
-    rows = _evidence(hosted, "merge_gates")
+    measured = _evidence(hosted, "merge_gates")
+    # GitHub marks a protected branch whose classic protection needs admin to read. Unless
+    # its rulesets already show both gates, its settings are unknown: leave it out of the
+    # grade instead of counting it as ungated.
+    rows = [
+        (row, gates)
+        for row, gates in measured
+        if not gates.get("classic_not_permitted") or (gates["build"] and gates["reviewers"])
+    ]
+    unreadable = len(measured) - len(rows)
     if not rows:
         return []
     provider = _provider([row for row, _ in rows])
@@ -185,6 +194,12 @@ def _merge_gate_signal(hosted: Mapping[str, Any] | None, t: Thresholds) -> list[
         f"{_who(provider)} repositories with code and a reviewer in {reviewers}. These are "
         f"{_GATE_SETTINGS[provider]}; they show what {_who(provider)} enforces, not how people "
         "behave."
+        + (
+            f" {unreadable} more protected GitHub default branch(es) are not counted: their "
+            "classic branch-protection settings need repository admin to read."
+            if unreadable
+            else ""
+        )
     )
     target = (
         f"At least {_share(best)} of repositories with code require both a passing build and "

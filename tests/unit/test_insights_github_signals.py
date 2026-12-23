@@ -554,6 +554,7 @@ def test_classic_protection_needs_admin_and_degrades_to_rulesets(tmp_path):
     # The branch object still shows the required status check; reviews are unknown -> not required.
     assert gates["merge_gates"]["build"] and not gates["merge_gates"]["reviewers"]
     assert gates["merge_gates"]["admins_enforced"] is None
+    assert gates["merge_gates"]["classic_not_permitted"] is True
 
 
 def test_unprotected_branch_skips_the_admin_call(tmp_path):

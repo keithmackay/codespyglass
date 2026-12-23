@@ -885,3 +885,30 @@ def test_pipeline_runs_coverage_complete_and_cut_by_the_page_cap(tmp_path, monke
     )
     assert record["sentence"] == sentence and pipelines["reason"].endswith(sentence)
     assert pipelines["status"] == "partial"
+
+
+def _merge_gate_signals(hosted):
+    return [s for s in pipeline_signals(hosted) if "default branch" in s.title.lower()
+            and ("build" in s.title or "gate" in s.title.lower())]  # fmt: skip
+
+
+def test_unreadable_classic_protection_is_not_graded_as_ungated():
+    """#138: a protected GitHub branch whose classic settings need admin is unknown, not D."""
+    hosted = _synthetic(either=0.0, both=0.0)
+    for row in hosted["repositories"]:
+        row["pipeline_evidence"]["merge_gates"]["classic_not_permitted"] = True
+    assert _merge_gate_signals(hosted) == []
+    # Rulesets alone show both gates for four of them: those four are measured and graded.
+    for row in hosted["repositories"][:4]:
+        row["pipeline_evidence"]["merge_gates"].update(build=True, reviewers=True)
+    (signal,) = _merge_gate_signals(hosted)
+    assert signal.level == 5 and "in 4 of 4 scanned" in signal.detail
+    assert "6 more protected GitHub default branch(es) are not counted" in signal.detail
+
+
+def test_readable_but_ungated_branches_still_grade_low():
+    hosted = _synthetic(either=0.0, both=0.0)
+    for row in hosted["repositories"]:
+        row["pipeline_evidence"]["merge_gates"]["classic_not_permitted"] = False
+    (signal,) = _merge_gate_signals(hosted)
+    assert signal.level == 2 and "not counted" not in signal.detail
