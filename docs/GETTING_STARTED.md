@@ -59,7 +59,7 @@ its nonblank-line count. Only checked folders are analysed for code metrics
 (composition, complexity, quality, security rules, tests/docs metrics and
 dependency usage). Three kinds start unchecked, each with its reason beside it and a
 plain summary of the files and lines that removes: **test folders** (`tests`,
-`__tests__`, `spec`, `e2e`, `src/test` and similar), **build folders** (build output,
+`__tests__`, `spec`, `e2e`, `src/test`, `ut_*` and similar; `doc/specs` is not one), **build folders** (build output,
 caches, installed dependencies and editor, OS or CI metadata such as `node_modules`,
 `.venv`, `dist`, `build`, `target`, `.idea` and `.github`) and **vendored folders**
 (`vendor`, `third_party`, `external`, each subfolder of a top-level `deps/`

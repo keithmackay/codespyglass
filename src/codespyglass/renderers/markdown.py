@@ -738,7 +738,11 @@ def render_report(
     }
     lines.extend(render_markdown_brief(insights, local_anchors))
     lines.extend(_composition_sections(project_structure))
-    if any(str(row.severity).upper() == "CRITICAL" for row in vulnerabilities):
+    # Same rule as build_remediation_plan: fixture and archived criticals get no plan page.
+    if any(
+        str(row.severity).upper() == "CRITICAL" and not row.non_production
+        for row in vulnerabilities
+    ):
         lines.extend(
             [
                 "",
@@ -1044,6 +1048,19 @@ def render_report(
                 "",
             ]
         )
+    non_production_count = sum(item.non_production for item in vulnerabilities)
+    if non_production_count:
+        lines.extend(
+            [
+                (
+                    f"{non_production_count:,} match(es) come from lockfiles in test-fixture or "
+                    "archived folders (`fixtures/`, `testdata/`, `archived/` and similar names; a "
+                    "folder-name heuristic). They are listed last and marked, but do not count "
+                    "toward the Dependencies grade."
+                ),
+                "",
+            ]
+        )
     if vulnerabilities:
         lines.extend(
             [
@@ -1053,7 +1070,12 @@ def render_report(
         )
         # Vendored-copy advisories follow the team's own, as in report.html.
         ordered_vulnerabilities = sorted(
-            vulnerabilities, key=lambda value: (value.vendored, vulnerability_sort_key(value))
+            vulnerabilities,
+            key=lambda value: (
+                value.non_production,
+                value.vendored,
+                vulnerability_sort_key(value),
+            ),
         )
         for item in ordered_vulnerabilities[:MAX_MARKDOWN_TABLE_ROWS]:
             advisory = (
@@ -1073,6 +1095,7 @@ def render_report(
             source = _table_cell(
                 (item.source_path or "Not provided")
                 + (" (in vendored code)" if item.vendored else "")
+                + (f" ({item.origin}, not graded)" if item.non_production else "")
                 + (
                     f"; origin: {origin_text(item.code_origin, item.code_origin_reason)}"
                     if item.source_path and item.code_origin != "team"

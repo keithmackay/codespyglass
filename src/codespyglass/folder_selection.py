@@ -50,7 +50,12 @@ from codespyglass.discovery import (
     is_conventional_ci_path,
     path_admitted,
 )
-from codespyglass.file_classification import TEST_PARTS, TEST_PATH, classify_file
+from codespyglass.file_classification import (
+    TEST_PARTS,
+    TEST_PATH,
+    classify_file,
+    in_docs_spec_folder,
+)
 from codespyglass.file_classification import is_dockerfile_name as _is_dockerfile_name
 from codespyglass.path_globs import matches_glob, matches_glob_subtree
 
@@ -190,7 +195,8 @@ def folder_rule(
     )
     if markers:
         return FolderRule("vendored", f"Carries vendoring metadata ({markers[0]}).")
-    if is_test_folder_name(name):
+    # A documentation spec folder (``doc/specs``) holds design documents, not tests.
+    if is_test_folder_name(name) and not in_docs_spec_folder(relative_path + "/"):
         return FolderRule("tests", "Test folder (test naming convention).")
     if name.startswith("."):
         return FolderRule("hidden", "Hidden folder; analysed only with --include-hidden.")
