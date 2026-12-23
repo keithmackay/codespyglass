@@ -111,3 +111,26 @@ def test_missing_or_non_git_directory_is_unavailable_not_an_error(tmp_path):
 )
 def test_commit_type_prefers_explicit_convention_then_keywords(subject, expected):
     assert commit_type(subject) == expected
+
+
+def test_tests_change_with_code_counts_unit_test_sources_not_spec_docs(tmp_path):
+    # Issue #214: a ``doc/specs`` document is not a test change; a ``ut_*`` C++ test is.
+    root = tmp_path / "project"
+    root.mkdir()
+    _git(root, "init", "-b", "main")
+    plan = [
+        ("src/app.cpp", "doc/specs/x/spec.md"),
+        ("src/host/lib.cpp", "src/host/ut_host/ScreenBufferTests.cpp"),
+        ("src/other.cpp", "tests/fixtures/data.json"),
+    ]
+    for day, (source, other) in enumerate(plan, start=1):
+        for name in (source, other):
+            path = root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(f"{day}\n")
+        _git(root, "add", "-A")
+        _git(root, "commit", "-m", f"change {day}", date=f"2026-05-0{day}T10:00:00+00:00")
+    collection = collect_delivery_insights(root, ["."], [], now=NOW)
+    discipline = collection.report["aggregate"]["test_discipline"]
+    assert discipline["source_commits"] == 3
+    assert discipline["source_commits_touching_tests"] == 1
