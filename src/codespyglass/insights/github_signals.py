@@ -2880,7 +2880,7 @@ def _read_repository(
 
 _FACT_KEYS = {"pr_checks": ("into_default", "passed", "failing", "no_checks",
                             "not_completed_at_merge", "unchecked_share", "window_days",
-                            "change_path"),
+                            "change_path", "with_passing_test_check"),
               "reviews": ("merged", "open_concern", "open_concern_share",
                           "merged_with_changes_requested", "unresolved_threads_share",
                           "window_days", "change_path")}  # fmt: skip

@@ -3071,14 +3071,53 @@ def test_a_quiet_window_is_one_date_range_request_as_before(tmp_path):
     }  # fmt: skip
 
 
-def _external_ci(no_checks=0, total=1021):
+def _external_ci(no_checks=0, total=1021, tested=None):
     """kubernetes/kubernetes: Prow posts statuses, GitHub knows no workflow (#200)."""
     hosted = _github(passed=total - no_checks, total=total)
     evidence = hosted["repositories"][0]["pipeline_evidence"]
     evidence["pipelines"] = {"definitions": 0, "enabled": 0, "ran_recently": 0, "never_ran": 0}
     evidence["pr_checks"]["no_checks"] = no_checks
     evidence["pr_checks"]["failing"] = 0
+    evidence["pr_checks"]["with_passing_test_check"] = (
+        total - no_checks if tested is None else tested
+    )
     return hosted
+
+
+def test_a_cla_status_alone_is_not_ci():
+    """Every merged pull request has a passing `license/cla` status, none a test check."""
+    from codespyglass.insights.brief import Signal
+    from codespyglass.insights.brief_pipelines import NO_CI_CONFIG
+    from codespyglass.renderers.priority_dashboard import priority_anchor
+
+    hosted = _external_ci(tested=0)
+    assert "Pipelines do not run for every repository with code" in {
+        s.title for s in pipeline_signals(hosted)
+    }
+    static = Signal("delivery", 2, "Build and test automation", NO_CI_CONFIG,
+                    anchor=priority_anchor("delivery.ci_evidence"))  # fmt: skip
+    annotate_ci_evidence([static], hosted, None)
+    assert static.level == 2 and "outside GitHub Actions" not in static.detail
+
+
+def test_one_external_and_one_silent_repository_do_not_lift_build_automation():
+    from codespyglass.insights.brief import Signal
+    from codespyglass.insights.brief_pipelines import NO_CI_CONFIG
+    from codespyglass.renderers.priority_dashboard import priority_anchor
+
+    hosted = _external_ci()
+    quiet = copy.deepcopy(hosted["repositories"][0])
+    quiet["path"] = "other"
+    quiet["pipeline_evidence"]["pr_checks"]["with_passing_test_check"] = 0
+    hosted["repositories"].append(quiet)
+    static = Signal("delivery", 2, "Build and test automation", NO_CI_CONFIG,
+                    anchor=priority_anchor("delivery.ci_evidence"))  # fmt: skip
+    annotate_ci_evidence([static], hosted, None)
+    assert static.level == 2
+    gap = next(s for s in pipeline_signals(hosted) if s.title.startswith("Pipelines do not"))
+    assert "0 of 2" in gap.detail and "1 have no workflow" in gap.detail
+    assert "1 more have no workflow but run CI outside GitHub Actions" in gap.detail
+    assert gap.basis == "heuristic"
 
 
 def test_checks_on_merged_pull_requests_count_as_ci_run_outside_actions():
@@ -3086,8 +3125,9 @@ def test_checks_on_merged_pull_requests_count_as_ci_run_outside_actions():
     assert "Pipelines do not run for every repository with code" not in signals
     ran = signals["Pipelines run for every repository with code"]
     assert ran.level == 5
-    assert "1 of those repositories run CI outside GitHub Actions" in ran.detail
-    assert "1021 of 1021 pull requests merged in the last 90 days" in ran.detail
+    assert "1 more have no workflow but run CI outside GitHub Actions" in ran.detail
+    assert "1021 of 1021 pull requests merged into them in the last 90 days" in ran.detail
+    assert ran.basis == "heuristic"
 
 
 def test_no_ci_file_is_not_graded_d_when_external_ci_ran():

@@ -253,14 +253,15 @@ _COVERAGE_HOW = {
 
 
 def _external_checks(row: Mapping[str, Any], t: Thresholds) -> tuple[int, int] | None:
-    """(merged pull requests with checks, merged pull requests) when a repository with no
-    workflow GitHub knows of still had checks on its merged pull requests (#200).
+    """(merged pull requests with a passing test check, merged pull requests) when a
+    repository with no workflow GitHub knows of still tested its merged pull requests (#200).
 
     Commit statuses and check runs posted by an outside CI system (Prow, Buildkite,
-    Jenkins, CircleCI) show on pull requests but not as workflow runs. They count only
-    with at least ``pr_checks.min_merged`` merged pull requests and at most
-    ``pr_checks.unchecked_share_warn`` of them without any check, the bar the brief's
-    merged-pull-request signal calls healthy."""
+    Jenkins, CircleCI) show on pull requests but not as workflow runs. Only a check whose
+    name reads as a test counts (``pull-kubernetes-unit``, ``ci/jenkins: e2e``), so a CLA,
+    DCO or deploy-preview status alone is not taken for CI. This is a heuristic on names.
+    It needs at least ``pr_checks.min_merged`` merged pull requests, and at most
+    ``pr_checks.unchecked_share_warn`` of them without a passing test check at merge."""
     evidence = row.get("pipeline_evidence") or {}
     pipelines, checks = evidence.get("pipelines"), evidence.get("pr_checks")
     if not isinstance(pipelines, dict) or not isinstance(checks, dict):
@@ -268,12 +269,12 @@ def _external_checks(row: Mapping[str, Any], t: Thresholds) -> tuple[int, int] |
     if pipelines.get("definitions") or pipelines.get("ran_recently"):
         return None
     total = int(checks.get("into_default") or 0)
-    checked = total - int(checks.get("no_checks") or 0)
-    if total < t.integer("pr_checks.min_merged") or checked <= 0:
+    tested = checks.get("with_passing_test_check")
+    if not isinstance(tested, int) or tested <= 0 or total < t.integer("pr_checks.min_merged"):
         return None
-    if (total - checked) / total > t.number("pr_checks.unchecked_share_warn"):
+    if (total - tested) / total > t.number("pr_checks.unchecked_share_warn"):
         return None
-    return checked, total
+    return tested, total
 
 
 def _external_text(rows: Sequence[Mapping[str, Any]], t: Thresholds) -> str:
@@ -283,9 +284,10 @@ def _external_text(rows: Sequence[Mapping[str, Any]], t: Thresholds) -> str:
     checked, total = sum(c for c, _ in found), sum(n for _, n in found)
     days = t.integer("pr_checks.window_days")
     return (
-        f" {len(found)} of those repositories run CI outside GitHub Actions: no workflow, but {checked} of "
-        f"{total} pull requests merged in the last {days} days carried commit statuses or "
-        "check runs, counted here as pipelines that ran."
+        f" {len(found)} more have no workflow but run CI outside GitHub Actions: {checked} of "
+        f"{total} pull requests merged into them in the last {days} days had a passing check "
+        "named as a test (a commit status or check run, judged by its name), counted here as "
+        "a pipeline that ran."
     )
 
 
@@ -301,11 +303,12 @@ def _coverage_signal(hosted: Mapping[str, Any] | None, t: Thresholds) -> list[Si
     days = t.integer("ci_runs.silent_days")
     total = len(rows)
     external = [row for row, _ in rows if _external_checks(row, t)]
-    active = [row for row, facts in rows if facts["ran_recently"] > 0] + external
+    active = [row for row, facts in rows if facts["ran_recently"] > 0]
     undefined = [row for row, facts in rows if facts["definitions"] == 0 and row not in external]
     configured = [row for row in undefined if (row.get("local") or {}).get("ci_configuration")]
     quiet = [row for row, facts in rows if facts["definitions"] and not facts["ran_recently"]]
-    share = len(active) / total
+    share = (len(active) + len(external)) / total
+    basis = "heuristic" if external else "measured"
     detail = (
         f"{len(active)} of {total} scanned {_who(provider)} repositories with code have a "
         f"{pipeline} that ran in the last {days} days. {len(undefined)} have no {definition}"
@@ -330,7 +333,7 @@ def _coverage_signal(hosted: Mapping[str, Any] | None, t: Thresholds) -> list[Si
         return []
     if share >= best:
         return [Signal("delivery", 5, "Pipelines run for every repository with code", detail,
-                       anchor=ANCHOR, target=target)]  # fmt: skip
+                       basis=basis, anchor=ANCHOR, target=target)]  # fmt: skip
     examples = [
         {"path": row["path"], "detail": f"CI configuration files but no {definition}"}
         for row in configured
@@ -344,6 +347,7 @@ def _coverage_signal(hosted: Mapping[str, Any] | None, t: Thresholds) -> list[Si
             2 if share < low else 3,
             "Pipelines do not run for every repository with code",
             detail,
+            basis=basis,
             action="Run CI for every repository with code",
             how=_how(provider, _COVERAGE_HOW),
             effort="M",
@@ -1076,9 +1080,11 @@ def annotate_ci_evidence(
     for signal in signals:
         if signal.anchor == anchor and all_run and signal.detail.startswith(NO_CI_CONFIG):
             signal.level = max(signal.level, 4)
+            signal.basis = "heuristic"
             signal.detail = (
                 "No CI configuration was found in the checked scope, but CI runs outside it: "
-                "the evidence below shows checks on merged pull requests. Passing runs and "
+                "the evidence below shows passing checks named as tests on merged pull "
+                "requests. Pass rates and "
                 "enforced branch checks are judged under the pull-request and merge-gate "
                 "signals."
             )
