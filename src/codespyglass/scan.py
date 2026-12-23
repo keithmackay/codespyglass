@@ -1662,6 +1662,30 @@ def write_scan(
                         confidence="unknown",
                         examples=[],
                     )
+    from codespyglass.vendored_trees import build_vendored_trees
+
+    vendored_trees, trees_error, trees_failure = run_selected(
+        "vendored_trees",
+        lambda: build_vendored_trees(
+            root,
+            # Every inventoried file: a tree left unchecked by the folder selection is still
+            # counted, and says so, rather than reading as an empty tree (issues #126, #161).
+            all_items,
+            vulnerabilities=vulnerability_result.vulnerabilities,
+            findings=findings,
+            analyzers=analyzers,
+            declared_licences=declared_package_licenses,
+            secrets_crypto=secrets_crypto.section,
+            advisory_status=vulnerability_result.status,
+            in_code_metrics=folder_selection.metric_file if folder_selection is not None else None,
+        ),
+        None,
+    )
+    project_structure["vendored_trees"] = vendored_trees
+    if trees_error is not None:
+        analyzers.append(trees_error)
+    if trees_failure is not None:
+        findings.append(trees_failure)
     composition_graph, graph_error, graph_failure = run_selected(
         "composition_graph",
         lambda: build_composition_graph(
