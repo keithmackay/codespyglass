@@ -491,14 +491,14 @@ def _credential_findings(
     marked_rows = [row for row in rows if row.get("live_looking") is not True]
     live = _count(counts, "live_looking", len(live_rows))
     marked = _count(counts, "placeholder_or_test", len(marked_rows))
+    # The analyzer already merged repeats by fingerprint, so two rows at one location
+    # are different values (for example a key rotated in place): keep each one.
     by_location: dict[tuple[str, int | None], dict[str, Any]] = {}
     for row in live_rows:
         item = _builtin_finding(row, projects)
-        key = (item["source_evidence"][0]["path"], item["source_evidence"][0]["line"])
-        if key in by_location:
-            by_location[key]["match_count"] += 1
-            continue
-        by_location[key] = item
+        by_location.setdefault(
+            (item["source_evidence"][0]["path"], item["source_evidence"][0]["line"]), item
+        )
         result.findings.append(item)
     marked_finding = _marked_finding(marked_rows, marked, projects) if marked else None
     marked_locations = {(str(row.get("path") or ""), _line(row.get("line"))) for row in marked_rows}
@@ -524,13 +524,25 @@ def _credential_findings(
             result.findings.append(item)
     if marked_finding is not None:
         result.findings.append(marked_finding)
-    scanned = part is not None and isinstance(part.get("findings"), list)
+    working = part.get("working_tree") if part is not None else None
+    history = part.get("history") if part is not None else None
+    if part is None or not isinstance(part.get("findings"), list):
+        scan_state = "not_run"
+    elif (
+        isinstance(working, Mapping)
+        and working.get("status") == "completed"
+        and isinstance(history, Mapping)
+        and history.get("state") in {"completed", "no_commits"}
+    ):
+        scan_state = "completed"
+    else:
+        scan_state = "partial"
     result.summary = {
         "credential_candidates": live + marked + unrated,
         "credential_live_looking": live,
         "credential_test_example_or_placeholder": marked,
         "credential_unrated": unrated,
-        "credential_scan": "completed" if scanned else "not_run",
+        "credential_scan": scan_state,
     }
     hidden = live - len(live_rows)
     if hidden > 0:
@@ -539,7 +551,18 @@ def _credential_findings(
             "because the secret scan keeps a capped list of rows; see the secrets section of "
             "the assessment and results.json."
         )
-    if not scanned:
+    hidden_marked = marked - len(marked_rows)
+    if hidden_marked > 0:
+        result.limitations.append(
+            f"{hidden_marked} credential candidate(s) marked test, example or placeholder are "
+            "counted but not listed here because the secret scan keeps a capped list of rows."
+        )
+    if scan_state == "partial":
+        result.limitations.append(
+            "The built-in secret scan did not finish (working tree or Git history incomplete), "
+            "so a low credential count here does not show that no credentials are exposed."
+        )
+    if scan_state == "not_run":
         result.limitations.append(
             "The built-in secret scan did not run in this scan, so credential counts here are "
             "not a finding that no credentials are exposed."

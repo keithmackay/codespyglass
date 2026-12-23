@@ -133,10 +133,17 @@ def _credential_card(summary: Mapping[str, Any]) -> str:
     total = summary.get("credential_candidates", 0)
     if "credential_live_looking" not in summary:  # plans written before the built-in split
         return f'<div class="card"><strong>{_e(total)}</strong>credential-pattern matches</div>'
-    if summary.get("credential_scan") != "completed" and not total:
+    state = summary.get("credential_scan")
+    if state == "not_run":
+        unrated = summary.get("credential_unrated", 0)
+        if not unrated:
+            return (
+                '<div class="card"><strong>Not scanned</strong>credential candidates: the '
+                "built-in secret scan did not run</div>"
+            )
         return (
-            '<div class="card"><strong>Not scanned</strong>credential candidates: the built-in '
-            "secret scan did not run</div>"
+            f'<div class="card"><strong>{_e(unrated)}</strong>credential candidates from '
+            "gitleaks, not rated; the built-in secret scan did not run</div>"
         )
     parts = [
         f"{summary.get('credential_live_looking', 0)} live-looking",
@@ -144,9 +151,10 @@ def _credential_card(summary: Mapping[str, Any]) -> str:
     ]
     if summary.get("credential_unrated"):
         parts.append(f"{summary['credential_unrated']} from gitleaks, not rated")
+    incomplete = "; the secret scan did not finish" if state == "partial" else ""
     return (
         f'<div class="card"><strong>{_e(total)}</strong>credential candidates: '
-        f"{_e(', '.join(parts))}</div>"
+        f"{_e(', '.join(parts) + incomplete)}</div>"
     )
 
 
@@ -171,7 +179,7 @@ def render_remediation_report(
         '<nav aria-label="Report pages"><a href="report.html">Assessment</a><a href="results.json" download>Download complete data</a></nav></header>',
         '<main id="main"><h2>What to do first</h2>',
         (
-            "<p>This page reviews critical advisory matches and possible exposed credentials. Other findings remain in the assessment; every secret candidate is listed in the "
+            "<p>This page reviews critical advisory matches and possible exposed credentials. Other findings remain in the assessment; secret candidates are listed in the "
             '<a href="report.html#secrets-crypto">secrets section of the assessment</a>.</p>'
         ),
         '<div class="cards">',

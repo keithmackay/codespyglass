@@ -185,6 +185,8 @@ def _with_builtin_secrets(payload, rows, **counts):
     live = sum(row["live_looking"] for row in rows)
     payload["secrets_crypto_review"] = {
         "secrets": {
+            "working_tree": {"status": counts.get("working_status", "completed")},
+            "history": {"state": counts.get("history_state", "completed")},
             "findings": rows,
             "counts": {
                 "total": counts.get("total", len(rows)),
@@ -270,3 +272,40 @@ def test_unrun_secret_scan_is_not_shown_as_zero_credentials():
     html = render_remediation_report(plan)
     assert "Not scanned" in html
     assert "0</strong>credential" not in html
+
+
+def test_distinct_live_secrets_at_one_location_stay_separate():
+    payload = _payload()
+    payload["external_tool_runs"] = []
+    _with_builtin_secrets(
+        payload,
+        [
+            _secret_row("cfg.py", 3, live=True),
+            _secret_row("cfg.py", 3, live=True, source="history"),
+        ],
+    )
+    plan = build_remediation_plan(payload)
+    assert plan is not None
+    live = [row for row in plan["findings"] if row.get("live_looking") is True]
+    assert len(live) == 2
+    descriptions = [row["source_evidence"][0]["description"] for row in live]
+    assert any("abcdef123456" in text for text in descriptions)
+
+
+def test_partial_secret_scan_is_not_reported_as_complete():
+    payload = _payload()
+    payload["external_tool_runs"] = []
+    _with_builtin_secrets(payload, [], working_status="partial", history_state="failed")
+    plan = build_remediation_plan(payload)
+    assert plan is not None
+    assert plan["summary"]["credential_scan"] == "partial"
+    assert any("did not finish" in line for line in plan["limitations"])
+    assert "the secret scan did not finish" in render_remediation_report(plan)
+
+
+def test_gitleaks_only_matches_are_not_shown_with_measured_zeros():
+    plan = build_remediation_plan(_payload())
+    assert plan is not None
+    html = render_remediation_report(plan)
+    assert "credential candidates from gitleaks, not rated" in html
+    assert "0 live-looking" not in html
