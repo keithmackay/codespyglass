@@ -299,6 +299,10 @@ def is_excluded_path(relative_path: str, patterns: tuple[str, ...]) -> bool:
     return matches_any_glob(relative_path, patterns)
 
 
+# Extensions shared across unrelated languages stay unknown in detect_language (#204).
+_AMBIGUOUS_SOURCE_SUFFIXES = frozenset({".m", ".pl", ".ml", ".sc"})
+
+
 def detect_language(filename: str | Path) -> str:
     """A language pack's name, else a known source language (the composition section's
     names, so Swift without a pack is Swift in both places, #191), else ``unknown``."""
@@ -306,7 +310,11 @@ def detect_language(filename: str | Path) -> str:
     if selected is not None:
         return str(manifest(selected)["name"])
     suffix = Path(filename).suffix.lower()
-    return LANGUAGE_EXTENSIONS.get(suffix) or _source_languages().get(suffix, "unknown")
+    if suffix in LANGUAGE_EXTENSIONS:
+        return LANGUAGE_EXTENSIONS[suffix]
+    if suffix in _AMBIGUOUS_SOURCE_SUFFIXES:
+        return "unknown"
+    return _source_languages().get(suffix, "unknown")
 
 
 @lru_cache(maxsize=1)
