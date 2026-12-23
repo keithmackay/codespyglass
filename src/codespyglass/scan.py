@@ -56,6 +56,7 @@ from codespyglass.analyzers.package_licenses import (
 )
 from codespyglass.analyzers.process_artifacts import analyze_process_artifacts
 from codespyglass.analyzers.repository import analyze_repository
+from codespyglass.analyzers.secret_corroboration import corroborate, gitleaks_source, host_source
 from codespyglass.analyzers.secret_scan import DEFAULT_HISTORY_COMMITS
 from codespyglass.analyzers.secrets_crypto import (
     ANALYZER_NAMES as SECRETS_CRYPTO_ANALYZERS,
@@ -119,7 +120,7 @@ from codespyglass.optional_tools import (
     DEFAULT_TOOL_MAX_FILES,
     validate_tool_limits,
 )
-from codespyglass.priorities import build_priority_assessments
+from codespyglass.priorities import build_priority_assessments, refresh_exposed_secrets
 from codespyglass.reachability_tools import relevant_reachability_tools
 from codespyglass.remediation import build_remediation_plan
 from codespyglass.renderers.csv import render_inventory_csv
@@ -379,12 +380,22 @@ def _developer_window(report: Mapping[str, Any]) -> str:
 
 
 def _dependency_inventory_message(
-    in_scope: int, skipped_hidden: int, skipped_other: int, parse_errors: int
+    in_scope: int,
+    skipped_hidden: int,
+    skipped_other: int,
+    parse_errors: int,
+    unpinned: int = 0,
+    includes_not_followed: int = 0,
 ) -> str | None:
     """Count-only scope statement for the dependency inventory status."""
     parts: list[str] = []
     if parse_errors:
         parts.append(f"{parse_errors} manifest parse error(s).")
+    if includes_not_followed:
+        parts.append(
+            f"{includes_not_followed} requirements include(s) not followed (remote, missing "
+            "or outside the scan scope); their packages are not inventoried."
+        )
     if in_scope:
         parts.append(f"{in_scope} manifest(s) in scope.")
     elif not (skipped_hidden or skipped_other):
@@ -400,6 +411,12 @@ def _dependency_inventory_message(
                 "use --include-hidden to include them)"
             )
         parts.append(detail + ".")
+    if unpinned:
+        parts.append(
+            f"{unpinned} declared requirement(s) name no version (unpinned); they are "
+            "inventoried with an empty version, and advisory and license lookups cannot "
+            "match them to an exact release."
+        )
     return " ".join(parts)
 
 
@@ -1035,6 +1052,7 @@ def write_scan(
                 skipped_other += 1
         return in_scope, skipped_hidden, skipped_other
 
+    dependency_notes: list[str] = []
     dependency_result, dependency_failure_status, dependency_failure = run_selected(
         "dependency_inventory",
         lambda: (
@@ -1047,6 +1065,7 @@ def write_scan(
                     exclude_paths=analyzer_excluded_paths,
                     include_hidden=include_hidden,
                     scope_paths=dependency_scope,
+                    notes=dependency_notes,
                 ),
             ),
             count_dependency_manifests(),
@@ -1466,13 +1485,17 @@ def write_scan(
         or AnalyzerStatus(
             name="dependency_inventory",
             status=(
-                "partial" if dependency_errors else ("completed" if manifest_count else "skipped")
+                "partial"
+                if dependency_errors or dependency_notes
+                else ("completed" if manifest_count else "skipped")
             ),
             message=_dependency_inventory_message(
                 manifest_count,
                 manifests_skipped_hidden,
                 manifests_skipped_other,
                 len(dependency_errors),
+                sum(item.version_kind == "unpinned" for item in dependencies),
+                len(dependency_notes),
             ),
         ),
         vulnerability_error
@@ -1764,6 +1787,10 @@ def write_scan(
         if external_failure:
             findings.append(external_failure)
     optional_seconds = perf_counter() - optional_started if external_tools else 0.0
+    gitleaks = gitleaks_source(external_runs)
+    if gitleaks is not None:
+        corroborate(secrets_crypto.section, [gitleaks])
+        priority_assessments = refresh_exposed_secrets(priority_assessments, secrets_crypto.section)
     prepared_by_id = {
         str(item.get("id")): item
         for item in external_tool_preparations
@@ -1887,6 +1914,14 @@ def write_scan(
         enriched = json.loads(serialized_results)
         dependency_usage = insights.pop("dependency_usage", None)
         enriched["insights"] = insights
+        host = host_source(insights.get("hosted"))
+        if host is not None:  # the same comparison the brief was built from
+            corroborate(secrets_crypto.section, [host])
+            priority_assessments = refresh_exposed_secrets(
+                priority_assessments, secrets_crypto.section
+            )
+            enriched["secrets_crypto_review"] = secrets_crypto.section
+            enriched["priority_assessments"] = [asdict(item) for item in priority_assessments]
         if dependency_usage is not None:
             vulnerability_result = replace(
                 vulnerability_result,
