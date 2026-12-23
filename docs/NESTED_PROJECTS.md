@@ -36,7 +36,9 @@ An overall report uses the normal four output files. Subproject-only mode writes
 
 For an overall report, `--activity-view separate` leads with repository-level activity. `--activity-view aggregate` leads with combined observed repository-commit records and retains each repository's results in a drilldown. Both choices preserve coverage and the selected date window. Separate subproject reports default to separate activity when no activity preference is supplied.
 
-On an interactive terminal, missing choices are prompted when nested scopes are found. Answering a prompt remembers the resulting preferences. A scan with saved preferences does not ask again. For unattended nested scans, supply the needed flags or saved preferences; CodeSpyglass exits with actionable instructions instead of silently choosing an overall report. `--report-layout subprojects` does not require a separate overall-activity choice.
+On an interactive terminal, missing choices are prompted when nested scopes are found. Answering a prompt remembers the resulting preferences. A scan with saved preferences does not ask again. Unattended nested scans (no interactive terminal) use the flags or saved preferences, and otherwise fall back to `--report-layout overall` and `--activity-view aggregate`, printing a line to stderr for each value they chose; these fallbacks are not saved. `--report-layout subprojects` does not need an overall-activity choice.
+
+Discovery does not treat a package manifest under a test, example or script folder (`test`, `tests`, `__tests__`, `spec`, `specs`, `e2e`, `testing`, `testdata`, `fixtures`, `example`, `examples`, `sample`, `samples`, `scripts`, at any depth) as a nested project: those files stay in the enclosing scope. A Git repository or worktree marker in such a folder still marks a nested project.
 
 Explicit flags override saved values for that run. Add `--save-project-preferences` to retain the new values. These choices are independent of `--minimal`, networked dependency lookups and developer identity tracking.
 

@@ -92,7 +92,7 @@ Ask: *"Which folder holds the code? Please give the full path."* Do not look ins
 
 1. Confirm it exists and is a directory. Print the resolved absolute path back and get a yes. Quote paths with spaces.
 2. Check it is not the tool folder, unless they really mean it.
-3. Look for repositories with a read-only listing, for example `find TARGET -maxdepth 3 -name .git`. If there are **two or more repositories or package roots** (the tool calls them nested projects), tell the person and ask step 3. The scan prints "Detected N nested project(s)" and, unattended, **refuses to start** without the step 3 flags.
+3. Look for repositories with a read-only listing, for example `find TARGET -maxdepth 3 -name .git`. If there are **two or more repositories or package roots** (the tool calls them nested projects), tell the person and ask step 3. The scan prints "Detected N nested project(s)". Unattended, without the step 3 flags, it falls back to an overall report with aggregate activity and says so, so pass the flags the person chose.
 4. Hidden folders (names starting with `.`) are skipped by default, including lockfiles inside them. Conventional CI configuration is always included without the flag (`.github/workflows`, `.github/actions`, `.github/dependabot.yml`, `.gitlab-ci.yml`, `.gitlab/ci`, `.circleci`, `.buildkite`, `.azure-pipelines`, `.drone.yml`, `.travis.yml`, `.woodpecker`); other hidden files such as `.env` stay out, and `--exclude` still removes CI files. If the person says other important files are in a hidden folder, ask whether to add `--include-hidden`.
 
 ### Step 2a. Folders to analyse (always ask; never skip)
@@ -446,8 +446,8 @@ Offer next steps: rerun with an added option (advisory lookup, extra tools, host
 | What you see | Cause and fix |
 |---|---|
 | `codespyglass: output already contains CodeSpyglass artifacts: ... (use --force)` | Folder reused. Choose a new folder, or `--force` with the person's agreement. |
-| `codespyglass: nested projects require a report choice: use --report-layout ...` | Step 3 flags missing. |
-| `codespyglass: choose repository activity presentation with --activity-view separate\|aggregate` | Add `--activity-view`. |
+| `codespyglass: no report layout chosen for an unattended scan; using --report-layout overall ...` | Step 3 flags missing; the scan used the fallback. Re-run with the person's choice if it differs. |
+| `codespyglass: no activity view chosen for an unattended scan; using --activity-view aggregate ...` | Add `--activity-view` if the person wants separate activity. |
 | `codespyglass: seed entry requires an interactive terminal` | Step 5 flag missing. |
 | `codespyglass: --license-scan requires --vulnerability-scan online ...` | Add `--no-license-scan` when advisories are offline or disabled. |
 | `codespyglass: path does not exist` / `path is not a directory` | Re-check the target path. |
