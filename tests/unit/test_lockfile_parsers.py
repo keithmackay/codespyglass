@@ -286,3 +286,77 @@ def test_empty_lockfiles_do_not_crash(tmp_path, name):
     assert errors == (
         ["yarn.lock: unable to parse manifest (TypeError)"] if name == "yarn.lock" else []
     )
+
+
+BUN_LOCK = """{
+  "lockfileVersion": 1,
+  // a comment, with "quotes"
+  "workspaces": {
+    "": { "name": "app", "dependencies": { "react": "^18.2.0", "x-cjs": "npm:string-width@4.2.3", }, },
+    "packages/ui": { "name": "@app/ui", },
+  },
+  "packages": {
+    "@app/ui": ["@app/ui@workspace:packages/ui"],
+    "react": ["react@18.2.0", "", { "dependencies": { "loose-envify": "^1.1.0" } }, "sha512-abc,]"],
+    "@types/node": ["@types/node@20.11.5", "", {}, "sha512-def"],
+    "x-cjs": ["string-width@4.2.3", "", {}, "sha512-ghi"],
+    "ui/react": ["react@17.0.2", "", {}, "sha512-jkl"],
+    "gitdep": ["gitdep@github:owner/repo#abc123", {}, "owner-repo-abc123"],
+    "local": ["local@file:../local", {}],
+    "tar": ["tar@https://example.com/tar-1.0.0.tgz", {}],
+  },
+}
+"""
+
+
+def test_bun_lock_reads_registry_packages_and_marks_the_rest(tmp_path):
+    """#185: Bun's text lockfile (JSON with comments and trailing commas) is inventoried."""
+    (tmp_path / "bun.lock").write_text(BUN_LOCK, encoding="utf-8")
+    found, errors = _scan(tmp_path)
+    assert errors == []
+    assert {(d.ecosystem, d.name, d.version, d.version_kind, d.aliases) for d in found} == {
+        ("npm", "react", "18.2.0", "resolved", ()),
+        ("npm", "react", "17.0.2", "resolved", ()),
+        ("npm", "@types/node", "20.11.5", "resolved", ()),
+        ("npm", "string-width", "4.2.3", "resolved", ("x-cjs",)),
+        ("npm", "gitdep", "git:non-registry", "non_registry", ()),
+        ("npm", "local", "file:non-registry", "non_registry", ()),
+        ("npm", "tar", "tarball:non-registry", "non_registry", ()),
+    }  # the workspace package @app/ui is the project's own
+
+
+def test_bun_lock_strings_keep_commas_slashes_and_escapes(tmp_path):
+    (tmp_path / "bun.lock").write_text(
+        '{"lockfileVersion": 1, "packages": {"a": ["a@1.0.0", "", {}, "x,}//\\"y"],},}',
+        encoding="utf-8",
+    )
+    found, errors = _scan(tmp_path)
+    assert errors == [] and [(d.name, d.version) for d in found] == [("a", "1.0.0")]
+
+
+@pytest.mark.parametrize(
+    "text", ["not json", "[]", '{"packages": {}}', '{"lockfileVersion": 1, "packages": []}']
+)
+def test_malformed_bun_lock_is_an_error(tmp_path, text):
+    (tmp_path / "bun.lock").write_text(text, encoding="utf-8")
+    assert _scan(tmp_path) == (
+        [],
+        [
+            "bun.lock: unable to parse manifest ("
+            + ("JSONDecodeError" if text == "not json" else "TypeError")
+            + ")"
+        ],
+    )
+
+
+def test_binary_bun_lockb_is_reported_not_skipped(tmp_path):
+    """#185: a bun.lockb is never silently ignored; the gap is named."""
+    (tmp_path / "bun.lockb").write_bytes(b"\x00bun-lockfile-format-v0\n")
+    found, errors = _scan(tmp_path)
+    assert found == []
+    assert errors == [
+        (
+            "bun.lockb: binary Bun lockfile is not read; its packages are not inventoried (Bun 1.2+ "
+            "writes a text bun.lock, or run `bun install --save-text-lockfile`)"
+        )
+    ]

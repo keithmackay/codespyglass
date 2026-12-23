@@ -490,11 +490,104 @@ def _yarn_lock(path: Path, relative: str) -> list[Dependency]:
     return found
 
 
+def _jsonc_loads(text: str) -> Any:
+    """JSON with comments and trailing commas (Bun's text lockfile); strings are kept intact."""
+    out: list[str] = []
+    index, length = 0, len(text)
+    while index < length:
+        char = text[index]
+        if char == '"':
+            end = index + 1
+            while end < length and text[end] != '"':
+                end += 2 if text[end] == "\\" else 1
+            out.append(text[index : end + 1])
+            index = end + 1
+        elif text.startswith("//", index):
+            newline = text.find("\n", index)
+            index = length if newline < 0 else newline
+        elif text.startswith("/*", index):
+            close = text.find("*/", index + 2)
+            index = length if close < 0 else close + 2
+        elif char == ",":
+            ahead = index + 1
+            while ahead < length and text[ahead] in " \t\r\n":
+                ahead += 1
+            if ahead < length and text[ahead] in "]}":
+                index += 1  # a trailing comma
+            else:
+                out.append(char)
+                index += 1
+        else:
+            out.append(char)
+            index += 1
+    return json.loads("".join(out))
+
+
+def _bun_install_name(key: str) -> str:
+    """The install name of a ``packages`` key: ``parent/@scope/child`` installs ``@scope/child``."""
+    parts = key.split("/")
+    if len(parts) >= 2 and parts[-2].startswith("@"):
+        return "/".join(parts[-2:])
+    return parts[-1]
+
+
+def _bun_lock(path: Path, relative: str) -> list[Dependency]:
+    """Bun's text lockfile (``bun.lock``, Bun 1.2+): a ``packages`` map of install key to
+    ``["name@version", registry, info, integrity]``. Workspace, link and root entries are the
+    project's own packages; git, file and tarball entries are recorded as non-registry."""
+    data = _jsonc_loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict) or not isinstance(data.get("lockfileVersion"), int):
+        raise TypeError("unsupported or malformed bun.lock")
+    packages = data.get("packages", {})
+    if not isinstance(packages, dict):
+        raise TypeError("bun.lock packages must be an object")
+    found = []
+    for key, entry in packages.items():
+        if not isinstance(key, str) or not isinstance(entry, list) or not entry:
+            continue
+        ident = entry[0]
+        split = _yarn_split(ident) if isinstance(ident, str) else None
+        if split is None:
+            continue
+        name, spec = split
+        if spec.startswith(("workspace:", "link:", "root:")):
+            continue
+        if spec.startswith("npm:") and (aliased := _yarn_split(spec[4:])):
+            name, spec = aliased
+        registry = len(entry) > 1 and isinstance(entry[1], str) and ":" not in spec
+        if registry:
+            record = _lock_record("npm", name, spec, relative)
+            install = _bun_install_name(key)
+            if record is not None and install != name and NPM_PACKAGE_NAME.match(install):
+                record = replace(record, aliases=(install,))
+        else:
+            record = _lock_record(
+                "npm", name, f"{_yarn_kind(spec)}:non-registry", relative, "non_registry"
+            )
+        if record is not None:
+            found.append(record)
+    return found
+
+
+def _bun_lockb(path: Path, relative: str) -> list[Dependency]:
+    """Bun's binary lockfile (before Bun 1.2) is not read; the gap is reported, not guessed."""
+    raise _UnreadLockfile(
+        "binary Bun lockfile is not read; its packages are not inventoried (Bun 1.2+ writes a "
+        "text bun.lock, or run `bun install --save-text-lockfile`)"
+    )
+
+
+class _UnreadLockfile(TypeError):
+    """A lockfile format that is recognised but deliberately not parsed."""
+
+
 PARSERS: dict[str, tuple[str, Callable[[Path, str], list[Dependency]]]] = {
     "requirements.txt": ("pypi", _requirements),
     "package-lock.json": ("npm", _package_lock),
     "pnpm-lock.yaml": ("npm", parse_pnpm_lock),
     "yarn.lock": ("npm", _yarn_lock),
+    "bun.lock": ("npm", _bun_lock),
+    "bun.lockb": ("npm", _bun_lockb),
     "cargo.lock": ("crates.io", _cargo_lock),
     "uv.lock": ("pypi", _uv_lock),
     "packages.lock.json": ("nuget", _nuget_packages_lock),
@@ -595,6 +688,9 @@ def discover_dependencies(
             ET.ParseError,
             tomllib.TOMLDecodeError,
         ) as exc:
+            if isinstance(exc, _UnreadLockfile):
+                errors.append(f"{entry.relative_path}: {exc}")
+                continue
             errors.append(f"{entry.relative_path}: unable to parse manifest ({type(exc).__name__})")
     records_by_coordinate: dict[tuple[str, str, str, str], tuple[set[str], set[str], set[str]]] = {}
     for dependency in dependencies:
