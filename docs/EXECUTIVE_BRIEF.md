@@ -152,6 +152,14 @@ block lists the selected `providers`, a `provider`, `status` and `reason` per re
 one provider return data, a `combined` block pools their records (Azure DevOps work items counted
 once per project) and the brief reads that instead of the single busiest repository.
 
+The GitHub pull-request list also asks for each pull request's branch name (`headRefName`) and up
+to ten label names; Azure DevOps returns `sourceRefName` and labels in the same list. They are read
+in memory only, to count pull requests with explicit AI attribution (an AI-agent author account, an
+agent branch-name convention such as `copilot/`, or a label such as `ai-generated`), and are never
+stored: each `pull_requests` summary gains an `ai_attribution` object of counts, which the
+[Declared AI authorship](AI_ATTRIBUTION.md) section turns into the pull-request ratio. It feeds no
+brief grade or tile.
+
 Azure DevOps account ids from `createdBy`, reviewers and thread comments are compared
 in memory to tell the author from reviewers and are then discarded. The API returns display
 names, e-mail addresses and pull-request titles in the same responses; none of them is stored.

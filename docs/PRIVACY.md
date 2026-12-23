@@ -70,6 +70,15 @@ An optional user-supplied mapping file can explicitly consolidate known author a
 
 To review identities, run `codespyglass decrypt-identities PATH/developer-identities.enc.json`. The tool prompts for the seed and writes decrypted CSV to standard output. Redirect that output only to a location approved for sensitive data. A wrong seed or modified artifact is rejected.
 
+## Declared AI authorship
+
+The [declared AI authorship](AI_ATTRIBUTION.md) section runs locally on every standard scan (not with `--minimal`) and makes no network request of its own.
+
+- **What is read:** each commit's author name and email, committer email, date and full message (`git log`), the source lines added per commit (`git log --numstat`), the list of files at HEAD and `git blame --porcelain -w` output for in-scope source files in checked folders. Git runs read-only with prompts, lazy fetching and optional locks disabled; scanned code is never executed. With the existing `--hosted` opt-in, the pull-request list already requested for the flow metrics also returns each pull request's branch name and up to ten label names; no new destination is contacted.
+- **What is stored:** counts, shares, ranges, states, repository paths, language names, the methodology and the assistant table's id/version/review date; per-developer rows only with developer tracking on, under the same pseudonymous labels as the contributor section.
+- **What is never stored:** commit messages or subjects, trailer values, author or committer names and emails, commit ids, branch names, label names and source text, in `results.json`, `report.html`, `report.md`, `evidence.html` or any other artifact. Messages and blame text are classified in memory and discarded.
+- **Developer tracking:** repository-level ratios store no identities and stay on with `--no-developer-tracking`; the per-developer breakdown is off with `--no-developer-tracking` and `--minimal`.
+
 ## Review before sharing report artifacts
 
 The four standard outputs omit source contents and absolute scan-root paths, but they are not anonymous. Review each artifact for deal-specific names, internal structure, and findings that should be restricted:

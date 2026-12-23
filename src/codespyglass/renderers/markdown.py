@@ -26,6 +26,7 @@ from codespyglass.priorities import (
     PriorityAssessment,
     build_priority_assessments,
 )
+from codespyglass.renderers.ai_attribution import render_ai_attribution_markdown
 from codespyglass.renderers.composition_formats import (
     FORMAT_GROUPING_DESCRIPTION,
     group_composition_formats,
@@ -587,6 +588,7 @@ def render_report(
     insights: Mapping[str, Any] | None = None,
     secrets_crypto: Mapping[str, Any] | None = None,
     folder_selection: Mapping[str, Any] | None = None,
+    ai_attribution: Mapping[str, Any] | None = None,
 ) -> str:
     if project_structure is None:
         project_structure = build_project_composition(
@@ -709,6 +711,7 @@ def render_report(
         )
         lines.append("")
         lines.extend(render_rework_markdown(developer_activity.get("rework")))
+    lines.extend(render_ai_attribution_markdown(ai_attribution))
     if composition_graph is not None:
         graph_coverage = composition_graph.get("coverage", {})
         lines.extend(

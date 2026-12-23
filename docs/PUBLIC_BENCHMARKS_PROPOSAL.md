@@ -7,6 +7,8 @@ behavior; see [privacy guidance](PRIVACY.md). The developer table, scan timing a
 D1/Workers with static public cohort releases. The [capacity assessment](CLOUDFLARE_BENCHMARK_CAPACITY.md)
 checks current free allowances and a reproducible synthetic storage model.
 
+The full candidate list of cross-project benchmarks, what each needs, whether it is captured today and what the pre-flight questionnaire or automated collection would have to add is in [Benchmark candidates](BENCHMARK_CANDIDATES.md).
+
 ## What would be useful
 
 A shared dataset could help answer questions such as: how does test coverage

@@ -15,6 +15,7 @@ from pathlib import Path
 from time import perf_counter
 from typing import Any, ParamSpec, TypeVar, cast
 
+from codespyglass import ai_attribution as ai_attribution_module
 from codespyglass.analyzer_reasons import record_reasons
 from codespyglass.analyzers.application_layers import (
     LayerClassification,
@@ -483,6 +484,7 @@ def write_scan(
     secret_history_commits: int = DEFAULT_HISTORY_COMMITS,
     rework_window_days: int = DEFAULT_REWORK_WINDOW_DAYS,
     folder_choices: FolderChoices | None = None,
+    ai_attribution: bool = True,
 ) -> None:
     from codespyglass.sections import normalize_sections
 
@@ -673,6 +675,7 @@ def write_scan(
                 "secret_history_commits": secret_history_commits,
                 "rework_window_days": rework_window_days,
                 "folder_choices": folder_choices,
+                "ai_attribution": ai_attribution,
                 **({"report_sections": selected_sections} if selected_sections is not None else {}),
             },
         )
@@ -1170,6 +1173,30 @@ def write_scan(
     else:
         developer_status = "skipped"
         developer_error = developer_failure = None
+    # Declared AI authorship (#166): repository-level local Git; per developer only with tracking.
+    ai_attribution_data: dict[str, Any] | None = None
+    if ai_attribution and wanted("repository"):
+        ai_attribution_data = _run_isolated(
+            "ai_attribution",
+            lambda: ai_attribution_module.collect_for_scan(
+                root,
+                repo_paths,
+                classify=ai_attribution_module.source_classifier(
+                    excludes,
+                    relative_exclusions(root, analyzer_excluded_paths),
+                    folder_selection.metric_file if folder_selection is not None else None,
+                ),
+                identify=ai_attribution_module.roster_identify(developer_collection.decoder_records)
+                if developer_collection is not None
+                else None,
+                since=git_since,
+                until=git_until,
+                folder_selection=folder_selection is not None,
+            ),
+            ai_attribution_module.failed_ai_attribution(
+                git_since, git_until, "AI-attribution collection failed; no figures are available."
+            ),
+        )[0]
     lookup_started = perf_counter()
     vulnerability_run = (
         run_selected(
@@ -1808,6 +1835,16 @@ def write_scan(
         serialized_results = (
             json.dumps(enriched, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
         )
+    if ai_attribution_data is not None:
+        ai_attribution_module.with_pull_requests(
+            ai_attribution_data, (insights or {}).get("hosted")
+        )
+        with_ai = json.loads(serialized_results)
+        with_ai["ai_attribution_contract_version"] = ai_attribution_module.CONTRACT_VERSION
+        with_ai["ai_attribution"] = ai_attribution_data
+        serialized_results = (
+            json.dumps(with_ai, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
+        )
     artifacts: dict[Path, tuple[str, bool]] = {
         output / "report.html": (
             render_html_report(
@@ -1869,6 +1906,7 @@ def write_scan(
                 insights=insights,
                 secrets_crypto=secrets_crypto.section,
                 folder_selection=folder_selection_data,
+                ai_attribution=ai_attribution_data,
             ),
             False,
         ),
