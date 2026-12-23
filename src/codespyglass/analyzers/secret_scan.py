@@ -48,6 +48,16 @@ _HUNK = re.compile(r"^@@ -\S+ \+(\d+)")
 _FILE_NAME_VALUE = re.compile(
     r"(?i)^[\w.-]+\.(?:json|ya?ml|toml|txt|md|py|js|ts|pem|key|crt|cfg|ini|xml|html?|csv|lock|env|sh)$"
 )
+# A key block's base64 payload: 32+ characters of the base64 alphabet with at least one
+# digit, "+" or "/", so a long identifier or word is not taken for key material.
+_KEY_PAYLOAD = re.compile(r"^(?=[A-Za-z0-9+/]*[0-9+/])[A-Za-z0-9+/]{32,}={0,2}$")
+# Splits a line into tokens at whitespace, string-literal quoting and escaped newlines, so
+# a key embedded in source ("MIIE...\n" + "...") still shows its payload. "+" is part of
+# the base64 alphabet, so concatenation splits on the whitespace around it.
+_PAYLOAD_SEPARATORS = re.compile(r"\\[nr]|[\s\"'`,;()\[\]{}<>]+")
+# Lines after a key header that may hold its payload: RFC 1421 and OpenPGP armor headers
+# (Proc-Type, DEK-Info, Version) and a blank line can come first.
+KEY_BODY_LOOKAHEAD_LINES = 8
 
 HistoryState = Literal[
     "completed",
@@ -91,6 +101,7 @@ class SecretRule:
     placeholder_scope: str = "value"
     min_entropy: float | None = None
     path_regex: re.Pattern[str] | None = None
+    require_key_body: bool = False
 
 
 @dataclass(frozen=True)
@@ -192,6 +203,7 @@ def _rule(record: dict[str, object]) -> SecretRule:
         path_regex=compile_pattern(path_pattern, rule_id)
         if isinstance(path_pattern, str)
         else None,
+        require_key_body=record.get("require_key_body") is True,
     )
 
 
@@ -256,6 +268,18 @@ def _accept_value(rule: SecretRule, match: re.Match[str], value: str, rules: Sec
     return True
 
 
+def has_key_payload(rest_of_line: str, following: Sequence[str]) -> bool:
+    """Whether a key header is followed by base64 key material, not only referenced by name.
+
+    Code that parses or writes key files names the header in a string literal
+    (``line.startsWith("-----BEGIN RSA PRIVATE KEY-----")``) with no key after it.
+    """
+    for line in (rest_of_line, *following):
+        if any(_KEY_PAYLOAD.match(token) for token in _PAYLOAD_SEPARATORS.split(line)):
+            return True
+    return False
+
+
 def scan_secret_lines(
     lines: Sequence[str],
     path: str,
@@ -290,6 +314,20 @@ def scan_secret_lines(
             if value is None or not _accept_value(rule, match, value, rules):
                 continue
             following = list(lines[position + 1 : position + 1 + rule.following_lines])
+            if rule.require_key_body:
+                line_end = text.find("\n", match.end())
+                rest = text[match.end() : len(text) if line_end < 0 else line_end]
+                lookahead = lines[position + 1 : position + 1 + KEY_BODY_LOOKAHEAD_LINES]
+                if has_key_payload(rest, ()):
+                    # The whole block is on one line, as in a string literal with "\n".
+                    following = [rest]
+                elif not has_key_payload("", lookahead):
+                    # A header with nothing after it, or with a placeholder body, stays a
+                    # placeholder finding; a header followed only by code is a reference
+                    # to the format, not a key, and is not reported.
+                    body = "".join(part.strip() for part in following)
+                    if body and not looks_like_placeholder(body, rules.placeholder_markers):
+                        continue
             if rule.following_lines:
                 body = "".join(part.strip() for part in following)
                 placeholder = not body or looks_like_placeholder(body, rules.placeholder_markers)
