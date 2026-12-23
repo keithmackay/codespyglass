@@ -13,6 +13,10 @@ comments, and literal text add nothing. Nested function/class decisions do not
 increase the enclosing function's result. An `else if` adds a decision at the
 same control nesting depth. Switch statements increase nesting; case labels
 do not. Function physical span includes its declaration and closing line.
+Callbacks of the test-suite functions `describe`, `context` and `suite` (also
+with `.only`, `.skip`, `.todo`, `.concurrent`, `.sequential` or `.each`) are
+containers and are not measured or counted; the `it`/`test` callbacks and helpers
+inside them are. The match is by name only.
 This is a syntax profile, not a complete control-flow graph or a quality score.
 
 `security.py` reports three API candidates:
