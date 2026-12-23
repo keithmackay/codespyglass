@@ -568,3 +568,37 @@ def test_function_summaries_explain_the_specific_problem_with_readable_numbers()
     assert _row("maintainability.nesting", language_analysis=[source]).summary == (
         "1 of 1 functions go more than 3 levels deep; deepest 6 levels."
     )
+
+
+def test_clean_advisory_grade_is_capped_when_inventory_has_records_osv_scanner_cannot_check():
+    checked = Dependency("nuget", "Serilog", "2.10.0", "src/App/App.csproj", "declared")
+    central = Dependency(
+        "nuget",
+        "Moq",
+        "4.20.70",
+        "Directory.Packages.props",
+        "declared",
+        ("Directory.Packages.props", "src/App/App.csproj"),
+    )
+    port = Dependency("vcpkg", "fmt", "unpinned", "vcpkg.json", "declared")
+    unresolved = Dependency("nuget", "Not.Central", "unresolved", "src/App/App.csproj", "declared")
+
+    clean = _row(
+        "dependencies.known_advisories",
+        dependencies=[checked],
+        analyzers=_complete_dependencies(),
+    )
+    capped = _row(
+        "dependencies.known_advisories",
+        dependencies=[checked, central, port, unresolved],
+        analyzers=_complete_dependencies(),
+    )
+
+    assert clean.level == 5
+    assert capped.level == 3
+    assert "3 inventoried package versions were not checked" in capped.summary
+    assert {example.path for example in capped.examples} == {
+        "Directory.Packages.props",
+        "vcpkg.json",
+        "src/App/App.csproj",
+    }

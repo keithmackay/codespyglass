@@ -211,3 +211,150 @@ def test_reads_poetry_lock_package_records(tmp_path):
     )
     dependencies = discover_dependencies(tmp_path)
     assert [(item.name, item.version) for item in dependencies] == [("requests", "2.32.1")]
+
+
+def _write(path, text):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+
+
+def test_nuget_central_package_management_joins_versionless_project_references(tmp_path):
+    _write(
+        tmp_path / "Directory.Packages.props",
+        "<Project><ItemGroup>"
+        "<PackageVersion Include='CommunityToolkit.Mvvm' Version='8.2.2' />"
+        "<PackageVersion Include='Moq' Version='4.20.70' />"
+        "<PackageVersion Include='Unused.Package' Version='1.0.0' />"
+        "<GlobalPackageReference Include='Analyzers.Global' Version='3.3.4' />"
+        "</ItemGroup></Project>",
+    )
+    _write(
+        tmp_path / "src/nested/Directory.Packages.props",
+        "<Project><ItemGroup><PackageVersion Include='Moq' Version='4.18.0' />"
+        "</ItemGroup></Project>",
+    )
+    _write(
+        tmp_path / "src/App/App.csproj",
+        "<Project xmlns='http://schemas.microsoft.com/developer/msbuild/2003'><ItemGroup>"
+        "<PackageReference Include='communitytoolkit.mvvm' />"
+        "<PackageReference Include='Moq' />"
+        "<PackageReference Include='Pinned.Here' VersionOverride='2.0.0' />"
+        "<PackageReference Include='Not.Central' />"
+        "<PackageReference Update='Only.Updated' />"
+        "</ItemGroup></Project>",
+    )
+    _write(
+        tmp_path / "src/nested/Tests/Tests.csproj",
+        "<Project><ItemGroup><PackageReference Include='Moq' />"
+        "<PackageReference Include='CommunityToolkit.Mvvm' /></ItemGroup></Project>",
+    )
+
+    dependencies, errors = discover_dependencies(tmp_path, include_errors=True)
+
+    assert errors == []
+    rows = {(item.name.casefold(), item.version): item.source_paths for item in dependencies}
+    assert set(rows) == {
+        ("communitytoolkit.mvvm", "8.2.2"),
+        ("moq", "4.20.70"),
+        ("moq", "4.18.0"),
+        ("pinned.here", "2.0.0"),
+        ("not.central", "unresolved"),
+        ("analyzers.global", "3.3.4"),
+    }
+    assert all(item.ecosystem == "nuget" for item in dependencies)
+    # The nearest central file decides; a package it lacks falls back to the one above.
+    assert rows[("moq", "4.18.0")] == (
+        "src/nested/Directory.Packages.props",
+        "src/nested/Tests/Tests.csproj",
+    )
+    assert rows[("communitytoolkit.mvvm", "8.2.2")] == (
+        "Directory.Packages.props",
+        "src/App/App.csproj",
+        "src/nested/Tests/Tests.csproj",
+    )
+    assert rows[("moq", "4.20.70")] == ("Directory.Packages.props", "src/App/App.csproj")
+
+
+def test_directory_build_props_package_references_join_central_versions(tmp_path):
+    _write(
+        tmp_path / "Directory.Packages.props",
+        "<Project><ItemGroup><PackageVersion Include='StyleCop.Analyzers' Version='1.1.118' />"
+        "</ItemGroup></Project>",
+    )
+    _write(
+        tmp_path / "Directory.Build.props",
+        "<Project><ItemGroup><PackageReference Include='StyleCop.Analyzers' />"
+        "</ItemGroup></Project>",
+    )
+
+    dependencies = discover_dependencies(tmp_path)
+
+    assert [(item.name, item.version, item.source_paths) for item in dependencies] == [
+        (
+            "StyleCop.Analyzers",
+            "1.1.118",
+            ("Directory.Build.props", "Directory.Packages.props"),
+        )
+    ]
+
+
+def test_reads_packages_config_entries(tmp_path):
+    _write(
+        tmp_path / "src/ZoomIt/packages.config",
+        "<?xml version='1.0' encoding='utf-8'?><packages>"
+        "<package id='Microsoft.Windows.CppWinRT' version='2.0.240111.5' targetFramework='native' />"
+        "<package id='NoVersion' />"
+        "</packages>",
+    )
+
+    dependencies = discover_dependencies(tmp_path)
+
+    assert [(i.ecosystem, i.name, i.version, i.version_kind) for i in dependencies] == [
+        ("nuget", "Microsoft.Windows.CppWinRT", "2.0.240111.5", "declared")
+    ]
+
+
+def test_reads_vcpkg_manifest_dependencies_with_overrides_and_minimums(tmp_path):
+    _write(
+        tmp_path / "vcpkg.json",
+        json.dumps(
+            {
+                "name": "app",
+                "builtin-baseline": "abc123",
+                "dependencies": [
+                    "fmt",
+                    {"name": "spdlog", "version>=": "1.12.0"},
+                    {"name": "zlib", "features": ["x"]},
+                    {"features": ["no-name"]},
+                    7,
+                ],
+                "overrides": [
+                    {"name": "zlib", "version": "1.3.1"},
+                    {"name": "not-a-dependency", "version": "9"},
+                ],
+            }
+        ),
+    )
+
+    dependencies = discover_dependencies(tmp_path)
+
+    assert {(i.ecosystem, i.name, i.version) for i in dependencies} == {
+        ("vcpkg", "fmt", "unpinned"),
+        ("vcpkg", "spdlog", ">=1.12.0"),
+        ("vcpkg", "zlib", "1.3.1"),
+    }
+
+
+def test_malformed_new_nuget_and_vcpkg_manifests_are_reported(tmp_path):
+    _write(tmp_path / "Directory.Packages.props", "<Project><ItemGroup>")
+    _write(tmp_path / "packages.config", "not xml")
+    _write(tmp_path / "vcpkg.json", '{"dependencies": "fmt"}')
+
+    dependencies, errors = discover_dependencies(tmp_path, include_errors=True)
+
+    assert dependencies == []
+    assert {error.split(":", 1)[0] for error in errors} == {
+        "Directory.Packages.props",
+        "packages.config",
+        "vcpkg.json",
+    }

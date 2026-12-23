@@ -12,6 +12,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 from urllib.parse import unquote, urlsplit
 
+from codespyglass.analyzers import nuget_manifests
 from codespyglass.analyzers.pnpm import parse_pnpm_lock
 from codespyglass.file_classification import code_origin, counts_as_team_code
 from codespyglass.scope import scoped_files
@@ -283,6 +284,50 @@ def _nuget_packages_lock(path: Path, relative: str) -> list[Dependency]:
     return found
 
 
+def _nuget(declarations: list[nuget_manifests.Declaration]) -> list[Dependency]:
+    return [
+        Dependency("nuget", name, version, relative, "declared")
+        for name, version, relative in declarations
+    ]
+
+
+def _packages_config(path: Path, relative: str) -> list[Dependency]:
+    return _nuget(nuget_manifests.read_packages_config(path, relative))
+
+
+VCPKG_UNPINNED = "unpinned"
+_VCPKG_VERSION_FIELDS = ("version", "version-semver", "version-date", "version-string")
+
+
+def _vcpkg_manifest(path: Path, relative: str) -> list[Dependency]:
+    """Direct ports of a ``vcpkg.json``: an ``overrides`` pin, else ``version>=``, else unpinned."""
+    data = _json_object(path)
+    dependencies, overrides = data.get("dependencies", []), data.get("overrides", [])
+    if not isinstance(dependencies, list) or not isinstance(overrides, list):
+        raise TypeError("vcpkg dependencies and overrides must be arrays")
+    pinned: dict[str, str] = {}
+    for item in overrides:
+        if not isinstance(item, dict) or not isinstance(item.get("name"), str):
+            continue
+        version = next(
+            (item[key] for key in _VCPKG_VERSION_FIELDS if isinstance(item.get(key), str)), None
+        )
+        if version:
+            pinned[item["name"]] = version
+    found = []
+    for item in dependencies:
+        name, minimum = (item, None) if isinstance(item, str) else (None, None)
+        if isinstance(item, dict):
+            name, minimum = item.get("name"), item.get("version>=")
+        if not isinstance(name, str) or not name:
+            continue
+        version = pinned.get(name) or (
+            f">={minimum}" if isinstance(minimum, str) and minimum else VCPKG_UNPINNED
+        )
+        found.append(Dependency("vcpkg", name, version, relative, "declared"))
+    return found
+
+
 def _gemfile_lock(path: Path, relative: str) -> list[Dependency]:
     found = []
     in_specs = False
@@ -498,6 +543,8 @@ PARSERS: dict[str, tuple[str, Callable[[Path, str], list[Dependency]]]] = {
     "cargo.lock": ("crates.io", _cargo_lock),
     "uv.lock": ("pypi", _uv_lock),
     "packages.lock.json": ("nuget", _nuget_packages_lock),
+    "packages.config": ("nuget", _packages_config),
+    "vcpkg.json": ("vcpkg", _vcpkg_manifest),
     "go.mod": ("go", _go_mod),
     "pyproject.toml": ("pypi", _toml),
     "poetry.lock": ("pypi", _toml),
@@ -542,7 +589,11 @@ def team_dependencies(dependencies: list[Dependency]) -> tuple[list[Dependency],
 
 
 def is_supported_manifest(path: Path) -> bool:
-    return path.name.lower() in PARSERS or path.suffix.lower() == ".csproj"
+    return (
+        path.name.lower() in PARSERS
+        or nuget_manifests.is_project_file(path)
+        or nuget_manifests.is_central_versions_file(path)
+    )
 
 
 def _canonical_package_name(ecosystem: str, name: str) -> str:
@@ -565,6 +616,8 @@ def discover_dependencies(
     """Read supported manifests inside the scan scope (``scope_paths``, else derived)."""
     dependencies: set[Dependency] = set()
     errors: list[str] = []
+    central_versions: list[nuget_manifests.CentralVersions] = []
+    central_references: dict[str, list[str]] = {}
     for entry in scoped_files(
         root,
         scope_paths,
@@ -572,22 +625,28 @@ def discover_dependencies(
         include_hidden=include_hidden,
         exclude_paths=exclude_paths,
     ):
-        parser_entry = PARSERS.get(Path(entry.relative_path).name.lower())
         if not is_supported_manifest(entry.path):
             continue
-        parser: Callable[[Path, str], list[Dependency]]
-        if entry.path.suffix.lower() == ".csproj":
-
-            def parser(path: Path, relative: str) -> list[Dependency]:
-                return _xml_dependencies(path, relative, "nuget")
-        else:
-            assert parser_entry is not None
-            _, parser = parser_entry
         try:
             if entry.path.stat().st_size > MAX_MANIFEST_BYTES:
                 errors.append(f"{entry.relative_path}: manifest exceeds size limit")
                 continue
-            dependencies.update(parser(entry.path, entry.relative_path))
+            if nuget_manifests.is_central_versions_file(entry.path):
+                central, global_references = nuget_manifests.read_central_versions(
+                    entry.path, entry.relative_path
+                )
+                central_versions.append(central)
+                dependencies.update(_nuget(global_references))
+            elif nuget_manifests.is_project_file(entry.path):
+                versioned, versionless = nuget_manifests.read_project(
+                    entry.path, entry.relative_path
+                )
+                dependencies.update(_nuget(versioned))
+                if versionless:
+                    central_references[entry.relative_path] = versionless
+            else:
+                _, parser = PARSERS[Path(entry.relative_path).name.lower()]
+                dependencies.update(parser(entry.path, entry.relative_path))
         except (
             OSError,
             ValueError,
@@ -596,6 +655,10 @@ def discover_dependencies(
             tomllib.TOMLDecodeError,
         ) as exc:
             errors.append(f"{entry.relative_path}: unable to parse manifest ({type(exc).__name__})")
+    # Central Package Management: versions join to projects once every file is read.
+    dependencies.update(
+        _nuget(nuget_manifests.resolve_central_references(central_references, central_versions))
+    )
     records_by_coordinate: dict[tuple[str, str, str, str], tuple[set[str], set[str], set[str]]] = {}
     for dependency in dependencies:
         coordinate = (

@@ -381,6 +381,28 @@ def _advisory_groups(vulnerabilities: Sequence[Vulnerability]) -> list[list[Vuln
     )
 
 
+# Inventory records OSV-Scanner cannot match: it skips versionless MSBuild references (their
+# version is in Directory.Packages.props), reads no vcpkg.json, and needs an exact version.
+_UNSCANNED_ECOSYSTEMS = frozenset({"vcpkg"})
+_UNSCANNED_VERSIONS = frozenset({"unresolved", "unpinned"})
+
+
+def _advisory_scan_gaps(dependencies: Sequence[Dependency]) -> list[Dependency]:
+    return [
+        item
+        for item in dependencies
+        if item.ecosystem.casefold() in _UNSCANNED_ECOSYSTEMS
+        or item.version in _UNSCANNED_VERSIONS
+        or (
+            item.ecosystem.casefold() == "nuget"
+            and any(
+                PurePosixPath(path).name.casefold() == "directory.packages.props"
+                for path in (item.source_path, *item.source_paths)
+            )
+        )
+    ]
+
+
 def _dependencies(
     dependencies: Sequence[Dependency],
     vulnerabilities: Sequence[Vulnerability],
@@ -460,6 +482,25 @@ def _dependencies(
                 f"{split(vendored)} only in vendored code (--vendored or conventional third-party folders)."
             )
             action += " For matches in vendored code, update the vendored copy from a fixed upstream release."
+    elif complete and (unchecked := _advisory_scan_gaps(dependencies)):
+        versions = {_package_key(item.ecosystem, item.name, item.version) for item in unchecked}
+        level = 3
+        summary = (
+            "The completed advisory lookup found no known matches, but "
+            f"{len(versions)} inventoried package versions were not checked: OSV-Scanner does not "
+            "read versions set by NuGet Central Package Management (Directory.Packages.props), "
+            "vcpkg.json ports, or references with no resolvable version."
+        )
+        action = "Check these dependencies another way (for example a restored packages.lock.json or an SBOM scan) before treating the dependency tree as clean."
+        examples = [
+            PriorityExample(
+                _path(item.source_path),
+                None,
+                f"{item.name} {item.version} ({item.ecosystem}): not covered by the advisory lookup.",
+                "analyzer:dependency_inventory",
+            )
+            for item in unchecked[:10]
+        ]
     elif complete:
         level, summary = (
             5,
