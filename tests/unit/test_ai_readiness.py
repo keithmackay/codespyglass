@@ -238,7 +238,7 @@ def test_scan_writes_section_to_json_markdown_and_html(tmp_path):
     output = tmp_path / "report"
     write_scan(root, output, report_sections=("ai-readiness",), vulnerability_mode=None)
     data = json.loads((output / "results.json").read_text())
-    assert data["ai_readiness_contract_version"] == "1.0"
+    assert data["ai_readiness_contract_version"] == "1.1"
     assert data["ai_readiness"]["grade"] == "A"
     status = {row["name"]: row for row in data["analyzers"]}["ai_readiness"]
     assert status["status"] == "completed" and "grade A" in status["message"]
@@ -296,3 +296,105 @@ def test_unchecked_folders_do_not_feed_the_signals(tmp_path):
     assert function_size().startswith("1 of ")
     unchecked = function_size(folder_choices=FolderChoices(exclude_folders=("src/legacy",)))
     assert unchecked.startswith("0 of ")
+
+
+ANNOTATED = """class Box:
+    def __init__(self, size: int) -> None:
+        self.size = size
+
+    @classmethod
+    def make(cls, size: int) -> "Box":
+        return cls(size)
+
+    @staticmethod
+    def zero(*values: int, **named: str) -> int:
+        return 0
+
+
+def area(width: float, height: float) -> float:
+    return width * height
+"""
+UNANNOTATED = (
+    "def area(width, height):\n    return width * height\n\n\ndef half(x: int):\n    return x / 2\n"
+)
+
+
+def _python_analysis(path: str) -> SourceAnalysis:
+    function = FunctionMetric(line=1, end_line=2, cyclomatic=1, nesting=0)
+    return SourceAnalysis(path, "python", "completed", "p", "1", [function], [])
+
+
+def _typed(root: Path, paths=()):
+    analyses = [_python_analysis(path) for path in paths]
+    return _signals(analyze_ai_readiness(root, _items(root), analyses))["typed_code"]
+
+
+def test_typed_code_counts_fully_annotated_python_functions(tmp_path):
+    _write(tmp_path, "src/app/box.py", ANNOTATED)
+    _write(tmp_path, "pyproject.toml", "[tool.mypy]\nstrict = true\n")
+    signal = _typed(tmp_path, ["src/app/box.py"])
+    assert signal["status"] == "met"
+    assert "Python 100% (4 of 4 function(s) fully annotated)" in signal["measurement"]
+    assert "mypy strict (pyproject.toml)" in signal["measurement"]
+    assert signal["actions"] == []
+
+
+def test_typed_code_ranks_unannotated_python_modules_and_asks_for_strict(tmp_path):
+    _write(tmp_path, "src/app/box.py", ANNOTATED)
+    _write(tmp_path, "src/app/math.py", UNANNOTATED)
+    _write(tmp_path, "tests/test_math.py", UNANNOTATED)  # Test files are not counted.
+    _write(tmp_path, "mypy.ini", "[mypy]\nwarn_unused_ignores = True\n")
+    signal = _typed(tmp_path, ["src/app/box.py", "src/app/math.py", "tests/test_math.py"])
+    assert signal["status"] == "partial"
+    assert "Python 67% (4 of 6 function(s) fully annotated)" in signal["measurement"]
+    assert "mypy not strict (mypy.ini)" in signal["measurement"]
+    assert signal["actions"][0] == (
+        "Add types in the modules with the lowest typed share: src/app/math.py (0%)."
+    )
+    assert "Run mypy or pyright in strict mode (strict = true)." in signal["actions"]
+    section = analyze_ai_readiness(
+        tmp_path, _items(tmp_path), [_python_analysis("src/app/math.py")]
+    )
+    assert any(row["signal"] == "typed_code" for row in section["improvements"])
+
+
+def test_typed_code_is_not_assessed_without_parsed_python(tmp_path):
+    _write(tmp_path, "src/app/math.py", UNANNOTATED)
+    signal = _typed(tmp_path)
+    assert signal["status"] == "not_assessed" and signal["points"] is None
+    assert "code-quality section" in signal["measurement"]
+
+
+def test_typed_code_measures_typescript_share_and_strictness(tmp_path):
+    _write(tmp_path, "web/src/app.ts", "export const a: number = 1;\n")
+    _write(tmp_path, "web/src/view.tsx", "export const b = 2;\n")
+    _write(tmp_path, "web/legacy/old.js", "module.exports = 3;\n")
+    _write(
+        tmp_path, "web/tsconfig.json", '{\n  // comments are allowed\n  "compilerOptions": {}\n}\n'
+    )
+    loose = _typed(tmp_path)
+    assert "JavaScript/TypeScript 67% (2 of 3 file(s) TypeScript)" in loose["measurement"]
+    assert "not strict (web/tsconfig.json)" in loose["measurement"]
+    assert 'Set "strict": true in tsconfig.json.' in loose["actions"]
+    assert "web/legacy/ (0%)" in loose["actions"][0]
+    assert "Python not assessed" not in loose["measurement"]
+    _write(tmp_path, "web/tsconfig.json", '{"compilerOptions": {"strict": true}}\n')
+    strict = _typed(tmp_path)
+    assert "strict: true (web/tsconfig.json)" in strict["measurement"]
+    assert not any("tsconfig" in action for action in strict["actions"])
+    assert strict["points"] > loose["points"]
+
+
+def test_typed_code_counts_static_languages_and_skips_vendored_code(tmp_path):
+    _write(tmp_path, "cmd/main.go", "package main\n")
+    _write(tmp_path, "node_modules/lib/index.js", "module.exports = 1;\n")
+    signal = _typed(tmp_path)
+    assert signal["status"] == "met"
+    assert "Go 100% (1 of 1 file(s), statically typed)" in signal["measurement"]
+    assert "JavaScript" not in signal["measurement"]
+
+
+def test_typed_code_is_no_longer_listed_as_not_measured(tmp_path):
+    section = analyze_ai_readiness(tmp_path, [])
+    assert not any("typed code" in row.casefold() for row in section["not_measured"])
+    assert section["contract_version"] == "1.1"
