@@ -124,7 +124,7 @@ def test_inventory_treats_a_nul_free_pdf_as_binary(tmp_path):
 
 def test_inventory_treats_a_binary_signature_as_binary_whatever_the_extension(tmp_path):
     misnamed = tmp_path / "download"
-    misnamed.write_bytes(b"%PDF-1.7\nplain ascii body\n")
+    misnamed.write_bytes(b"%PDF-1.7\nplain ascii body\n%%EOF\n")
 
     assert inventory_file(misnamed, tmp_path).is_binary is True
 
@@ -160,3 +160,18 @@ def test_binary_only_suffixes_are_all_classified_as_assets():
 
     assert BINARY_ONLY_SUFFIXES <= set(_ASSET_FORMATS)
     assert ".svg" not in BINARY_ONLY_SUFFIXES
+
+
+def test_inventory_keeps_text_formats_that_share_an_extension_or_a_pdf_header(tmp_path):
+    # .lib (KiCad, Liberty, SPICE) and .db (DNS zone files) are often text; text files
+    # stay text so line counts and the secret scan still cover them (#210 review).
+    cases = {
+        "symbols.lib": b"EESchema-LIBRARY Version 2.4\nENDLIB\n",
+        "example.com.db": b"$TTL 3600\n@ IN SOA ns1 admin 1 2 3 4 5\n",
+        "settings.tex": b"%PDF-1.4 output settings\n\\documentclass{article}\n",
+    }
+    for name, content in cases.items():
+        path = tmp_path / name
+        path.write_bytes(content)
+        item = inventory_file(path, tmp_path)
+        assert (item.is_binary, item.loc) == (False, 2), name
