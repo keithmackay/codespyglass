@@ -242,7 +242,9 @@ rules, not verified authorship or runtime use.
 `.resx`, wherever they sit) and JSON, YAML, TOML or properties files in an
 `i18n`, `l10n`, `locale(s)`, `translation(s)` or `lang(s)` folder; the latter
 get a `<format> localization catalog` file format, so they form their own row in
-the language breakdown. JavaScript named `*.bundle.js`, or `*-bundle.js` in a `static`, `public`
+the language breakdown. A neutral WinForms `.resx` can also hold designer metadata and
+embedded images; it still counts here. The per-file `language` of these files stays
+`unknown`. JavaScript named `*.bundle.js`, or `*-bundle.js` in a `static`, `public`
 or `wwwroot` folder, is generated bundler output, like `*.min.js`. The classifier never reads source
 contents. Raw file/LOC/byte totals are preserved, including zero-line binaries.
 

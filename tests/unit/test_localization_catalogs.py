@@ -125,7 +125,7 @@ def test_tool_generated_preset_still_covers_json_translation_catalogs(path):
     assert classify_file(file(path)).file_format in TOOL_GENERATED_TYPES
 
 
-def test_windows_resource_tables_leave_source_loc_and_unrecognized_totals():
+def test_windows_resource_tables_form_the_localization_bucket():
     """#215: 307 ``.resw`` tables were 24.6% of microsoft/terminal's LOC."""
     items = [
         file(f"src/cascadia/TerminalApp/Resources/{locale}/Resources.resw", loc=400)

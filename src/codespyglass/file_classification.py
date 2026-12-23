@@ -252,7 +252,8 @@ _LOCALIZATION_FORMATS = {
     ".xliff": "XLIFF",
     ".arb": "Flutter ARB",
     ".strings": "Apple strings",
-    # String resource tables, one per locale (``Resources/de-DE/Resources.resw``).
+    # String resource tables (``Resources/de-DE/Resources.resw``); a neutral WinForms
+    # ``.resx`` may also hold designer metadata and embedded images.
     ".resw": "Windows resource XML",
     ".resx": ".NET resource XML",
 }
