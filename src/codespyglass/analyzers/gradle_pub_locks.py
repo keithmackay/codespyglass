@@ -27,8 +27,8 @@ def _pub_dev_host(url: Any) -> bool:
         return True
     if not isinstance(url, str):
         return False
-    host = url.strip().rstrip("/").removeprefix("https://").removeprefix("http://")
-    return host.casefold() in _PUB_REGISTRIES
+    host = url.strip().rstrip("/").casefold().removeprefix("https://").removeprefix("http://")
+    return host in _PUB_REGISTRIES
 
 
 def _record(name: Any, version: Any, relative: str, ecosystem: str, kind: str) -> Dependency | None:
