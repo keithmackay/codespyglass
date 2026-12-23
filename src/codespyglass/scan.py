@@ -24,10 +24,10 @@ from codespyglass.analyzers.application_layers import (
 from codespyglass.analyzers.complexity import analyze_python_complexity
 from codespyglass.analyzers.data_layer import analyze_data_layer
 from codespyglass.analyzers.dependencies import (
-    UNREAD_MARKER,
     Dependency,
     discover_dependencies,
     is_supported_manifest,
+    unread_split,
 )
 from codespyglass.analyzers.frontend_accessibility import analyze_frontend_accessibility
 from codespyglass.analyzers.git_history import analyze_git_history_detail
@@ -362,8 +362,8 @@ def _dependency_inventory_message(
     if unread:
         shown = ", ".join(unread[:3]) + (f" and {len(unread) - 3} more" if len(unread) > 3 else "")
         parts.append(
-            f"{len(unread)} lockfile(s) not read (binary bun.lockb: {shown}); their packages are "
-            "not inventoried."
+            f"{len(unread)} dependency file(s) not read ({shown}); their packages are not "
+            "inventoried."
         )
     if in_scope:
         parts.append(f"{in_scope} manifest(s) in scope.")
@@ -1037,16 +1037,17 @@ def write_scan(
         ),
     ) = dependency_result
     if dependency_errors:
-        # A recognised lockfile format that is deliberately not read (a binary bun.lockb) says
-        # why, so its packages are never presented as covered (#185).
-        unread = [error for error in dependency_errors if f": {UNREAD_MARKER}" in error]
+        # A recognised dependency file that is deliberately not read (a binary bun.lockb, a
+        # Gradle build script, a Package.swift alone) says why, so its packages are never
+        # presented as covered (#185, #191).
+        unread = [error for error in dependency_errors if unread_split(error) is not None]
         unparsed = len(dependency_errors) - len(unread)
         summary_parts = []
         if unparsed:
             summary_parts.append(f"{unparsed} supported manifest(s) could not be parsed")
         if unread:
             summary_parts.append(
-                f"{len(unread)} lockfile(s) in a format that is not read, so their packages "
+                f"{len(unread)} dependency file(s) in a form that is not read, so their packages "
                 "are not inventoried"
             )
         process_findings.append(
@@ -1058,13 +1059,15 @@ def write_scan(
                 evidence=[
                     Evidence(
                         kind="manifest_not_read" if error in unread else "manifest_parse_error",
-                        detail=error.split(":", 1)[0],
+                        detail=(
+                            split[0] if (split := unread_split(error)) else error.split(":", 1)[0]
+                        ),
                     )
                     for error in dependency_errors
                 ],
                 limitations=[
                     "No package manager was run; only static manifest parsing is performed.",
-                    *sorted({error.split(f": {UNREAD_MARKER}", 1)[1] for error in unread}),
+                    *sorted({split[1] for error in unread if (split := unread_split(error))}),
                 ],
             )
         )
@@ -1419,11 +1422,7 @@ def write_scan(
                 manifests_skipped_hidden,
                 manifests_skipped_other,
                 len(dependency_errors),
-                [
-                    error.split(":", 1)[0]
-                    for error in dependency_errors
-                    if f": {UNREAD_MARKER}" in error
-                ],
+                [split[0] for error in dependency_errors if (split := unread_split(error))],
             ),
         ),
         vulnerability_error

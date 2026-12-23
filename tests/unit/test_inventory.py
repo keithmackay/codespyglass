@@ -108,3 +108,10 @@ def test_inventory_csv_has_stable_columns_order_and_quotes_paths():
     assert first["is_binary"] == "false"
     assert first["file_format"] == "Python" and first["file_category"] == "source_code"
     assert second["path"] == "z.py" and second["loc"] == "1"
+
+
+def test_source_languages_without_a_pack_keep_their_composition_name():
+    """#191: 614k lines of Swift were folded into `unknown` in the language inventory."""
+    assert detect_language("App/ContentView.swift") == "Swift"
+    assert detect_language("lib/main.dart") == "Dart"
+    assert detect_language("notes.zzz") == "unknown"

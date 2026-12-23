@@ -591,6 +591,157 @@ UNREAD_BUN_LOCKB = (
     UNREAD_MARKER + "binary Bun lockfile; its packages are not inventoried (Bun 1.2+ writes a "
     "text bun.lock, or run `bun install --save-text-lockfile`)"
 )
+UNREAD_PACKAGE_SWIFT = (
+    UNREAD_MARKER + "Swift package manifest without a Package.resolved beside it; its "
+    "dependencies are declared in Swift code, which is not run, so they are not inventoried"
+)
+UNREAD_GRADLE_SCRIPT = (
+    UNREAD_MARKER + "Gradle build script; dependencies declared in it are code, which is not "
+    "run, so only those in a version catalog (libs.versions.toml) are inventoried"
+)
+UNREAD_REASONS = (UNREAD_BUN_LOCKB, UNREAD_PACKAGE_SWIFT, UNREAD_GRADLE_SCRIPT)
+
+
+def unread_split(error: str) -> tuple[str, str] | None:
+    """``(path, reason)`` for an error naming a dependency file that is deliberately not read,
+    else None. Matched on the whole known reason, so a path holding ": not read: " never
+    counts."""
+    for reason in UNREAD_REASONS:
+        suffix = f": {reason}"
+        if error.endswith(suffix):
+            return error[: -len(suffix)], reason[len(UNREAD_MARKER) :]
+    return None
+
+
+def _package_swift(path: Path, relative: str) -> list[Dependency]:
+    """A Package.swift is covered by the Package.resolved beside it; alone, it is a gap."""
+    if (path.parent / "Package.resolved").is_file():
+        return []
+    raise _UnreadLockfile(UNREAD_PACKAGE_SWIFT)
+
+
+def _gradle_script(path: Path, relative: str) -> list[Dependency]:
+    raise _UnreadLockfile(UNREAD_GRADLE_SCRIPT)
+
+
+def _swift_package_name(location: str) -> str | None:
+    """``host/owner/repo`` for a SwiftPM pin location (https or scp-style git); credentials,
+    the scheme and a ``.git`` suffix are dropped, so no secret reaches the inventory."""
+    text = location.strip()
+    if not text:
+        return None
+    if "://" not in text and re.match(r"^[^/@]+@[^/:]+:", text):  # git@host:owner/repo.git
+        text = "ssh://" + text.replace(":", "/", 1)
+    try:
+        parts = urlsplit(text)
+    except ValueError:
+        return None
+    host = (parts.hostname or "").lower()
+    route = parts.path.strip("/")
+    route = route.removesuffix(".git")
+    if not host or not route:
+        return None
+    return f"{host}/{route}"
+
+
+def _package_resolved(path: Path, relative: str) -> list[Dependency]:
+    """SwiftPM ``Package.resolved`` v1 (``object.pins``) and v2/v3 (``pins``). A pin with a
+    version tag is a resolved coordinate named ``host/owner/repo``; a branch or revision pin
+    is non-registry; local and file-system pins are the project's own."""
+    data = _json_object(path)
+    version = data.get("version")
+    if version == 1:
+        container = data.get("object")
+        pins = container.get("pins") if isinstance(container, dict) else None
+    elif isinstance(version, int) and version >= 2:
+        pins = data.get("pins")
+    else:
+        raise TypeError("unsupported Package.resolved version")
+    if not isinstance(pins, list):
+        raise TypeError("Package.resolved pins must be an array")
+    if len(pins) > MAX_LOCK_RECORDS:
+        raise ValueError("Package.resolved exceeds the package record limit")
+    found = []
+    for pin in pins:
+        if not isinstance(pin, dict):
+            continue
+        if pin.get("kind") in {"localSourceControl", "fileSystem"}:
+            continue
+        state = pin.get("state")
+        if not isinstance(state, dict):
+            continue
+        if pin.get("kind") == "registry":
+            name: str | None = pin.get("identity") if isinstance(pin.get("identity"), str) else None
+        else:
+            location = pin.get("location") or pin.get("repositoryURL")
+            name = _swift_package_name(location) if isinstance(location, str) else None
+        if name is None:
+            continue
+        tag = state.get("version")
+        if isinstance(tag, str) and tag:
+            record = _lock_record("swift", name, tag, relative)
+        else:
+            record = _lock_record("swift", name, "git:non-registry", relative, "non_registry")
+        if record is not None:
+            found.append(record)
+    return found
+
+
+def _catalog_version(value: Any, versions: dict[str, Any]) -> str | None:
+    """A version catalog version: a string, ``{ref = ...}`` or a rich ``{strictly, require,
+    prefer}`` table (the first present, in that order)."""
+    if isinstance(value, dict) and isinstance(value.get("ref"), str):
+        value = versions.get(value["ref"])
+    if isinstance(value, dict):
+        value = next(
+            (
+                value[key]
+                for key in ("strictly", "require", "prefer")
+                if isinstance(value.get(key), str)
+            ),
+            None,
+        )
+    return value if isinstance(value, str) and value else None
+
+
+def _gradle_catalog(path: Path, relative: str) -> list[Dependency]:
+    """Gradle version catalog ``[libraries]``: ``"group:artifact:version"`` strings, or tables
+    with ``module`` (or ``group`` and ``name``) and ``version`` / ``version.ref``. A library
+    whose version a platform or BOM supplies has none here and is not guessed."""
+    data = tomllib.loads(path.read_text(encoding="utf-8"))
+    versions = data.get("versions", {})
+    libraries = data.get("libraries", {})
+    if not isinstance(versions, dict) or not isinstance(libraries, dict):
+        raise TypeError("version catalog sections must be tables")
+    if len(libraries) > MAX_LOCK_RECORDS:
+        raise ValueError("version catalog exceeds the package record limit")
+    found = []
+    for entry in libraries.values():
+        module: Any
+        version: str | None
+        if isinstance(entry, str):
+            pieces = entry.split(":")
+            if len(pieces) != 3:
+                continue
+            module, version = f"{pieces[0]}:{pieces[1]}", pieces[2] or None
+        elif isinstance(entry, dict):
+            module = entry.get("module")
+            if not isinstance(module, str):
+                group, artifact = entry.get("group"), entry.get("name")
+                module = (
+                    f"{group}:{artifact}"
+                    if isinstance(group, str) and isinstance(artifact, str)
+                    else None
+                )
+            version = _catalog_version(entry.get("version"), versions)
+        else:
+            continue
+        if not isinstance(module, str) or module.count(":") != 1 or not version:
+            continue
+        record = _lock_record("maven", module, version, relative, "declared")
+        if record is not None:
+            found.append(record)
+    return found
 
 
 class _UnreadLockfile(TypeError):
@@ -612,6 +763,11 @@ PARSERS: dict[str, tuple[str, Callable[[Path, str], list[Dependency]]]] = {
     "poetry.lock": ("pypi", _toml),
     "composer.lock": ("composer", _composer_lock),
     "gemfile.lock": ("rubygems", _gemfile_lock),
+    "package.resolved": ("swift", _package_resolved),
+    "package.swift": ("swift", _package_swift),
+    "libs.versions.toml": ("maven", _gradle_catalog),
+    "build.gradle": ("maven", _gradle_script),
+    "build.gradle.kts": ("maven", _gradle_script),
     "pom.xml": ("maven", lambda path, relative: _xml_dependencies(path, relative, "maven")),
 }
 

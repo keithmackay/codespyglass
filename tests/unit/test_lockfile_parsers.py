@@ -393,7 +393,7 @@ def test_a_scan_names_the_unread_bun_lockb_and_why(tmp_path):
     results = json.loads((output / "results.json").read_text(encoding="utf-8"))
     status = next(a for a in results["analyzers"] if a["name"] == "dependency_inventory")
     assert status["status"] == "partial"
-    assert "1 lockfile(s) not read (binary bun.lockb: bun.lockb)" in status["message"]
+    assert "1 dependency file(s) not read (bun.lockb)" in status["message"]
     assert "parse error" not in status["message"]
     finding = next(f for f in results["findings"] if f["id"] == "DEPENDENCY-PARSE-001")
     assert finding["evidence"][0]["kind"] == "manifest_not_read"
@@ -401,3 +401,115 @@ def test_a_scan_names_the_unread_bun_lockb_and_why(tmp_path):
     assert any("binary Bun lockfile" in line for line in finding["limitations"])
     report = (output / "report.md").read_text(encoding="utf-8")
     assert "binary Bun lockfile; its packages are not inventoried" in report
+
+
+def test_package_resolved_v1_and_v2_name_pins_by_repository(tmp_path):
+    """#191: SwiftPM pins are inventoried as host/owner/repo; credentials never kept."""
+    import json
+
+    v1 = {
+        "object": {
+            "pins": [
+                {
+                    "package": "swift-nio",
+                    "repositoryURL": "https://github.com/apple/swift-nio.git",
+                    "state": {"branch": None, "revision": "abc", "version": "2.62.0"},
+                }
+            ]
+        },
+        "version": 1,
+    }
+    v2 = {
+        "pins": [
+            {
+                "identity": "sparkle",
+                "kind": "remoteSourceControl",
+                "location": "https://user:s3cret@github.com/Sparkle-Project/Sparkle",
+                "state": {"revision": "def", "version": "2.5.2"},
+            },
+            {
+                "identity": "edge",
+                "kind": "remoteSourceControl",
+                "location": "git@gitlab.example:team/edge.git",
+                "state": {"branch": "main", "revision": "0123"},
+            },
+            {
+                "identity": "local",
+                "kind": "localSourceControl",
+                "location": "/Users/me/local",
+                "state": {"revision": "9"},
+            },
+        ],
+        "version": 2,
+    }
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    (tmp_path / "a" / "Package.resolved").write_text(json.dumps(v1), encoding="utf-8")
+    (tmp_path / "b" / "Package.resolved").write_text(json.dumps(v2), encoding="utf-8")
+    (tmp_path / "b" / "Package.swift").write_text("// swift-tools-version:5.9\n", encoding="utf-8")
+    found, errors = _scan(tmp_path)
+    assert errors == []  # the Package.swift beside a Package.resolved is covered
+    assert {(d.ecosystem, d.name, d.version, d.version_kind) for d in found} == {
+        ("swift", "github.com/apple/swift-nio", "2.62.0", "resolved"),
+        ("swift", "github.com/Sparkle-Project/Sparkle", "2.5.2", "resolved"),
+        ("swift", "gitlab.example/team/edge", "git:non-registry", "non_registry"),
+    }
+    assert all("s3cret" not in d.name for d in found)
+
+
+def test_gradle_version_catalog_libraries(tmp_path):
+    (tmp_path / "gradle").mkdir()
+    (tmp_path / "gradle" / "libs.versions.toml").write_text(
+        """[versions]
+okhttp = "4.12.0"
+coroutines = { strictly = "1.8.0" }
+
+[libraries]
+okhttp = { module = "com.squareup.okhttp3:okhttp", version.ref = "okhttp" }
+coroutines = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-core", version.ref = "coroutines" }
+junit = "junit:junit:4.13.2"
+compose-bom = { module = "androidx.compose:compose-bom", version = "2024.02.00" }
+compose-ui = { module = "androidx.compose.ui:ui" }
+
+[plugins]
+android = { id = "com.android.application", version = "8.2.0" }
+""",
+        encoding="utf-8",
+    )
+    found, errors = _scan(tmp_path)
+    assert errors == []
+    assert {(d.ecosystem, d.name, d.version, d.version_kind) for d in found} == {
+        ("maven", "com.squareup.okhttp3:okhttp", "4.12.0", "declared"),
+        ("maven", "org.jetbrains.kotlinx:kotlinx-coroutines-core", "1.8.0", "declared"),
+        ("maven", "junit:junit", "4.13.2", "declared"),
+        ("maven", "androidx.compose:compose-bom", "2024.02.00", "declared"),
+    }  # a BOM-managed library has no version here and is not guessed
+
+
+def test_gradle_scripts_and_a_lone_package_swift_are_named_not_skipped(tmp_path):
+    (tmp_path / "app").mkdir()
+    (tmp_path / "app" / "build.gradle.kts").write_text("dependencies {}\n", encoding="utf-8")
+    (tmp_path / "build.gradle").write_text("dependencies {}\n", encoding="utf-8")
+    (tmp_path / "ios").mkdir()
+    (tmp_path / "ios" / "Package.swift").write_text("// swift\n", encoding="utf-8")
+    found, errors = _scan(tmp_path)
+    assert found == []
+    split = sorted(dependencies.unread_split(error) for error in errors)
+    assert [path for path, _ in split] == [
+        "app/build.gradle.kts",
+        "build.gradle",
+        "ios/Package.swift",
+    ]
+    assert split[0][1].startswith("Gradle build script")
+    assert split[2][1].startswith("Swift package manifest without a Package.resolved")
+
+
+def test_unread_split_ignores_a_path_that_holds_the_marker():
+    assert (
+        dependencies.unread_split("x: not read: y/yarn.lock: unable to parse manifest (TypeError)")
+        is None
+    )
+    assert dependencies.unread_split(f"a: b/bun.lockb: {dependencies.UNREAD_BUN_LOCKB}") == (
+        "a: b/bun.lockb",
+        dependencies.UNREAD_BUN_LOCKB.removeprefix(dependencies.UNREAD_MARKER),
+    )
