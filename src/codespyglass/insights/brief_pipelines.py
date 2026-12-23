@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from datetime import date
 from typing import Any
 
+from codespyglass.coverage_wording import unchecked_text
 from codespyglass.insights.alert_context import context_sentences
 from codespyglass.insights.brief import Signal, _days, _num, _pct, _share
 from codespyglass.insights.github_signals import LONG_WINDOW_DAYS
@@ -170,7 +171,12 @@ _GATE_SETTINGS = {
 
 
 def _merge_gate_signal(hosted: Mapping[str, Any] | None, t: Thresholds) -> list[Signal]:
-    rows = _evidence(hosted, "merge_gates")
+    measured = _evidence(hosted, "merge_gates")
+    # GitHub marks a protected branch whose classic protection needs admin to read: its
+    # settings are unknown, so it is left out of the grade, whether its rulesets look
+    # complete or not (keeping only complete ones would bias the share upward).
+    rows = [(row, gates) for row, gates in measured if not gates.get("classic_not_permitted")]
+    unreadable = len(measured) - len(rows)
     if not rows:
         return []
     provider = _provider([row for row, _ in rows])
@@ -185,6 +191,12 @@ def _merge_gate_signal(hosted: Mapping[str, Any] | None, t: Thresholds) -> list[
         f"{_who(provider)} repositories with code and a reviewer in {reviewers}. These are "
         f"{_GATE_SETTINGS[provider]}; they show what {_who(provider)} enforces, not how people "
         "behave."
+        + (
+            f" {unreadable} more protected GitHub default branch(es) are not counted: their "
+            "classic branch-protection settings need repository admin to read."
+            if unreadable
+            else ""
+        )
     )
     target = (
         f"At least {_share(best)} of repositories with code require both a passing build and "
@@ -239,9 +251,12 @@ _COVERAGE_HOW = {
 
 
 def _coverage_signal(hosted: Mapping[str, Any] | None, t: Thresholds) -> list[Signal]:
-    rows = _evidence(hosted, "pipelines")
+    found = _evidence(hosted, "pipelines")
+    # No known recent run and an incomplete lookup: unknown, so not judged either way.
+    rows = [pair for pair in found if pair[1]["ran_recently"] or not pair[1].get("unchecked")]
     if not rows:
         return []
+    unknown = len(found) - len(rows)
     provider = _provider([row for row, _ in rows])
     pipeline, definition = _TERMS[provider]
     days = t.integer("ci_runs.silent_days")
@@ -257,6 +272,11 @@ def _coverage_signal(hosted: Mapping[str, Any] | None, t: Thresholds) -> list[Si
         + (f" (CI configuration files exist in {len(configured)} of them)" if configured else "")
         + f", and {len(quiet)} have only {pipeline}s that are disabled or have not run. A CI "
         f"file in the repository proves nothing about runs; this is what {_who(provider)} ran."
+        + (
+            f" Not judged because their last-run lookup was incomplete: {unknown} more."
+            if unknown
+            else ""
+        )
     )
     low = t.number("ci_runs.repo_active_share_low")
     best = t.number("ci_runs.repo_active_share_best")
@@ -264,6 +284,8 @@ def _coverage_signal(hosted: Mapping[str, Any] | None, t: Thresholds) -> list[Si
         f"At least {_share(best)} of repositories with code have a pipeline that ran in the last "
         f"{days} days."
     )
+    if share >= best and unknown:  # not all are known, so "every repository" is not claimed
+        return []
     if share >= best:
         return [Signal("delivery", 5, "Pipelines run for every repository with code", detail,
                        anchor=ANCHOR, target=target)]  # fmt: skip
@@ -831,6 +853,51 @@ def _github_feature_signal(hosted: Mapping[str, Any] | None) -> list[Signal]:
     ]
 
 
+def change_path_text(hosted: Mapping[str, Any] | None, t: Thresholds) -> str:
+    """Says what share of default-branch changes the pull-request figures describe.
+
+    Empty when no repository could be measured.
+    """
+    rows = []
+    for row in code_repositories(hosted, "github"):
+        evidence = row["pipeline_evidence"]
+        for key in ("pr_checks", "reviews"):
+            path = (evidence.get(key) or {}).get("change_path") or {}
+            if path.get("status") == "measured":
+                rows.append((path, evidence.get("merge_gates")))
+                break
+    if not rows:
+        return ""
+    total = sum(path["mainline_commits"] for path, _ in rows)
+    through = sum(path["through_pull_requests"] for path, _ in rows)
+    share = through / total
+    text = (
+        f" {through:,} of {total:,} first-parent commits on the default branch in the last "
+        f"{rows[0][0]['window_days']} days ({_pct(share)}) arrived through a merged pull request"
+    )
+    if share >= t.number("pr_checks.pull_request_share_low"):
+        return text + "."
+    text += (
+        ", so the pull-request figures describe a minority path: most changes reach the default "
+        "branch without a pull request, and neither review nor pull-request checks apply to them."
+    )
+    gates = [found for _, found in rows if isinstance(found, dict)]
+    if not gates:
+        return text
+    bypass = [gate["admins_enforced"] for gate in gates if gate.get("admins_enforced") is not None]
+    return (
+        text + f" Branch protection requires checks in {sum(bool(g.get('build')) for g in gates)} "
+        f"and reviewers in {sum(bool(g.get('reviewers')) for g in gates)} of {len(gates)} "
+        "repositories; "
+        + (
+            f"administrators can bypass it in {sum(not on for on in bypass)} of the {len(bypass)} "
+            "where that is readable."
+            if bypass
+            else "whether administrators can bypass it is not readable with this token."
+        )
+    )
+
+
 def _pr_check_signal(hosted: Mapping[str, Any] | None, t: Thresholds) -> list[Signal]:
     rows = _evidence(hosted, "pr_checks", "github")
     total = sum(int(facts.get("into_default") or 0) for _, facts in rows)
@@ -851,6 +918,7 @@ def _pr_check_signal(hosted: Mapping[str, Any] | None, t: Thresholds) -> list[Si
         f"{passed} had passing checks at merge, {failing} merged with failing checks, {none} had "
         f"no checks and {pending} merged before their checks finished ({_pct(share)} without "
         "passing checks). Judged on each pull request's last commit at the merge time."
+        + change_path_text(hosted, t)
     )
     target = f"No more than {_share(warn)} of merged pull requests lack passing checks at merge."
     if share <= warn:
@@ -903,7 +971,7 @@ def _review_concern_signal(hosted: Mapping[str, Any] | None, t: Thresholds) -> l
             f"{concern} of {merged} pull requests merged into default branches in the last "
             f"{t.integer('pr_checks.window_days')} days ({_pct(concern / merged)}) merged while "
             f"a reviewer's last review requested changes ({requested}) or a review thread was "
-            "unresolved.",
+            "unresolved." + change_path_text(hosted, t),
             action="Settle review concerns before merging",
             how="Turn on 'Require conversation resolution before merging' and 'Dismiss stale "
             "pull request approvals' in the default-branch ruleset, and ask for a re-review "
@@ -1152,6 +1220,20 @@ def _github_gate_tile(found: Found, many: bool) -> dict[str, Any]:
         "not_permitted": "classic protection details need repository admin",
     }.get(str(result.get("classic_protection")), "classic protection unknown")
     admins = gates.get("admins_enforced")
+    if gates.get("classic_not_permitted"):
+        return _tile(
+            "gh-merge-gates",
+            "Merge gates",
+            "Protected; settings not readable",
+            _prefix(found.label, many)
+            + f"The default branch is protected, with {result.get('ruleset_rules', 0)} active "
+            "ruleset rule(s)"
+            + (f"; visible requirements: {', '.join(required)}" if required else "")
+            + ". Its classic branch-protection settings need repository admin to read, so "
+            "the full set of required checks and reviews is unknown and not graded.",
+            "neutral",
+            "measured",
+        )
     return _tile(
         "gh-merge-gates",
         "Merge gates",
@@ -1213,7 +1295,8 @@ def _github_liveness_tile(found: Found, many: bool) -> dict[str, Any]:
         f"{live.get('ran_within_90_days', 0)} of {live.get('enabled', 0)} ran in 90 days",
         _prefix(found.label, many)
         + f"{live.get('definitions', 0)} workflow files ({live.get('disabled', 0)} disabled, "
-        f"{live.get('never_ran', 0)} never ran) and {result.get('github_managed_workflows', 0)} "
+        f"{live.get('never_ran', 0)} never ran{unchecked_text(live.get('unchecked') or 0)}) and "
+        f"{result.get('github_managed_workflows', 0)} "
         f"GitHub-managed workflow(s). {result.get('runs', 0)} runs since "
         f"{(result.get('window') or {}).get('from') or 'the window start'}, "
         f"{result.get('pull_request_runs', 0)} of them for pull requests; median queue "
@@ -1302,6 +1385,17 @@ def _health_tile(found: Found, many: bool, t: Thresholds) -> dict[str, Any]:
     }
 
 
+def _change_path_note(path: Mapping[str, Any]) -> str:
+    if path.get("status") == "measured":
+        return (
+            f" {path['through_pull_requests']:,} of {path['mainline_commits']:,} default-branch "
+            f"commits ({_pct(path['share'])}) arrived through a merged pull request."
+        )
+    if path.get("reason"):
+        return f" The share of changes that use pull requests is unknown: {path['reason']}."
+    return ""
+
+
 def _github_checks_tile(found: Found, many: bool) -> dict[str, Any]:
     result = found.result
     total = result.get("into_default") or 0
@@ -1316,7 +1410,8 @@ def _github_checks_tile(found: Found, many: bool) -> dict[str, Any]:
         + f"In the last {result.get('window_days')} days: {result.get('failing', 0)} merged with "
         f"failing checks, {result.get('no_checks', 0)} with no checks and "
         f"{result.get('not_completed_at_merge', 0)} before checks finished; "
-        f"{result.get('fork_merged', 0)} came from forks. Check apps seen: {apps}.",
+        f"{result.get('fork_merged', 0)} came from forks. Check apps seen: {apps}."
+        + _change_path_note(result.get("change_path") or {}),
         "neutral" if not total else "good" if result.get("passed") == total else "warn",
         "measured",
     )

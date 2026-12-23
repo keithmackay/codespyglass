@@ -40,6 +40,12 @@ MAX_FILE_ENTRIES_PER_COMMIT = 10_000
 MAX_REF_BYTES = 4 * 1024 * 1024
 MAX_COUPLING_FILES_PER_COMMIT = 25
 MAX_COUPLING_PAIRS = 400_000
+# Subjects offered to the opt-in model classifier: an even sample of this many days.
+WORK_SAMPLE_DAYS = 90
+WORK_SAMPLE_SIZE = 1000
+# With fewer commits than the minimum in that period, the newest ones are used instead.
+WORK_SAMPLE_FALLBACK = 200
+WORK_SAMPLE_MINIMUM = 10
 
 _LOG_FORMAT = (
     "%x1e%H%x1f%P%x1f%aI%x1f%ct%x1f%ae%x1f%s%x1f"
@@ -133,6 +139,8 @@ class FileStat:
     lines: int = 0
     last_change: int = 0
     author_lines: Counter[str] = field(default_factory=Counter)
+    # Dates recent_commits covers in this file's repository.
+    period: dict[str, Any] | None = None
 
 
 @dataclass
@@ -141,6 +149,8 @@ class DeliveryCollection:
     file_stats: dict[str, FileStat] = field(default_factory=dict, repr=False)
     # Kept in memory for the opt-in model classifier only; never written to reports.
     recent_subjects: list[str] = field(default_factory=list, repr=False)
+    # Dates and counts describing how recent_subjects was chosen; holds no subject text.
+    subject_window: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass
@@ -150,6 +160,8 @@ class _Repo:
     reason: str | None = None
     commits: list[_Commit] = field(default_factory=list)
     truncated: bool = False
+    # Older history may exist that was not read: commit limit, stopped read or shallow clone.
+    history_cut: bool = False
     mainline: list[_Commit] = field(default_factory=list)
     branch_lifetimes: list[float] = field(default_factory=list)
     branch_commit_counts: list[int] = field(default_factory=list)
@@ -355,8 +367,17 @@ def _collect_repo(root: Path, path: str, since: str | None, until: str | None, n
     )
     if stop and not commits:
         if outcome.timed_out:
-            return _Repo(path, "unavailable", stop)
-        return _Repo(path, "unavailable", outcome.reason or unreadable_reason(outcome.category))
+            return _Repo(path, "unavailable", stop, history_cut=True)
+        # Only a repository that Git can open and that stores no commit is known to be empty;
+        # any other failure (refused ownership, damaged refs) left history unread.
+        stored = run("cat-file", "--batch-all-objects", "--batch-check=%(objecttype)")
+        empty = stored.returncode == 0 and "commit" not in stored.stdout.split()
+        return _Repo(
+            path,
+            "unavailable",
+            outcome.reason or unreadable_reason(outcome.category),
+            history_cut=not empty,
+        )
     repo = _Repo(path, "completed", commits=commits)
     reasons = [stop] if stop else []
     if partial_clone:
@@ -373,6 +394,10 @@ def _collect_repo(root: Path, path: str, since: str | None, until: str | None, n
     if reasons:
         repo.status = "partial"
         repo.reason = " ".join(reasons)
+    shallow = run("rev-parse", "--is-shallow-repository")
+    repo.history_cut = bool(
+        repo.truncated or stop or (shallow.returncode == 0 and shallow.stdout.strip() == "true")
+    )
     _analyze_branches(repo)
     refs = _git(
         directory,
@@ -505,17 +530,18 @@ def _summarize(repos: Sequence[_Repo], now: int, thresholds: Thresholds) -> dict
     conventional = sum(bool(_CONVENTIONAL.match(commit.subject)) for commit in changes)
     referenced = sum(bool(_ISSUE_REFERENCE.search(commit.subject)) for commit in changes)
 
-    source_commits = with_tests = 0
+    source_commits = with_tests = rust_source_commits = 0
     for commit in changes:
         paths = [path for path, _ in commit.files]
         tests = any(_TEST_PATH.search(path) for path in paths)
-        source = any(
-            Path(path).suffix.lower() in _CODE_SUFFIXES and not _TEST_PATH.search(path)
-            for path in paths
-        )
-        if source:
+        suffixes = {
+            Path(path).suffix.lower() for path in paths if not _TEST_PATH.search(path)
+        } & _CODE_SUFFIXES
+        if suffixes:
             source_commits += 1
             with_tests += tests
+            # Rust keeps unit tests inline in the source file (#225): a file list cannot see them.
+            rust_source_commits += suffixes == {".rs"}
 
     def concentration(pool: Iterable[_Commit]) -> dict[str, Any]:
         counts = Counter(
@@ -622,6 +648,7 @@ def _summarize(repos: Sequence[_Repo], now: int, thresholds: Thresholds) -> dict
             "source_commits": source_commits,
             "source_commits_touching_tests": with_tests,
             "share": _share(with_tests, source_commits),
+            "rust_source_commits": rust_source_commits,
         },
         "ai_assistance": {
             "ai_coauthored_commits": sum(commit.ai_coauthored for commit in changes),
@@ -655,8 +682,13 @@ def _summarize(repos: Sequence[_Repo], now: int, thresholds: Thresholds) -> dict
 
 
 def _file_stats(
-    repos: Sequence[_Repo], source_paths: frozenset[str], thresholds: Thresholds
+    repos: Sequence[_Repo],
+    source_paths: frozenset[str],
+    thresholds: Thresholds,
+    since: int | None = None,
 ) -> tuple[dict[str, FileStat], list[dict[str, Any]]]:
+    from codespyglass.insights.activity_period import history_span, measure_period
+
     recent_days = thresholds.integer("history.recent_days")
     min_together = thresholds.integer("coupling.min_commits_together")
     min_strength = thresholds.number("coupling.min_strength")
@@ -667,6 +699,9 @@ def _file_stats(
             continue
         prefix = "" if repo.path == "." else repo.path.rstrip("/") + "/"
         cutoff = max(commit.committed for commit in repo.commits) - recent_days * 86400
+        period = measure_period(
+            [history_span(_committed(repo), repo.history_cut)], recent_days, since=since
+        )
         for commit in repo.commits:
             if len(commit.parents) > 1:
                 continue
@@ -678,6 +713,7 @@ def _file_stats(
                 touched.append(full)
                 stat = stats[full]
                 stat.commits += 1
+                stat.period = period
                 stat.recent_commits += commit.committed >= cutoff
                 stat.lines += lines
                 stat.last_change = max(stat.last_change, commit.committed)
@@ -705,6 +741,79 @@ def _file_stats(
     return dict(stats), couplings
 
 
+def _committed(repo: _Repo) -> list[int]:
+    return [commit.committed for commit in repo.commits]
+
+
+def _requested_epoch(value: str, *, end: bool) -> int | None:
+    """The requested bound as an epoch; a bare end date includes that whole day."""
+    try:
+        moment = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=UTC)
+    return int(moment.timestamp()) + (86400 if end and len(value) == 10 else 0)
+
+
+def _period_cut(
+    repos: Sequence[_Repo], start: int, now: int, since: str | None, until: str | None
+) -> bool:
+    """True when commits between `start` and `now` may exist that were not read.
+
+    Judged per repository: older commits elsewhere cannot make up for a read cut short here.
+    """
+    if since:
+        first = _requested_epoch(since, end=False)
+        if first is None or first > start:
+            return True
+    if until:
+        last = _requested_epoch(until, end=True)
+        if last is None or last < now:
+            return True
+    return any(
+        repo.history_cut
+        and (not repo.commits or min(commit.committed for commit in repo.commits) > start)
+        for repo in repos
+    )
+
+
+def sample_subjects(
+    commits: Iterable[tuple[int, str]],
+    now: int,
+    *,
+    days: int = WORK_SAMPLE_DAYS,
+    size: int = WORK_SAMPLE_SIZE,
+    truncated: bool = False,
+) -> tuple[list[str], dict[str, Any]]:
+    """Subjects spread evenly over the last `days`, newest first, and what they cover.
+
+    `commits` are (committed epoch, subject) of non-merge commits. Picking at equal steps
+    through the ordered commits gives every day its proportional share. `truncated` says
+    that part of the period was not read.
+    """
+    newest = sorted(commits, key=lambda commit: -commit[0])
+    start = now - days * 86400
+    window = [commit for commit in newest if commit[0] >= start]
+    info: dict[str, Any]
+    if len(window) < WORK_SAMPLE_MINIMUM:
+        chosen = newest[:WORK_SAMPLE_FALLBACK]
+        info = {"window_days": None, "commits_in_window": len(chosen)}
+    else:
+        total = len(window)
+        chosen = window if total <= size else [window[i * total // size] for i in range(size)]
+        info = {
+            "window_days": days,
+            "commits_in_window": total,
+            "history_covers_window": not truncated,
+        }
+    if chosen:
+        info["from"] = _iso(min(stamp for stamp, _ in chosen))[:10]
+        info["to"] = _iso(max(stamp for stamp, _ in chosen))[:10]
+    info["commits_sampled"] = len(chosen)
+    return [subject for _, subject in chosen], info
+
+
 def collect_delivery_insights(
     root: Path,
     repository_paths: Sequence[str],
@@ -717,6 +826,7 @@ def collect_delivery_insights(
     work_mix_exclude: Sequence[str] = (),
 ) -> DeliveryCollection:
     """Collect aggregate working-practice signals for each repository and overall."""
+    from codespyglass.insights.activity_period import activity_periods, history_span
     from codespyglass.insights.work_estimate import build_work_estimate, reviewed_labels
 
     limits = thresholds or default_thresholds()
@@ -727,7 +837,8 @@ def collect_delivery_insights(
         repo.reviewed, repo.reviewed_status = reviewed_labels(
             root if repo.path == "." else root / repo.path
         )
-    stats, couplings = _file_stats(usable, frozenset(source_paths), limits)
+    since_epoch = _requested_epoch(since, end=False) if since else None
+    stats, couplings = _file_stats(usable, frozenset(source_paths), limits, since_epoch)
     report: dict[str, Any] = {
         "version": CONTRACT_VERSION,
         "status": "unavailable"
@@ -745,6 +856,11 @@ def collect_delivery_insights(
             }
             for repo in repos
         ],
+        "activity_periods": activity_periods(
+            [history_span(_committed(repo), repo.history_cut) for repo in repos],
+            limits,
+            since_epoch,
+        ),
         "co_change": couplings[:200],
         "work_mix_estimate": build_work_estimate(usable, work_mix_exclude),
         "limitations": [
@@ -770,8 +886,19 @@ def collect_delivery_insights(
             ),
         ],
     }
-    newest = sorted(
-        (commit for repo in usable for commit in repo.commits if len(commit.parents) < 2),
-        key=lambda commit: -commit.committed,
+    subjects, subject_window = sample_subjects(
+        (
+            (commit.committed, commit.subject)
+            for repo in usable
+            for commit in repo.commits
+            if len(commit.parents) < 2
+        ),
+        stamp,
+        truncated=_period_cut(repos, stamp - WORK_SAMPLE_DAYS * 86400, stamp, since, until),
     )
-    return DeliveryCollection(report, stats, [commit.subject for commit in newest[:300]])
+    firsts = [commit.committed for repo in usable for commit in repo.commits]
+    if subject_window.get("history_covers_window") and firsts:
+        subject_window["history_starts_in_window"] = (
+            min(firsts) - (stamp - WORK_SAMPLE_DAYS * 86400) >= 86400
+        )
+    return DeliveryCollection(report, stats, subjects, subject_window)

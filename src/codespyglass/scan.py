@@ -6,6 +6,7 @@ import inspect
 import json
 import os
 import platform
+import sys
 import uuid
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, replace
@@ -16,7 +17,18 @@ from time import perf_counter
 from typing import Any, ParamSpec, TypeVar, cast
 
 from codespyglass import ai_attribution as ai_attribution_module
+from codespyglass.advisory_exceptions import (
+    ExceptionFile,
+    ExceptionOutcome,
+    annotate_assessments,
+    apply_exceptions,
+    detect_exception_files,
+    exceptions_note,
+    load_exception_file,
+)
+from codespyglass.advisory_fixes import ready_to_apply, with_usage
 from codespyglass.analyzer_reasons import record_reasons
+from codespyglass.analyzers.ai_readiness import analyze_ai_readiness
 from codespyglass.analyzers.application_layers import (
     LayerClassification,
     classify_application_layers,
@@ -46,6 +58,7 @@ from codespyglass.analyzers.package_licenses import (
 )
 from codespyglass.analyzers.process_artifacts import analyze_process_artifacts
 from codespyglass.analyzers.repository import analyze_repository
+from codespyglass.analyzers.secret_corroboration import corroborate, gitleaks_source, host_source
 from codespyglass.analyzers.secret_scan import DEFAULT_HISTORY_COMMITS
 from codespyglass.analyzers.secrets_crypto import (
     ANALYZER_NAMES as SECRETS_CRYPTO_ANALYZERS,
@@ -57,6 +70,7 @@ from codespyglass.analyzers.secrets_crypto import (
 from codespyglass.analyzers.security import analyze_python_security
 from codespyglass.analyzers.tests_docs import analyze_tests_docs, tests_docs_message
 from codespyglass.assessments import build_metric_assessments
+from codespyglass.clone_state import CloneState, clone_notices, detect_clone_states
 from codespyglass.composition_graph import (
     MAX_GRAPH_FILES,
     build_composition_graph,
@@ -109,7 +123,7 @@ from codespyglass.optional_tools import (
     DEFAULT_TOOL_MAX_FILES,
     validate_tool_limits,
 )
-from codespyglass.priorities import build_priority_assessments
+from codespyglass.priorities import build_priority_assessments, refresh_exposed_secrets
 from codespyglass.reachability_tools import relevant_reachability_tools
 from codespyglass.remediation import build_remediation_plan
 from codespyglass.renderers.csv import render_inventory_csv
@@ -135,6 +149,11 @@ from codespyglass.sql_dialect_inference import (
     selection_findings,
 )
 from codespyglass.subprojects import SubprojectDiscovery, discover_subprojects
+from codespyglass.vendored_candidates import (
+    VendoredSuggestions,
+    find_vendored_candidates,
+    folder_decisions,
+)
 
 OUTPUT_FILES = (
     "report.html",
@@ -219,6 +238,15 @@ def _run_isolated(
         return fallback, status, finding
 
 
+def _ai_readiness_message(section: dict[str, Any] | None) -> str:
+    if not section or section.get("score") is None:
+        return "No AI readiness signal had enough evidence to grade."
+    return (
+        f"AI readiness grade {section.get('grade')} ({section.get('score')}/100); "
+        "graded separately from code quality."
+    )
+
+
 def _build_insights(
     root: Path,
     serialized_results: str,
@@ -226,6 +254,7 @@ def _build_insights(
     options: InsightOptions,
     since: str | None,
     until: str | None,
+    clones: Sequence[CloneState] = (),
 ) -> dict[str, Any] | None:
     """Derived insights never fail a scan; a failure is recorded and the report degrades."""
     try:
@@ -236,6 +265,7 @@ def _build_insights(
             options,
             since=since,
             until=until,
+            clones=clones,
         )
     except Exception as exc:  # noqa: BLE001 - isolate optional enrichment from the scan
         return {
@@ -352,6 +382,8 @@ def _dependency_inventory_message(
     skipped_hidden: int,
     skipped_other: int,
     parse_errors: int,
+    unpinned: int = 0,
+    includes_not_followed: int = 0,
     unread: Sequence[str] = (),
 ) -> str | None:
     """Scope statement for the dependency inventory status; `unread` names lockfiles in a
@@ -364,6 +396,11 @@ def _dependency_inventory_message(
         parts.append(
             f"{len(unread)} dependency file(s) not read ({shown}); their packages are not "
             "inventoried."
+        )
+    if includes_not_followed:
+        parts.append(
+            f"{includes_not_followed} requirements include(s) not followed (remote, missing "
+            "or outside the scan scope); their packages are not inventoried."
         )
     if in_scope:
         parts.append(f"{in_scope} manifest(s) in scope.")
@@ -380,6 +417,12 @@ def _dependency_inventory_message(
                 "use --include-hidden to include them)"
             )
         parts.append(detail + ".")
+    if unpinned:
+        parts.append(
+            f"{unpinned} declared requirement(s) name no version (unpinned); they are "
+            "inventoried with an empty version, and advisory and license lookups cannot "
+            "match them to an exact release."
+        )
     return " ".join(parts)
 
 
@@ -485,15 +528,23 @@ def write_scan(
     insight_options: InsightOptions | None = None,
     sibling_links: Sequence[SiblingReportLink] = (),
     vendored: tuple[str, ...] = (),
+    folder_notes: Mapping[str, str] | None = None,
     tool_max_files: int = DEFAULT_TOOL_MAX_FILES,
     tool_max_bytes: int = DEFAULT_TOOL_MAX_BYTES,
     lookup_timeout: int = DEFAULT_LOOKUP_TIMEOUT_SECONDS,
     secret_history_commits: int = DEFAULT_HISTORY_COMMITS,
+    advisory_exceptions: Path | None = None,
+    _inherited_exceptions: tuple[ExceptionFile, ...] = (),
     rework_window_days: int = DEFAULT_REWORK_WINDOW_DAYS,
     folder_choices: FolderChoices | None = None,
     ai_attribution: bool = True,
 ) -> None:
     from codespyglass.sections import normalize_sections
+
+    # Reject an unusable exceptions file before any analysis or report artifact.
+    named_exceptions = (
+        [load_exception_file(advisory_exceptions, root)] if advisory_exceptions is not None else []
+    )
 
     validate_tool_limits(tool_max_files, tool_max_bytes)
 
@@ -543,6 +594,7 @@ def write_scan(
         "secrets_crypto": ("security",),
         "project_license_files": ("licenses",),
         "tests_docs_discovery": ("tests", "documentation"),
+        "ai_readiness": ("ai-readiness",),
         "git_history": ("repository",),
         "process_artifacts": ("repository",),
         "dependency_inventory": ("dependencies", "licenses", "architecture"),
@@ -554,6 +606,7 @@ def write_scan(
         "vulnerability_lookup": ("dependencies", "licenses"),
         "composition_graph": ("composition", "architecture"),
         "external_tools": ("extras",),
+        "vendored_candidates": ("composition", "quality", "repository"),
     }
     not_requested: set[str] = set()
 
@@ -650,12 +703,14 @@ def write_scan(
             scan_kwargs={
                 "excludes": excludes,
                 "vendored": vendored,
+                "folder_notes": folder_notes,
                 "include_hidden": include_hidden,
                 "force": force,
                 "identity_seed": identity_seed,
                 "vulnerability_mode": vulnerability_mode,
                 "osv_scanner": osv_scanner,
                 "lookup_timeout": lookup_timeout,
+                "advisory_exceptions": advisory_exceptions,
                 "include_package_licenses": include_package_licenses,
                 "git_since": git_since,
                 "git_until": git_until,
@@ -742,6 +797,9 @@ def write_scan(
     ]
     if discovered_projects.root_is_git:
         repo_paths.insert(0, ".")
+    clones = detect_clone_states(root, repo_paths) if wanted("repository", "security") else []
+    for notice in clone_notices(clones):
+        print(f"codespyglass: {notice}", file=sys.stderr, flush=True)
     nested_activity = (
         collect_repository_activity(
             root,
@@ -796,6 +854,29 @@ def write_scan(
             if not folder_selection.metric_file(item.path)
             and purpose_kinds(item.path) & {"ci", "infrastructure"}
         ]
+
+    def vendored_suggestions() -> VendoredSuggestions:
+        # Every file is read, so a folder declared vendored (and so unchecked) keeps its
+        # evidence in the report. An undeclared folder that is already unchecked (by
+        # default, a flag or a remembered choice) feeds no code metric and is not listed.
+        found = find_vendored_candidates(
+            root, all_items, repositories=repo_paths, vendored=vendored
+        )
+        if folder_selection is None:
+            return found
+        return replace(
+            found,
+            rows=[
+                row
+                for row in found.rows
+                if row["decision"] != "undecided"
+                or folder_selection.state_for(str(row["path"])).checked
+            ],
+        )
+
+    suggestions, suggestions_error, suggestions_failure = run_selected(
+        "vendored_candidates", vendored_suggestions, VendoredSuggestions()
+    )
     sql_parsed = selected_sections is None or wanted("security", "architecture")
 
     def language_packs() -> tuple[list[SourceAnalysis], list[Finding], SqlDialectSelection]:
@@ -829,6 +910,21 @@ def write_scan(
         ),
     )
     language_results, language_findings, sql_selection = language_bundle
+    ai_readiness, ai_readiness_error, ai_readiness_failure = run_selected(
+        "ai_readiness",
+        # Same folder selection as the other code metrics: CI and infrastructure files
+        # kept from unchecked folders for their language checks do not count here.
+        lambda: analyze_ai_readiness(
+            root,
+            items,
+            [
+                analysis
+                for analysis in language_results
+                if folder_selection is None or folder_selection.metric_file(analysis.path)
+            ],
+        ),
+        cast(dict[str, Any] | None, None),
+    )
     application_layers, layer_error, layer_failure = run_selected(
         "application_layer_context",
         lambda: classify_application_layers(items),
@@ -1007,6 +1103,7 @@ def write_scan(
                 skipped_other += 1
         return in_scope, skipped_hidden, skipped_other
 
+    dependency_notes: list[str] = []
     dependency_result, dependency_failure_status, dependency_failure = run_selected(
         "dependency_inventory",
         lambda: (
@@ -1019,6 +1116,7 @@ def write_scan(
                     exclude_paths=analyzer_excluded_paths,
                     include_hidden=include_hidden,
                     scope_paths=dependency_scope,
+                    notes=dependency_notes,
                 ),
             ),
             count_dependency_manifests(),
@@ -1242,7 +1340,7 @@ def write_scan(
                 include_licenses=include_package_licenses,
                 dependencies=dependencies,
                 **(
-                    {"include_vulnerabilities": wanted("dependencies")}
+                    cast(dict[str, Any], {"include_vulnerabilities": wanted("dependencies")})
                     if selected_sections is not None
                     else {}
                 ),
@@ -1257,22 +1355,60 @@ def write_scan(
         )
     )
     vulnerability_result, vulnerability_error, vulnerability_failure = vulnerability_run
+    exceptions = ExceptionOutcome(vulnerability_result.vulnerabilities)
+    exceptions_error: AnalyzerStatus | None = None
+    exceptions_failure: Finding | None = None
+    if vulnerability_mode is not None and wanted("dependencies"):
+        manifests = {path for item in dependencies for path in item.source_paths}
+        manifests.update(item.source_path for item in dependencies)
+        manifests.update(
+            path for path in dependency_scope or () if path.rpartition("/")[2] == "osv-scanner.toml"
+        )
+        exceptions, exceptions_error, exceptions_failure = _run_isolated(
+            "advisory_exceptions",
+            lambda: apply_exceptions(
+                root,
+                vulnerability_result,
+                [
+                    *named_exceptions,
+                    *_inherited_exceptions,
+                    *detect_exception_files(root, manifests, excludes),
+                ],
+                today=started_at.date(),
+                rescan=lambda config: run_osv_scanner(
+                    root,
+                    executable=osv_scanner,
+                    timeout_seconds=lookup_timeout,
+                    scope_paths=dependency_scope,
+                    mode=vulnerability_mode,
+                    dependencies=dependencies,
+                    config=config,
+                ),
+            ),
+            # A crash may have lost advisories OSV-Scanner left out, so nothing is "clean".
+            replace(exceptions, incomplete=True),
+        )
+        vulnerability_result = replace(vulnerability_result, vulnerabilities=exceptions.open)
+    exceptions_section = exceptions.section
     lookup_seconds = perf_counter() - lookup_started if vulnerability_mode is not None else 0.0
     analyzer_failures = [
         failure
         for failure in (
             inventory_failure,
+            suggestions_failure,
             language_failure,
             repository_failure,
             complexity_failure,
             license_failure,
             tests_docs_failure,
+            ai_readiness_failure,
             git_failure,
             process_failure,
             developer_failure,
             dependency_failure,
             declared_license_failure,
             vulnerability_failure,
+            exceptions_failure,
             security_failure,
             secrets_crypto_failure,
             layer_failure,
@@ -1321,6 +1457,11 @@ def write_scan(
             )
             + (f" {vulnerability_result.message}" if vulnerability_result.message else "")
         )
+    if exceptions_section is not None:
+        exception_notes = [exceptions_note(exceptions_section), *exceptions_section["notes"]]
+        vulnerability_message = " ".join(
+            note for note in (vulnerability_message, *exception_notes) if note
+        )
     analyzers = [
         inventory_error
         or AnalyzerStatus(
@@ -1333,6 +1474,12 @@ def write_scan(
                 else f"{len(items)} file(s) inventoried."
             ),
         ),
+        suggestions_error
+        or AnalyzerStatus(
+            name="vendored_candidates",
+            status="partial" if suggestions.notes else "completed",
+            message=suggestions.message(),
+        ),
         repository_error or AnalyzerStatus(name="repository_hygiene", status="completed"),
         license_error or AnalyzerStatus(name="project_license_files", status="completed"),
         tests_docs_error
@@ -1340,6 +1487,12 @@ def write_scan(
             name="tests_docs_discovery",
             status=tests_docs_status,
             message=tests_docs_message(tests_docs_findings),
+        ),
+        ai_readiness_error
+        or AnalyzerStatus(
+            name="ai_readiness",
+            status="completed",
+            message=_ai_readiness_message(ai_readiness),
         ),
         git_error
         or AnalyzerStatus(
@@ -1415,13 +1568,17 @@ def write_scan(
         or AnalyzerStatus(
             name="dependency_inventory",
             status=(
-                "partial" if dependency_errors else ("completed" if manifest_count else "skipped")
+                "partial"
+                if dependency_errors or dependency_notes
+                else ("completed" if manifest_count else "skipped")
             ),
             message=_dependency_inventory_message(
                 manifest_count,
                 manifests_skipped_hidden,
                 manifests_skipped_other,
                 len(dependency_errors),
+                sum(item.version_kind == "unpinned" for item in dependencies),
+                len(dependency_notes),
                 [split[0] for error in dependency_errors if (split := unread_split(error))],
             ),
         ),
@@ -1430,7 +1587,8 @@ def write_scan(
             name="vulnerability_lookup",
             status=(
                 "partial"
-                if vulnerability_mode == "offline" and vulnerability_result.status == "completed"
+                if vulnerability_result.status == "completed"
+                and (vulnerability_mode == "offline" or exceptions.incomplete)
                 else vulnerability_result.status
             ),
             message=vulnerability_message,
@@ -1508,6 +1666,7 @@ def write_scan(
         if include_hidden
         else sum(admitted_by_convention(item.path) for item in all_items),
         conventional_ci_files_excluded=excluded_ci_files,
+        folder_decisions=folder_decisions(vendored, excludes, suggestions.rows, folder_notes or {}),
     )
     analyzers.extend(
         analyzer_statuses(
@@ -1522,6 +1681,8 @@ def write_scan(
         )
     if language_error is not None:
         analyzers.append(language_error)
+    if exceptions_error is not None:
+        analyzers.append(exceptions_error)
     present_statuses = {analyzer.name for analyzer in analyzers}
     analyzers = [
         AnalyzerStatus(analyzer.name, "skipped", "Not requested for this scan.")
@@ -1549,6 +1710,8 @@ def write_scan(
         language_analysis=language_results,
         secrets_crypto=secrets_crypto.section,
     )
+    if exceptions_section is not None:
+        priority_assessments = annotate_assessments(priority_assessments, exceptions_section)
     if selected_sections is not None:
         metric_assessments = [
             assessment
@@ -1615,6 +1778,30 @@ def write_scan(
                         confidence="unknown",
                         examples=[],
                     )
+    from codespyglass.vendored_trees import build_vendored_trees
+
+    vendored_trees, trees_error, trees_failure = run_selected(
+        "vendored_trees",
+        lambda: build_vendored_trees(
+            root,
+            # Every inventoried file: a tree left unchecked by the folder selection is still
+            # counted, and says so, rather than reading as an empty tree (issues #126, #161).
+            all_items,
+            vulnerabilities=vulnerability_result.vulnerabilities,
+            findings=findings,
+            analyzers=analyzers,
+            declared_licences=declared_package_licenses,
+            secrets_crypto=secrets_crypto.section,
+            advisory_status=vulnerability_result.status,
+            in_code_metrics=folder_selection.metric_file if folder_selection is not None else None,
+        ),
+        None,
+    )
+    project_structure["vendored_trees"] = vendored_trees
+    if trees_error is not None:
+        analyzers.append(trees_error)
+    if trees_failure is not None:
+        findings.append(trees_failure)
     composition_graph, graph_error, graph_failure = run_selected(
         "composition_graph",
         lambda: build_composition_graph(
@@ -1703,6 +1890,10 @@ def write_scan(
         if external_failure:
             findings.append(external_failure)
     optional_seconds = perf_counter() - optional_started if external_tools else 0.0
+    gitleaks = gitleaks_source(external_runs)
+    if gitleaks is not None:
+        corroborate(secrets_crypto.section, [gitleaks])
+        priority_assessments = refresh_exposed_secrets(priority_assessments, secrets_crypto.section)
     prepared_by_id = {
         str(item.get("id")): item
         for item in external_tool_preparations
@@ -1784,6 +1975,7 @@ def write_scan(
         analyzers=analyzers,
         dependencies=dependencies,
         vulnerabilities=vulnerability_result.vulnerabilities,
+        advisory_exceptions=exceptions_section,
         package_licenses=vulnerability_result.licenses,
         package_license_missing=vulnerability_result.license_missing,
         declared_package_licenses=declared_package_licenses,
@@ -1802,6 +1994,8 @@ def write_scan(
         scan_timing=scan_timing,
         run_contact=run_contact,
         secrets_crypto=secrets_crypto.section,
+        vendored_candidates=suggestions.rows,
+        ai_readiness=ai_readiness,
     )
     folder_selection_data: dict[str, Any] | None = None
     if folder_selection is not None:
@@ -1819,13 +2013,36 @@ def write_scan(
         insight_options or InsightOptions(delivery=analysis_profile != "minimal"),
         git_since,
         git_until,
+        clones,
     )
     dependency_usage: dict[str, Any] | None = None
     if insights is not None:
         enriched = json.loads(serialized_results)
         dependency_usage = insights.pop("dependency_usage", None)
         enriched["insights"] = insights
+        host = host_source(insights.get("hosted"))
+        if host is not None:  # the same comparison the brief was built from
+            corroborate(secrets_crypto.section, [host])
+            priority_assessments = refresh_exposed_secrets(
+                priority_assessments, secrets_crypto.section
+            )
+            enriched["secrets_crypto_review"] = secrets_crypto.section
+            enriched["priority_assessments"] = [asdict(item) for item in priority_assessments]
         if dependency_usage is not None:
+            vulnerability_result = replace(
+                vulnerability_result,
+                vulnerabilities=with_usage(vulnerability_result.vulnerabilities, dependency_usage),
+            )
+            enriched["vulnerabilities"] = [
+                item.to_dict() for item in vulnerability_result.vulnerabilities
+            ]
+            ready = ready_to_apply(
+                vulnerability_result.vulnerabilities,
+                dependency_usage,
+                (item.path for item in items),
+            )
+            if ready is not None:
+                dependency_usage["ready_to_apply"] = ready
             enriched["dependency_usage_contract_version"] = dependency_usage.get("version")
             enriched["dependency_usage"] = dependency_usage
             if enriched.get("remediation_plan") is not None:
@@ -1852,6 +2069,7 @@ def write_scan(
                 findings=findings,
                 dependencies=dependencies,
                 vulnerabilities=vulnerability_result.vulnerabilities,
+                advisory_exceptions=exceptions_section,
                 analyzers=analyzers,
                 package_licenses=vulnerability_result.licenses,
                 declared_package_licenses=declared_package_licenses,
@@ -1873,6 +2091,7 @@ def write_scan(
                 insights=insights,
                 sibling_links=sibling_links,
                 dependency_usage=dependency_usage,
+                vendored_candidates=suggestions.rows,
             ),
             False,
         ),
@@ -1887,6 +2106,7 @@ def write_scan(
                 findings=findings,
                 dependencies=dependencies,
                 vulnerabilities=vulnerability_result.vulnerabilities,
+                advisory_exceptions=exceptions_section,
                 analyzers=analyzers,
                 package_licenses=vulnerability_result.licenses,
                 declared_package_licenses=declared_package_licenses,
@@ -1904,12 +2124,14 @@ def write_scan(
                 work_mix_estimate=((insights or {}).get("delivery") or {}).get("work_mix_estimate"),
                 insights=insights,
                 secrets_crypto=secrets_crypto.section,
+                vendored_candidates=suggestions.rows,
+                ai_readiness=ai_readiness,
                 folder_selection=folder_selection_data,
                 ai_attribution=ai_attribution_data,
             ),
             False,
         ),
-        output / "findings.md": (render_findings_report(root_label, findings), False),
+        output / "findings.md": (render_findings_report(root_label, findings, analyzers), False),
         output / "files.csv": (render_inventory_csv(items), False),
         output / "results.json": (serialized_results, False),
     }

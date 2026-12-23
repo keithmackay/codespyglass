@@ -7,7 +7,7 @@ Results written before the product rename (2026-12-18) carry `codescan_version` 
 - `report.html`: self-contained offline reader report organized as **1. Composition; 2. Analysis; 3. What is missing**. System/project/language composition and LOC percentages appear before five-point metric priorities. Grades 1–3 show the observed problem, next action and drilldown; grades 4–5 and supporting technical records start collapsed; information gaps are collected in the third section. Metric details include conditional improvement targets, five criteria, coverage and at most ten path/measurement/package examples. Metric ratings are not blended into a score; the opening brief's area grades and overall grade are a separate heuristic roll-up (see [EXECUTIVE_BRIEF.md](EXECUTIVE_BRIEF.md)). The main page keeps selected component datasets and nearby metric/finding detail. Its top navigation uses existing five-point rating colors for the most urgent rated metric in each supported section; descriptive/unrated sections are grey. Complete data exploration is on the linked evidence page. The static priority overview remains readable with JavaScript disabled.
 - `evidence.html`: self-contained offline complete evidence browser, embedding the exact normalized JSON with search, filters, paging, structured details, local JSON loading/reset and downloads. Main-report dataset links can select a section/filter through a safe encoded URL fragment. No sibling JSON fetch or external assets are required; Assessment and Action plan links return to the report bundle.
 - `report.md`: starts, right after its header, with the executive brief built from the same `insights.brief` data as `report.html` (overall grade and verdict with the unmeasured-areas caveat, the eight-area scorecard table, What is good, Biggest risks, Fix in this order with why, how, at most five start-here examples and an evidence link, each area's Best practices steps with Now and Best practices lines (Code health and Dependencies show a dash instead of a grade and list last), and what the scan did not measure, including hosted evidence not collected and why); when no brief exists it says the brief is unavailable and why. Evidence links go to the matching metric section in `report.md`, otherwise to `report.html`. The rest is a text presentation of the same three-part flow, with system/project/language composition first, priorities and language-specific metric rows second, and missing evidence third; supporting findings, scope/profile, per-artifact coverage, dependency/advisory/license summaries, analyzer outcomes and limitations follow. It preserves grade labels and ungraded evidence gaps without deriving a separate score. It stays a readable summary on large repositories: each finding lists at most its first 20 evidence records (the order `report.html` shows them) with a count and link for the rest, priority examples are bounded the same way, and advisory and licence tables show at most 200 rows with a count and pointer to `evidence.html` and `results.json`.
-- `findings.md`: every finding with its complete evidence list, grouped by category, with an anchor per finding that `report.md` links to. It can be large; `results.json` holds the same evidence as structured data.
+- `findings.md`: every finding with its complete evidence list, grouped by category, with an anchor per finding that `report.md` links to. It ends with an "Analyzers with incomplete results" list naming each partial or failed analyzer and its reason, so a finding that could not be produced is not silently missing. It can be large; `results.json` holds the same evidence as structured data.
 - `files.csv`: original columns `path`, `language`, `loc`, `blank_lines`, `bytes`, and `is_binary`, followed by additive `file_format`, `file_category`, `file_category_label` and `classification_basis`, sorted by relative path.
 - `results.json`: normalized evidence with outer `schema_version: "1.0"`, scan ID/version, UTC timestamps, root label, scope/profile, analyzer statuses, findings, dependency/advisory/license records, application-layer classifications and file inventory. It retains legacy score-free `metric_assessments` plus their independent `metric_assessment_contract_version: "1.0"`, and adds `priority_assessments` with separate `priority_assessment_contract_version: "1.0"`. It also adds `project_structure_contract_version: "1.0"`, `project_structure` and `repository_activity`. These independently scoped priority, project/activity and language contracts are described below. Application-layer records retain relative paths, classifier/rule IDs, confidence and basis. Scope records user excludes, in-root output exclusion and sensitive developer-mapping exclusion. Vulnerabilities preserve supplied affected-range events, fixed versions and advisory timestamps, and expose validated CVE IDs and canonical overview links as described below.
 - `developer-identities.enc.json` (standard scan): authenticated encrypted mapping from pseudonymous developer IDs to canonical names/emails, exact author aliases, aggregate activity, and UTC yearly activity. Names/emails do not appear in the Markdown/JSON report. `--minimal` and `--no-developer-tracking` omit it.
@@ -25,6 +25,29 @@ Every analyzer status that is `partial` or `skipped` carries a specific `message
 Vulnerability results are absent when scanning is disabled or incomplete; check analyzer status to distinguish those cases from a completed scan with no findings. Online OSV and package-license checks are enabled by default for the standard CLI profile; use `--minimal` to omit them.
 
 Dependency records include `source_path` for a primary manifest and `source_paths` for all manifests that contributed the same ecosystem/package/version/version-kind record.
+
+## Advisory exceptions contract 1.0
+
+Optional top-level `advisory_exceptions` is present only when the repository or
+`--advisory-exceptions` supplies a record of accepted advisories. `vulnerabilities`
+and every count and grade then hold open matches only. The object contains
+`contract_version`, `checked_on` (the UTC date re-check dates were compared with),
+`files` (path, format, folder covered, number of exceptions, read error),
+`open_count` and `accepted_count` (distinct package-version/advisory pairs, aliases
+counted once), and these lists:
+
+- `accepted`: the match, its `exception` (`advisory_ids`, `package`, `reason`,
+  `recheck_on`, `source`), any `also_recorded` exceptions that accept it too, and the
+  full `vulnerabilities` records it removed.
+- `not_applied`: an exception with `status` (`lapsed`, `no_reason`, `unusable` or
+  `outside_folder`), a `detail` sentence and the `matches` it named.
+- `stale` and `not_checked`: exceptions that matched nothing in a completed lookup,
+  or that an incomplete lookup could not check.
+- `notes`: limits of this run, such as advisories hidden by other scanner settings.
+
+With `--report-layout subprojects`, `collection.json` has an `advisory_exceptions`
+object without counts or `accepted`; its lists hold the repository-wide exceptions
+that no project report could match.
 
 ## Run contact metadata
 
@@ -194,9 +217,10 @@ paths, names and source evidence. Catalog-asserted public libraries, exact
 versions, dated references and existing critical/high CVE matches require a
 separate explicit selection. See the [complete field contract and exclusions](BENCHMARK_PREVIEW.md).
 
-## File classification contract 1.0
+## File classification contract 1.1
 
-`category_classifier` identifies `codespyglass.file-classification` version `1.0`, its
+`category_classifier` identifies `codespyglass.file-classification` version `1.1`
+(1.1 adds the `test_fixture` category; 1.0 results have none), its
 filename/path method and limitations. Every file retains its original measured
 `language` and adds `file_format`, `file_category`, `file_category_label` and
 `classification_basis`. Format recognition is independent of analyzer support;
@@ -205,7 +229,13 @@ that their behavior was analyzed.
 
 Exclusive category IDs are `source_code`, `configuration_data`,
 `dependency_metadata`, `documentation`, `generated_build`, `third_party`,
-`assets_binary` and `unknown`. Categories use reviewed filename/path/binary-flag
+`test_fixture`, `assets_binary` and `unknown`. `test_fixture` holds every file under
+a `testdata/`, `test_data/` or `test-data/` folder (the Go convention for test input);
+like generated and third-party files, these are not judged as the team's code
+(`counts_as_team_code`), so they stay out of complexity, nesting, parse-coverage,
+source security-rule, test/documentation evidence, developer-activity and
+AI-attribution code totals. Their raw records stay in `files`, and their `code_origin`
+is still `team`. Categories use reviewed filename/path/binary-flag
 rules, not verified authorship or runtime use. The classifier never reads source
 contents. Raw file/LOC/byte totals are preserved, including zero-line binaries.
 
@@ -226,6 +256,12 @@ complete and unaggregated. A displayed Other group is not the `unknown` category
 The complete evidence browser filters inventory by category and lists largest
 files first. Older imported JSON remains readable with explicit missing
 classification labels rather than being reclassified as genuine unknowns.
+
+## Suggested and declared vendored folders
+
+`vendored_candidates` is a list of folders that look like upstream copies, largest first. Each row has `path`, `pattern` (a glob for exactly that folder), `files`, `loc`, `share_of_lines` (a fraction of all inventoried non-blank lines, or null), `confidence` (`high`, `medium`, `low`), `decision` (`undecided` or `declared_vendored`) and `signals` (`id`, `label`, `strong`, `detail`, `path`). It is a suggestion: file categories and origins do not depend on it. The `vendored_candidates` analyzer status says whether the check was complete or skipped, so an empty list alone is not a "none found" result.
+
+`scope.folder_decisions` lists each declared `--vendored` and `--exclude` pattern with `decision` (`vendored` or `excluded`) and `reason`: where the choice came from and, for vendored folders, the supporting evidence. Excluded folders are not read, so only guided setup can state evidence for them. Both fields are additive within `schema_version: "1.0"`.
 
 ## Nested project artifacts
 
@@ -352,14 +388,37 @@ Each vulnerability record retains `advisory_id`, `aliases`, ecosystem/package/ve
 | Field | Shape | Meaning |
 |---|---|---|
 | `cve_ids` | Array of strings | Unique, sorted uppercase CVE identifiers derived from the primary advisory ID and aliases. |
+| `severity_advisory_id` | String or null | The alias record the severity, score and vector came from when the advisory carries none of its own. Null when the advisory is self-rated or unrated (`severity` is null). |
 | `cve_overviews` | Array of `{id, url, source}` | A canonical NVD overview for each CVE; `source` is `"NVD"` and the URL is `https://nvd.nist.gov/vuln/detail/CVE-…`. |
 | `cve_status` | `"available"` or `"not_supplied"` | Whether the source advisory supplies at least one valid CVE identifier. |
 | `advisory_url` | String or null | A canonical page for the primary CVE, GHSA or supported OSV identifier. |
+| `fixed_version` | String or null | The release that ends the affected range holding the installed version, for this package; null unless `fix_status` is `fixed`. `fixed_versions` still lists every fixed version the advisory publishes, for all its packages and release lines. |
+| `fix_status` | `"fixed"`, `"none"` or `"unknown"` | `none`: the range holding the installed version is left open by the publisher. `unknown`: no usable range, only a last affected version, or versions CodeSpyglass does not order. |
+| `bump_kind` | `"patch"`, `"minor"`, `"major"` or null | The first of the three version numbers that differs between the installed and fixed version. |
+| `direct` | Boolean or null | From lockfile edges in `dependency_usage`: true for a direct dependency, false for a transitive one, null when not determined (including accepted advisories under `advisory_exceptions`). |
+| `first_party_import` | `"production"`, `"test_or_tooling"`, `"not_found"` or null | Inferred from import statements. `not_found` is not proof the package is unused; null when imports were not read for that ecosystem. |
 | `origin` | `"first_party"` or `"vendored"` | `vendored` when the source lockfile is in a vendored folder (declared with `--vendored` or a conventional third-party folder such as `third_party/`); a match also found in a first-party lockfile stays `first_party`. |
 | `code_origin` | `"team"`, `"vendored"`, `"generated"` or `"unknown"` | The shared path classifier's label for the source lockfile (the same classifier as file categories and team-code scoping). `unknown` when no lockfile path was supplied or the path is outside the bounded rules; it is never assumed to be team code. Metadata only: every origin counts in the totals and grades. |
 | `code_origin_reason` | String or null | The classifier's reason, for example "Conventional third-party dependency directory." or "Declared vendored path (--vendored)." |
+| `other_source_paths` | List of strings | Other lockfiles in scope with the same package version and advisory. The match is recorded and counted once, under `source_path`. |
 
 Dependency records carry the same additive `origin` field (`vendored` only when no source manifest is in team or unknown-origin code and at least one is vendored). Lockfiles in vendored and generated folders are in the dependency and advisory scope; only `--exclude`, hidden-folder rules, default-ignored folders and the scan's own output leave a manifest out. The top-level `vulnerability_origin_counts` object gives `{first_party, vendored}` record counts, `vulnerability_code_origin_counts` gives `{team, vendored, generated, unknown}` counts of the same records, and `scope.vendored_patterns` lists the declared globs. These are additive within `schema_version: "1.0"`; records written before them have no `origin` and mean first-party, and records without `code_origin` predate the label.
+
+`project_structure.vendored_trees` (`contract_version: "1.0"`) splits the vendored figures by upstream tree. A tree is a folder matched by a `--vendored` glob (the most specific glob owns a path), or a folder directly under a conventional third-party folder such as `third_party/`. `node_modules/` is one tree, and so is a `vendor/` folder laid out by host name.
+
+| Field | Meaning |
+|---|---|
+| `trees[]` | One row per tree: `id`, `path`, `detection` (`declared` or `conventional`), `rule`, `files`, `loc`, `lines`, `advisories` by severity, `advisories_shared`, `secrets`, `cryptography`, `other_findings`, `code_metrics`, `licence`, `upstream` and `details` (at most `detail_row_limit` rows of each kind). |
+| `trees[].files`, `loc`, `lines` | Every inventoried file of the tree, including folders unchecked in the [folder selection](#folder-selection-contract-10). Vendored folders are unchecked by default, so these files are usually not in the top-level `files` inventory. |
+| `trees[].code_metrics` | Whether the folder selection kept the tree in the code metrics: `included`, `left_out` or `partly_left_out`. Null when no folder selection ran or no file of the tree is inventoried. Advisories, licences, secrets and cryptography cover a tree whichever it is; the reports show `other_findings` of a left-out tree as "Not reviewed: folder unchecked". |
+| `trees[].advisories_shared` | Matches in this tree that are counted under another lockfile. They are not part of `advisories`, so rows never count a match twice. |
+| `trees[].upstream` | What the tree states about its origin: `project` (`host/owner/name`) and `pin`, each with its source (`marker_file`, `submodule` or `manifest`) and path. Null when nothing is recorded. Not checked against the upstream project. |
+| `trees[].licence` | Licence files nearest the tree root, each with a recognized identifier or null, and licences `declared` in the manifests nearest the root (null when manifests were not checked). Null when no file of the tree is in the inventory, so nothing was read. |
+| `partial_checks` | Checks that ran but did not finish (`advisories`, `secrets`, `cryptography`); their counts may be too low. |
+| `combined` | The vendored totals for the whole scan. `combined.files_left_out` counts the files of trees the folder selection left out of the code metrics (null when no folder selection ran). |
+| `not_attributed` | Secret and cryptography matches in `combined` with no row, because `secrets_crypto_review` keeps a limited number of rows. |
+
+A count is null when its check did not run, or when the advisory lookup failed without returning a match. `other_findings` is null when nothing is recorded: source security and code quality checks do not review vendored code, so that is not a clean result. Generated files inside a vendored tree keep their `generated` label and are not counted in these rows. `vendored_trees` is null when the breakdown itself failed.
 
 ## Folder selection contract 1.0
 
@@ -371,9 +430,21 @@ Dependency records carry the same additive `origin` field (`vendored` only when 
 
 ## Secret and cryptography review origins
 
-The `secrets_crypto_review` block ([schema](../schemas/secrets-crypto-review-v1.schema.json), `secrets_crypto_review_contract_version: "1.1"`) reviews every origin. Each secret row and cryptography row carries `path` (relative), `line` (the starting line: the first line of a multi-line match such as a PEM block; lines are counted on `\n` only, as Git does), `origin` (`team`, `vendored`, `generated` or `unknown`) and `origin_reason` (the classifier's reason). Key and certificate file rows carry the same two fields. `secrets.counts.by_origin`, `secrets.counts.live_looking_by_origin`, `cryptography.counts.by_origin` and `cryptography.counts.weak_outside_tests_by_origin` are complete per-origin totals even when the row lists are capped (500 secret and 1,000 cryptography rows); a capped list keeps at least five rows of every origin present. `remediation_by_origin` gives the vendored and generated hints. `secrets.working_tree.ignored_folders` reports `{state, files, message}` for committed files in default-ignored folders (`vendor/`, `node_modules/`, `dist/`, `build/` and so on) that the file inventory skips but this review reads; `state` is `completed`, `not_repository`, `timed_out` or `failed`, and the last two make the working-tree and cryptography results partial. Contract 1.0 results have none of these fields.
+The `secrets_crypto_review` block ([schema](../schemas/secrets-crypto-review-v1.schema.json), `secrets_crypto_review_contract_version: "1.5"`) reviews every origin. Each secret row and cryptography row carries `path` (relative), `line` (the starting line: the first line of a multi-line match such as a PEM block; lines are counted on `\n` only, as Git does), `origin` (`team`, `vendored`, `generated` or `unknown`) and `origin_reason` (the classifier's reason). Key and certificate file rows carry the same two fields. `secrets.counts.by_origin`, `secrets.counts.live_looking_by_origin`, `cryptography.counts.by_origin` and `cryptography.counts.weak_outside_tests_by_origin` are complete per-origin totals even when the row lists are capped (500 secret and 1,000 cryptography rows); a capped list keeps at least five rows of every origin present. `remediation_by_origin` gives the vendored and generated hints. `secrets.working_tree.ignored_folders` reports `{state, files, message}` for committed files in default-ignored folders (`vendor/`, `node_modules/`, `dist/`, `build/` and so on) that the file inventory skips but this review reads; `state` is `completed`, `not_repository`, `timed_out` or `failed`, and the last two make the working-tree and cryptography results partial. Contract 1.0 results have none of these fields. Contract 1.2 adds `secret_name` to each secret row (the value reads as an identifier or the name of a secret kept elsewhere, so it is not `live_looking`), `secrets.counts.secret_name` (such rows outside test and example paths, no longer part of `placeholder_or_test`) and `secrets.remediation.secret_name`.
+
+Contract 1.3 changes what `live_looking` means: it is true only for `assessment` `credential`, which needs evidence in the value. Each secret row is now one credential and adds `assessment` (`credential`, `development_default`, `named_like_secret`, `test_or_example`, `placeholder`), `basis` (`provider_format`, `key_block`, `connection_password`, `random_value`, `name_only`), `exposure` (`local`, `internal`, `public` or null; connection passwords only), `corroborated_by`, `location_count` and `locations` (at most 20 of `{path, line, source, commit, assessment, origin}`). The counts are per credential, with `locations` as the number of places, and add `live_looking_random`, `named_like_secret` and `development_default`. `secrets.corroboration` lists each other source with `status`, `reported`, `matched` and, for GitHub, `push_protection`. Contract 1.4 adds `upstream_example` to each secret row: a confirmed pattern found only in vendored code. Contract 1.5 adds the counts `credential_by_origin` (provider formats and private keys), `connection_public` and `connection_internal`, and the remediation texts `connection_password` and `random_value`.
 
 CVE recognition uses an exact, case-insensitive ASCII `CVE-[0-9]{4}-[0-9]{4,}` match. Original IDs and aliases remain unchanged. A malformed value cannot become a clickable URL. An advisory without a CVE has empty CVE arrays and `cve_status: "not_supplied"`; it is not omitted or assigned an invented CVE. Its supported advisory page remains a fallback where available. Critical-first reader views keep the affected package version, overview link, supplied description, fixed-version evidence and source manifest together. Overview URLs are derived from validated identifier syntax; building a URL does not fetch the page or verify its publication status. A match does not establish reachability or deployed exposure.
+
+## What was examined
+
+`insights.examined` holds the rows of the report's **What was examined** table: `version`, `clone_notices` (text naming shallow or partial clones and the sections they limit) and `rows`. Each row has `id`, `analysis`, `unit`, `areas` (the brief areas it feeds), `examined` and `total` (each nullable; `total` is `null` when unknown and never below `examined`), `status` (`complete` or `partial`), `skipped` (what was left out and why) and `widen` (the option that would cover more, or `null`). `insights.brief.areas[].partial_rows` lists the ids of the partial rows behind a graded area; ungraded areas have none.
+
+## AI readiness contract 1.0
+
+The `ai_readiness` block (`ai_readiness_contract_version: "1.0"`) is written when the `ai-readiness` section runs, and is absent otherwise. It rates how easy the repository is for AI coding agents to work in. It is graded separately from the code-quality grades and priorities, and does not change them. `score` is 0 to 100 and `grade` is A to F (`grade_scale` gives the cut-offs); both are null when no signal could be assessed. `signals` lists eight weighted rows: `agent_guidance`, `file_size`, `function_size`, `directory_layout`, `module_docs`, `tests`, `deterministic_setup` and `guard_rails`. Each row has `id`, `label`, `weight`, `status` (`met`, `partial`, `not_met` or `not_assessed`), `points` (null when not assessed), `measurement`, `threshold` and `actions`. A signal that is not assessed is left out of the score's denominator. `function_size` reads the parsed functions that the code-quality section produces, so it is not assessed when that section does not run. `improvements` ranks every action by `points_available`, the points its signal is missing. `not_measured` names the proposed signals this version does not compute. `excluded_files` counts generated, build-output and vendored files left out of the size, layout and test signals. The signals read the same files as the other code metrics: files in folders unchecked in the pre-flight folder selection (see `folder_selection`) are left out, and repository-level checks (root guides, CI, hooks, lockfiles) still look at the repository root.
+
+The analyzer reads only agent-guide files (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.cursorrules`, `.windsurfrules`, `.github/copilot-instructions.md`), top-level README and CONTRIBUTING files, `pyproject.toml` and `package.json`, each capped at 512 KiB. It records checks passed, counts, paths and thresholds. No text from those files is copied into the result, except backticked paths that an agent guide names and that do not exist in the repository. Token counts are estimated as bytes / 4.
 
 ## Embedded evidence browser
 
@@ -399,11 +470,13 @@ The additive `language_analysis` object contains `contract_version`, `metric_pro
 
 Each file has relative `path`, language ID, `status`, `parser`, `parser_version`, `functions`, `security`, and nullable `reason`. Callable records have numeric `line`, `end_line`, `cyclomatic`, `nesting`; inclusive physical length is derived from the span. Security records have only `rule_id` and numeric `line`. There are no source excerpts/identifiers. Unavailable arrays are null; completed empty arrays represent measured zero. Summary fields are language/name/status, `files_total`, `files_analyzed`, `functions`, `hotspots`, `security_candidates`; absent languages are skipped with null totals. Coverage is in-scope parsed/candidate files, not runtime coverage. Rules differ by language, so security totals are not comparable risk scores. [Metric definitions](METRIC_STANDARDS.md#language-pack-syntax-profile-v1) identify the exact formulas, output mapping and limitations.
 
-## Language analysis contract 2.0 (current)
+## Language analysis contract 2.0 and 2.1 (current)
 
 The independently versioned `language_analysis` block is now 2.0 and supersedes the v1-only block description above. The outer result schema remains 1.0. `metric_profile` is `per-pack-capabilities-v2`; `metric_profiles` catalogs the three profiles; every file carries its own `metric_profile`, optional SQL `dialect` with `dialect_basis` (`explicit` or `inferred`), boolean `parsed`, normalized `metrics` list, `source_origin`, nullable `source_origin_reason`, nullable `parse_status` (`clean`, `recovered`, `not_measured`, `deadline` or `unparsed`), `unparsed_regions` and nullable `first_unparsed_line` ([parse status](LANGUAGE_BUNDLE_SPEC.md#parse-status-and-recovered-files)).
 
-Each metric is `{metric_id,status,value,unit,reason,line}`. Status is completed/partial/failed/unsupported/not_applicable, value is a nonnegative integer or null, and unavailable/partial states require reasons. Callable raw records remain for fully supported imperative profiles; they are null when their fields cannot represent metric applicability safely. SQL/infrastructure use normalized query/schema/resource measurements. Historical Python-only findings/assessments remain separate.
+Each metric is `{metric_id,status,value,unit,reason,line}`. Status is completed/partial/failed/unsupported/not_applicable, value is a nonnegative integer or null, and unavailable/partial states require reasons. Callable raw records remain for fully supported imperative profiles; they are null when their fields cannot represent metric applicability safely.
+
+Contract 2.1 (current) writes each per-callable metric (`complexity.cyclomatic.syntax`, `complexity.function.physical_lines`, `complexity.nesting.syntax`) once per file instead of once per callable, because the per-callable copies repeated `functions[]` exactly and made up most of `results.json` and `evidence.html` on large repositories. That one record is the file's largest value with the `line` of that callable, plus `aggregation: "max"` and `callables` (the number of callables measured). A file whose per-callable values were all collapsed this way carries `per_callable_values: "functions"`; every callable's own values are in its `functions` list (`cyclomatic`, `nesting`, and `end_line - line + 1` for length). A metric that is unavailable, not applicable or partial keeps its records unchanged. The block's `file_metrics_per_callable` text states the same rule. SQL/infrastructure use normalized query/schema/resource measurements. Historical Python-only findings/assessments remain separate.
 
 Summary rows add capabilities, per-metric summaries, `files_completed`, `files_recovered` and `files_not_measured` alongside parsed `files_analyzed`. Per-metric counts aggregate by sum; callable complexity/span/nesting by labeled max. Every metric has `files_measured`, `files_applicable`, `files_total`; N/A files are excluded from applicability, partial numbers describe measured subsets only, and absent input has `not_assessed` state with null values. Scope adds `sql_dialect`, ordered `sql_dialect_overrides` and `c_header_language`, plus `sql_dialect_basis` (`explicit`, `inferred`, `ambiguous`, `unselected` or `not_applicable`), `sql_dialect_evidence` (the signals an inferred dialect rests on, or each candidate's signals when ambiguous) and `sql_dialect_candidates` (`[dialect, score]` pairs, highest first). See [CLI](CLI.md) for the inference rules. [The current contract](CAPABILITY_PROFILES.md) defines the exact states and formulas.
 

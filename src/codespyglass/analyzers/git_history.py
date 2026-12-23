@@ -22,10 +22,15 @@ from codespyglass.models import Evidence, Finding
 HISTORY_COMMIT_LIMIT = 10_000
 _SUMMARY = re.compile(r"(\d+) commits; observed date range (\S+) to (\S+);")
 GIT_TIMEOUT_SECONDS = 20
+# The history read itself gets the same per-read budget as repository and developer
+# activity, so a large repository is not "unread" here while those sections read it.
+HISTORY_TIMEOUT_SECONDS = 60.0
 HistoryState = Literal["completed", "partial", "skipped"]
 
 
-def _git(root: Path, *args: str) -> subprocess.CompletedProcess[str]:
+def _git(
+    root: Path, *args: str, timeout: float = GIT_TIMEOUT_SECONDS
+) -> subprocess.CompletedProcess[str]:
     # Local-only: never let a partial clone fetch missing objects or prompt for credentials.
     environment = os.environ | {"GIT_NO_LAZY_FETCH": "1", "GIT_TERMINAL_PROMPT": "0"}
     return subprocess.run(
@@ -35,7 +40,7 @@ def _git(root: Path, *args: str) -> subprocess.CompletedProcess[str]:
         text=True,
         encoding="utf-8",
         errors="replace",
-        timeout=GIT_TIMEOUT_SECONDS,
+        timeout=timeout,
         env=environment,
     )
 
@@ -87,22 +92,24 @@ def analyze_git_history_detail(
             "--format=%an%x1f%ae%x1f%cI",
             "--numstat",
         )
-        history = _git(root, *log_args)
+        history = _git(root, *log_args, timeout=HISTORY_TIMEOUT_SECONDS)
         partial_clone = bool(history.returncode) and is_partial_clone(
             lambda *args: _git(root, *args)
         )
         if partial_clone:
-            history = _git(root, *raw_fallback_args(log_args))
+            history = _git(root, *raw_fallback_args(log_args), timeout=HISTORY_TIMEOUT_SECONDS)
         shallow = _git(root, "rev-parse", "--is-shallow-repository")
     except OSError:
         return [], "partial", "Git could not be started, so local history was not read."
-    except subprocess.TimeoutExpired:
+    except subprocess.TimeoutExpired as error:
+        seconds = int(error.timeout) if error.timeout else HISTORY_TIMEOUT_SECONDS
         return (
             [],
             "partial",
             (
-                f"A Git history command exceeded its {GIT_TIMEOUT_SECONDS}-second time limit; "
-                "history was not read."
+                f"git_history timed out after {seconds} s, so contributor concentration and "
+                "yearly activity were not computed; other history sections read Git "
+                "separately and report their own coverage."
             ),
         )
 
