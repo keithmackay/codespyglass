@@ -29,6 +29,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, NoReturn, Protocol
 
+from codespyglass.analyzers.notebook import is_notebook_path
 from codespyglass.composition_graph import _read_source
 from codespyglass.env_file import credential
 from codespyglass.file_classification import counts_as_team_code
@@ -440,7 +441,9 @@ class _Session:
         return payload
 
     def excerpt(self, path: str, first: int, last: int, limit: int = 4000) -> str:
-        if not self.excerpts:
+        # A notebook's raw lines are JSON that can carry cell outputs (printed data, images),
+        # which are not source excerpts, so notebooks are never excerpted (#189).
+        if not self.excerpts or is_notebook_path(path):
             return ""
         try:
             data = _read_source(self.root, path)

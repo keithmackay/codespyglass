@@ -166,3 +166,12 @@ def notebook_inventory_note(items: Iterable[tuple[str, str | None]]) -> str:
         f" {len(bases)} Jupyter notebook(s): LOC counts code cells only;"
         f" {NOT_ANALYZED}.{uncounted_note}"
     )
+
+
+def is_notebook_path(path: str) -> bool:
+    """Whether a path names a Jupyter notebook.
+
+    Git history counts lines of the raw notebook JSON, and re-running a notebook rewrites
+    its outputs, so notebook diffs are not counted as code churn (#189).
+    """
+    return path.lower().endswith(NOTEBOOK_SUFFIX)

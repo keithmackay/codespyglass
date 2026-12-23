@@ -193,3 +193,15 @@ def test_scan_reports_code_cell_loc_without_copying_outputs(tmp_path):
     analyzed = {row["path"] for row in data["language_analysis"]["files"]}
     assert "main.py" in analyzed
     assert not any(path.endswith(".ipynb") for path in analyzed)
+
+
+def test_llm_excerpts_never_read_notebooks(tmp_path):
+    # Issue #189: a notebook's raw lines can carry cell outputs, which are not source.
+    from codespyglass.insights.llm import _Session
+
+    (tmp_path / "a.ipynb").write_text('{"cells": [{"outputs": ["private-output"]}]}\n')
+    (tmp_path / "a.py").write_text("print('x')\n")
+    session = _Session(provider=None, root=tmp_path, cache_dir=None, excerpts=True)  # type: ignore[arg-type]
+    assert session.excerpt("a.ipynb", 1, 45) == ""
+    assert "a.ipynb" not in session.excerpted
+    assert "print" in session.excerpt("a.py", 1, 45)
