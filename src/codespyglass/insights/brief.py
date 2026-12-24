@@ -652,10 +652,12 @@ def _module_graph_notes(non_production: int, layering: Sequence[Mapping[str, Any
         )
     if layering:
         first = layering[0]
+        folders = first.get("folders") or []
+        example = f"{first['source']} → {folders[0] if folders else first['target']}"
         notes += (
             f" {len(layering)} production module dependenc{'ies' if len(layering) != 1 else 'y'}"
-            f" reach into a scripts or tools folder (for example {first['source']} → "
-            f"{first['target']}); a layering note, not graded."
+            f" reach into a scripts or tools folder (for example {example}); a layering note,"
+            " not graded."
         )
     return notes
 
@@ -678,7 +680,7 @@ def structure_signals(
     notes = _module_graph_notes(non_production, layering)
     layering_examples = [
         {
-            "path": f"{note['source']} → {note['target']}",
+            "path": f"{note['source']} → {(note.get('folders') or [note['target']])[0]}",
             "detail": f"layering note, not graded: {note['imports']} production import(s) of a "
             "tooling folder"
             + (f", e.g. {note['examples'][0]['from']}" if note.get("examples") else ""),

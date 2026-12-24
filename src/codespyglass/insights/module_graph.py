@@ -19,7 +19,7 @@ from typing import Any
 
 from codespyglass.composition_graph import _project, _read_source
 from codespyglass.insights.delivery import _TEST_PATH, FileStat
-from codespyglass.insights.path_roles import PRODUCTION, ROLES, TOOLING, source_role
+from codespyglass.insights.path_roles import PRODUCTION, ROLES, TOOLING, source_role, tooling_folder
 from codespyglass.languages.runner import MAX_SOURCE_BYTES
 
 CONTRACT_VERSION = "1.0"
@@ -744,6 +744,13 @@ class _ModuleLinks:
                 "target": target_id,
                 "imports": self.tooling_counts[(source_id, target_id)],
                 "examples": self.tooling[(source_id, target_id)],
+                "folders": sorted(
+                    {
+                        folder
+                        for example in self.tooling[(source_id, target_id)]
+                        if (folder := tooling_folder(example["to"]))
+                    }
+                ),
             }
             for source_id, target_id in ranked[:MAX_LAYERING_NOTES]
         ]
@@ -782,7 +789,8 @@ def build_module_graph(
         (
             "Cycles are computed over production code only. An import from a test file, a build "
             "configuration (vite.config.*, webpack.config.* and similar) or a script under a "
-            "scripts/ or tools/ folder is kept on its edge but never closes a cycle; the role "
+            "scripts/ or tools/ folder (outside src/, app/, lib/, pkg/, static/, frontend/ and "
+            "backend/) is kept on its edge but never closes a cycle; the role "
             "is judged from the path alone."
         ),
         "No source text is retained; only relative file paths and counts are recorded.",

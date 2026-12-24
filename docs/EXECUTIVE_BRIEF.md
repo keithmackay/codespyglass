@@ -1007,15 +1007,19 @@ Cycles, and the architecture grade they drive, are computed over production code
 import is classified by its importing file: test (test folders and `*.test.*`/`*.spec.*` names),
 build configuration (`vite.config.*`, `vitest.config.*`, `webpack.config.*`, `rollup.config.*`,
 `jest.config.*`, `eslint.config.*`, `next.config.*` and similar), tooling (any file under a
-`scripts/` or `tools/` folder, at any depth) or production. An edge closes a cycle only when at
+`scripts/` or `tools/` folder, at any depth, unless that folder sits inside an application
+source root: `src/`, `app/`, `lib/`, `pkg/`, `static/`, `frontend/` or `backend/`) or
+production. An edge closes a cycle only when at
 least one production file carries it. Edges carried only by tests, build configuration and
 tooling stay on the map and in `module_graph.edges` (each with a `roles` count and examples
 marked by `role`), are counted under `module_graph.non_production_edges`, and add one line to
 the finding: "N further edges from tests, build configuration and tooling scripts join these
 modules; not graded." Production code that imports a file in a `scripts/` or `tools/` folder is
-listed under `module_graph.layering_notes` with examples, as a layering note that is not graded
-and does not form a cycle by itself. The role is judged from the path alone, so a production
-package that happens to live in a folder named `tools/` is treated as tooling.
+listed under `module_graph.layering_notes` with examples and the matched `folders` (such as
+`scripts/`), as a layering note that is not graded and does not form a cycle by itself; the
+finding's example names the matched folder rather than the rolled-up module. The role is judged
+from the path alone, so `src/tools/` or `static/js/editor/tools/` is production code, while a
+production package in a top-level folder named `tools/` is still treated as tooling.
 
 Dynamic imports, dependency injection, reflection and network calls are not visible, so a missing
 edge does not prove independence.
