@@ -10,6 +10,7 @@ from codespyglass.analyzers.dependencies import Dependency, team_dependencies
 from codespyglass.discovery import discover_files
 from codespyglass.file_classification import not_graded_suffix, team_code_entries
 from codespyglass.models import AnalyzerState, Evidence, Finding
+from codespyglass.python_ast import parse_python
 
 MAX_SOURCE_BYTES = 10 * 1024 * 1024
 
@@ -139,7 +140,7 @@ def _python_evidence(
     path: str, source: str
 ) -> tuple[list[Evidence], list[Evidence], list[Evidence], list[Evidence], bool]:
     try:
-        tree = ast.parse(source, filename=path)
+        tree = parse_python(source, path)
     except (SyntaxError, ValueError, RecursionError):
         return [], [], [], [], True
 
