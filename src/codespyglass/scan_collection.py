@@ -16,6 +16,11 @@ from typing import Any
 from codespyglass.advisory_exceptions import collection_section, inherited_exception_files
 from codespyglass.analyzers.inventory import FileInventory
 from codespyglass.discovery import is_excluded_path
+from codespyglass.languages.source_origin import (
+    generated_bundle_paths,
+    generated_bundles_scope,
+    record_generated_bundles,
+)
 from codespyglass.path_globs import matches_glob_subtree
 from codespyglass.renderers.advisory_exceptions import render_exceptions
 from codespyglass.renderers.csv import render_inventory_csv
@@ -404,6 +409,32 @@ def write_scan_collection(
     sibling_links: Sequence[SiblingReportLink] = (),
 ) -> None:
     """Preflight, scan each disjoint scope, then write an index or overall report."""
+    # The collection's own inventory records its bundles in this scope; each child
+    # scan opens its own and restores this set when it returns.
+    with generated_bundles_scope():
+        _write_scan_collection(
+            root,
+            output,
+            discovery=discovery,
+            report_layout=report_layout,
+            activity_view=activity_view,
+            scan=scan,
+            scan_kwargs=scan_kwargs,
+            sibling_links=sibling_links,
+        )
+
+
+def _write_scan_collection(
+    root: Path,
+    output: Path,
+    *,
+    discovery: SubprojectDiscovery,
+    report_layout: str,
+    activity_view: str,
+    scan: Callable[..., None],
+    scan_kwargs: dict[str, Any],
+    sibling_links: Sequence[SiblingReportLink] = (),
+) -> None:
     from codespyglass.scan import _atomic_write_artifacts, collect_inventory
 
     if report_layout not in {"subprojects", "both"} or activity_view not in {
@@ -432,6 +463,9 @@ def write_scan_collection(
         excluded_paths.append(Path(mapping_path).resolve())
     items, unreadable = collect_inventory(
         root, excludes=excludes, include_hidden=include_hidden, exclude_paths=tuple(excluded_paths)
+    )
+    record_generated_bundles(
+        generated_bundle_paths((item.path, item.bytes, item.total_lines) for item in items)
     )
     grouped: dict[str, list[FileInventory]] = defaultdict(list)
     for item in items:
