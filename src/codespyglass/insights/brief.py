@@ -147,12 +147,21 @@ def _sentence(text: str) -> str:
     return text[:1].upper() + text[1:]
 
 
-def _self_merged_clause(pulls: Mapping[str, Any]) -> str:
+def _automated(ai_delivery: Mapping[str, Any] | None) -> bool:
+    return (ai_delivery or {}).get("reading") == "ai_delivery"
+
+
+def _self_merged_clause(pulls: Mapping[str, Any], automated: bool = False) -> str:
     share = pulls.get("self_merged_without_review_share")
     if not isinstance(share, (int, float)):
         return "who merged each pull request was not measured"
     measured = pulls.get("self_merged_measured")
     scope = f" of {measured} measured" if isinstance(measured, int) else ""
+    if automated:
+        return (
+            f"{_pct(share)}{scope} were opened and merged by the same account with no review, "
+            "read here as the automation account"
+        )
     return f"{_pct(share)}{scope} were merged by their own author with no review"
 
 
@@ -213,10 +222,12 @@ def delivery_signals(
     delivery: Mapping[str, Any] | None,
     hosted: Mapping[str, Any] | None,
     thresholds: Thresholds | None = None,
+    ai_delivery: Mapping[str, Any] | None = None,
 ) -> list[Signal]:
     from codespyglass.insights.brief_pipelines import change_path_text
 
     t = thresholds or default_thresholds()
+    automated = _automated(ai_delivery)
     review_low = t.number("review.independent_share_low")
     review_ok = t.number("review.independent_share_consistent")
     review_best = t.number("review.independent_share_best")
@@ -244,6 +255,13 @@ def delivery_signals(
             f"{_pct(reviewed)} of {merged} merged pull requests had a review from someone other "
             f"than the author; {_self_merged_clause(pulls)}." + change_path_text(hosted, t)
         )
+        if automated:
+            from codespyglass.insights.ai_delivery import gate_clause
+
+            detail = detail.replace(
+                _self_merged_clause(pulls), _self_merged_clause(pulls, automated=True)
+            )
+            detail += f" {gate_clause(hosted)}."
         if reviewed < review_low:
             signals.append(
                 Signal(
@@ -544,7 +562,8 @@ def delivery_signals(
     team_target = (
         f"At least {bus_best} author accounts are needed to cover half of the commits in {window}."
     )
-    if accounts:
+    # Under the AI-delivery reading, concentration is a fact on a tile and never a grade.
+    if accounts and not automated:
         detail = (
             f"In {window}{bracketed(periods.get('contributors'))} {accounts} author account(s) "
             "committed; the top account wrote "
@@ -599,7 +618,8 @@ def delivery_signals(
     inactive = people.get("inactive_author_line_share")
     inactive_share = t.number("team.inactive_line_share_warn")
     inactive_days = t.integer("team.inactive_days")
-    if isinstance(inactive, (int, float)) and inactive >= inactive_share:
+    # An agent account that stopped committing is not a person who left.
+    if isinstance(inactive, (int, float)) and inactive >= inactive_share and not automated:
         signals.append(
             Signal(
                 "team",
@@ -646,6 +666,7 @@ def structure_signals(
     knowledge: Mapping[str, Any] | None,
     hidden: Sequence[Mapping[str, Any]],
     thresholds: Thresholds | None = None,
+    ai_delivery: Mapping[str, Any] | None = None,
 ) -> list[Signal]:
     t = thresholds or default_thresholds()
     signals: list[Signal] = []
@@ -749,7 +770,7 @@ def structure_signals(
         )
     solo = (knowledge or {}).get("single_author_modules") or []
     solo_share = t.number("knowledge.single_author_share")
-    if solo:
+    if solo and not _automated(ai_delivery):
         share = (knowledge or {}).get("single_author_loc_share") or 0.0
         signals.append(
             Signal(
@@ -952,9 +973,13 @@ def shop_profile(
     delivery: Mapping[str, Any] | None,
     hosted: Mapping[str, Any] | None,
     thresholds: Thresholds | None = None,
+    ai_delivery: Mapping[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     """Plain-language tiles describing how the team appears to work."""
+    from codespyglass.insights.ai_delivery import gate_clause, tile_value
+
     t = thresholds or default_thresholds()
+    automated = _automated(ai_delivery)
     aggregate = (delivery or {}).get("aggregate") or {}
     host = primary_hosted(hosted)
     pulls = (host or {}).get("pull_requests") or {}
@@ -1037,7 +1062,8 @@ def shop_profile(
             "pr-review",
             "Independent review",
             f"{_pct(reviewed)} reviewed",
-            f"{_sentence(_self_merged_clause(pulls))}. "
+            f"{_sentence(_self_merged_clause(pulls, automated))}. "
+            + (f"{gate_clause(hosted)}. " if automated else "")
             + (
                 "Pull requests are used as a merge mechanism, not a review gate."
                 if isinstance(reviewed, (int, float)) and reviewed < review_low
@@ -1112,12 +1138,14 @@ def shop_profile(
             f"{_days(cadence.get('longest_gap_days'))}. {_pct(weekend)} of commits are on weekends "
             f"and {_pct(late)} outside {start:02d}:00–{end:02d}:00. "
             + (
-                "That much off-hours work suggests a side project, a distributed team or "
+                "Commit times show when automation ran, not when people worked."
+                if automated
+                else "That much off-hours work suggests a side project, a distributed team or "
                 "sustained crunch."
                 if off_hours > off_warn
                 else ""
             ),
-            "warn" if off_hours > off_warn else "neutral",
+            "warn" if off_hours > off_warn and not automated else "neutral",
             "heuristic",
         )
     size = aggregate.get("commit_size") or {}
@@ -1184,6 +1212,15 @@ def shop_profile(
             "and test discipline matter more as this share grows.",
             "neutral",
         )
+    if ai_delivery and (aggregate or ai_delivery.get("set_by") == "user"):
+        tile(
+            "ai-delivery",
+            "AI-assisted delivery",
+            tile_value(ai_delivery),
+            str(ai_delivery.get("summary") or ""),
+            "neutral",
+            "heuristic",
+        )
     people = aggregate.get("people") or {}
     recent = people.get("recent") or {}
     periods = (delivery or {}).get("activity_periods") or {}
@@ -1199,8 +1236,11 @@ def shop_profile(
             f"{people.get('active_last_90_days', 0)} active"
             f"{bracketed(periods.get('active_accounts'))} in the final "
             f"{t.integer('team.active_days')} days. Top account: "
-            f"{_pct(recent.get('top_author_share'))} of commits.",
-            "bad" if bus == 1 else "warn" if bus == 2 else "good",
+            f"{_pct(recent.get('top_author_share'))} of commits."
+            + (
+                " Under automated delivery this is expected and is not graded." if automated else ""
+            ),
+            "neutral" if automated else "bad" if bus == 1 else "warn" if bus == 2 else "good",
         )
     releases = aggregate.get("releases") or {}
     if releases:
@@ -1342,12 +1382,16 @@ def build_brief(
     thresholds: Thresholds | None = None,
     external_tool_runs: Sequence[Mapping[str, Any]] = (),
     coverage_gaps: Sequence[Mapping[str, Any]] = (),
+    ai_delivery: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Roll graded evidence up into areas, strengths, risks and ordered actions.
 
     ``coverage_gaps`` are checks that could not run (``area``, ``title``, ``current``,
     ``target``); they appear under the area's path to A and in the unmeasured list.
+    ``ai_delivery`` is the assessment from `codespyglass.insights.ai_delivery`; its reading
+    decides whether Team & knowledge grades commit concentration or knowledge preservation.
     """
+    from codespyglass.insights.ai_delivery import knowledge_signals, operator_gap, reading_note
     from codespyglass.insights.brief_pipelines import (
         annotate_ci_evidence,
         pipeline_signals,
@@ -1356,13 +1400,16 @@ def build_brief(
 
     t = thresholds or default_thresholds()
     metric_signals, unmeasured, unmeasured_by_area = _priority_signals(priorities)
+    operator_rows = operator_gap(ai_delivery, hosted, t)
+    coverage_gaps = [*coverage_gaps, *operator_rows]
     unmeasured_by_area = [*unmeasured_by_area, *(dict(gap) for gap in coverage_gaps)]
     unmeasured = [*unmeasured, *(f"{gap['title']}: {gap['current']}" for gap in coverage_gaps)]
     signals = [
         *metric_signals,
-        *delivery_signals(delivery, hosted, t),
+        *delivery_signals(delivery, hosted, t, ai_delivery),
+        *knowledge_signals(ai_delivery, delivery, hosted, t),
         *pipeline_signals(hosted, t),
-        *structure_signals(module_graph, hotspots, knowledge, hidden_coupling, t),
+        *structure_signals(module_graph, hotspots, knowledge, hidden_coupling, t, ai_delivery),
     ]
     annotate_ci_evidence(signals, hosted, t)
     coverage_limits = external_tool_coverage_limits(external_tool_runs)
@@ -1372,6 +1419,9 @@ def build_brief(
     area_limitations: dict[str, list[str]] = defaultdict(list)
     for row in coverage_limits:
         area_limitations[row["area"]].append(row["current"])
+    reading = reading_note(ai_delivery, not operator_rows) if ai_delivery else None
+    if reading:
+        area_limitations["team"].append(reading)
     credit_signals = t.integer("grade.credit_min_signals")
     credit_share = t.number("grade.credit_healthy_share")
     spread = t.integer("grade.overall_max_above_weakest")
@@ -1501,6 +1551,6 @@ def build_brief(
             }
             for rank, signal in enumerate(actions, 1)
         ],
-        "shop_profile": shop_profile(delivery, hosted, t),
+        "shop_profile": shop_profile(delivery, hosted, t, ai_delivery),
         "unmeasured": unmeasured,
     }

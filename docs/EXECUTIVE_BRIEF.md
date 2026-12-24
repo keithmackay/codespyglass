@@ -135,6 +135,9 @@ codespyglass scan PATH --output OUT --llm claude-cli --llm-excerpts   # or --llm
 # them back); tool-generated selects the report's preset
 codespyglass scan /path/to/project --work-mix-exclude HTML,CSS --work-mix-exclude tool-generated
 
+# Say whether AI agents deliver the changes under a shared account (default: infer it)
+codespyglass scan PATH --output OUT --ai-delivery yes   # or no; add --save-project-preferences
+
 # Leave out the Git working-practice insights
 codespyglass scan PATH --output OUT --no-insights
 
@@ -812,7 +815,7 @@ status outcomes, past approval waits, flaky tests and coverage values are not co
 | Working rhythm | active weeks, longest gap, weekend and after-hours share (author-local time) | sustained team, side project, or crunch |
 | Commit size | median and 90th-percentile changed lines | reviewability of changes |
 | Fixes versus new work | commit-subject convention, then keywords | rework load; revert rate points to failures found after merge |
-| Tests change with code | share of source commits that also touch a test file | whether testing is part of normal work |
+| Tests change with code | share of source commits that also touch a test file (a test-path source-code file; docs and images in test or `doc/specs` folders do not count) | whether testing is part of normal work |
 | AI-assisted commits | allowlisted AI `Co-authored-by` trailers | how much review discipline matters |
 | Who does the work | accounts needed for half of commits, recent activity, share of lines from inactive accounts | single-person dependency, inherited code |
 | Release cadence | spacing of tags | whether releases are marked and regular |
@@ -859,6 +862,45 @@ created-date slices, bounded by the request and time budgets (see "Large project
 
 Squash-merged and rebased branches leave no lifetime in Git, so hosted pull-request data is the
 only source for that signal in those workflows.
+
+### AI-assisted delivery
+
+Commit concentration is a staffing risk when people write the code. When agents write, test and
+land changes under one account, it is the design. The **AI-assisted delivery** tile says whether
+that pattern is **likely**, **possible** or **not seen**, always labelled Inferred, and lists the
+signals found:
+
+| Signal | Counts when (default) |
+|---|---|
+| One account at machine rate | one account wrote at least 90% of the last year's commits, with a median of at least 50 on each day it was active, over at least 3 days |
+| AI commit markers | at least 30% of commits have an allowlisted AI author or co-author address |
+| Agent instructions | `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.cursorrules`, `.windsurfrules`, `.cursor/rules`, `.github/copilot-instructions.md` or `.github/instructions` exists at a repository root, or at the root of the checkout around a scanned subfolder (names only; contents are not read) |
+| Automated integration | at least 20% of main-branch commits name a merge queue, a merge train, or an issue-numbered or agent branch |
+| Automation pull requests (`--hosted github`) | at least 20% of pull requests come from bot accounts other than Dependabot and Renovate |
+
+**Likely** needs the machine-rate signal and at least one other. A very active account with no other
+signal is **possible** and keeps the standard reading, "One person carries most of the work".
+`--ai-delivery yes` or `no` forces a reading, `--save-project-preferences` remembers it, and the
+report records that the user set it.
+
+Under the AI reading, **Team & knowledge** states commit concentration and single-author modules as
+facts without grading them, and grades these instead (exact limits are in
+[GRADING_CRITERIA.md](GRADING_CRITERIA.md#team--knowledge)):
+
+- which kinds of knowledge document exist: entry points, architecture, decision records, runbooks;
+- how often documentation changes in the same commit as source code;
+- whether every scanned repository (vendored ones aside) has written agent rules, and how old the least recently updated are;
+- the share of commits that trace to an issue or pull request, directly or through their merge;
+- how many accounts not marked as bots approved or merged the pull requests read (at most the last
+  year's; the signal says how far back it reached). One operator is named as its own risk. Without
+  hosted data, or when too few merges name who merged them, this is listed as not measured.
+
+Review signals then say that the same account opened and merged the changes, and which automated
+gate applied (required checks, merge queue, checks passed at merge). They keep their grade: a gate
+is not a review. The working-rhythm tile no longer reads off-hours commits as people working late.
+
+Limits: a service account that is not marked as a bot counts as an operator; release and
+administrator rights are not read; commit bodies are not read, so an issue number there is missed.
 
 ## Work mix (estimated from Git history)
 
