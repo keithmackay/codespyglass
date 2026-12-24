@@ -14,11 +14,12 @@ from collections.abc import Iterable, Sequence
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from codespyglass.analyzers import naming_consistency
 from codespyglass.analyzers.inventory import FileInventory
 from codespyglass.file_classification import classify_file, counts_as_team_code, is_test_path
 from codespyglass.languages.runner import SourceAnalysis
 
-CONTRACT_VERSION = "1.0"
+CONTRACT_VERSION = "1.1"
 # A rough, language-neutral estimate: about four bytes of source per model token.
 BYTES_PER_TOKEN = 4
 TOKEN_THRESHOLDS = (10_000, 25_000, 50_000)
@@ -131,6 +132,7 @@ WEIGHTS = {
     "tests": 15,
     "deterministic_setup": 10,
     "guard_rails": 10,
+    "naming": 5,
 }
 LABELS = {
     "agent_guidance": "Agent guidance",
@@ -141,12 +143,12 @@ LABELS = {
     "tests": "Tests an agent can run",
     "deterministic_setup": "Deterministic setup",
     "guard_rails": "Guard rails",
+    "naming": "Searchable file names",
 }
 NOT_MEASURED = (
     "Change coupling and commit hotspots from Git history",
     "Import fan-in and fan-out outliers and dependency cycles",
     "Share of typed code (annotations, TypeScript strictness)",
-    "Naming consistency and duplicate file names",
     "Test run time (project tests are never executed)",
     "Clarity of the agent guide's prose (needs an optional LLM pass)",
 )
@@ -595,6 +597,82 @@ def _guard_rails(root: Path, items: Sequence[FileInventory]) -> dict[str, Any]:
     )
 
 
+DUPLICATE_MET_SHARE = 0.05
+DUPLICATE_PARTIAL_SHARE = 0.15
+MINORITY_MET_SHARE = 0.10
+MINORITY_PARTIAL_SHARE = 0.25
+
+
+def _naming(source: Sequence[FileInventory]) -> dict[str, Any]:
+    others = naming_consistency.DUPLICATE_FILES - 1
+    threshold = (
+        f"At most {DUPLICATE_MET_SHARE:.0%} of first-party source files share a basename with "
+        f"{others} or more others (partial credit up to {DUPLICATE_PARTIAL_SHARE:.0%}), and at "
+        f"most {MINORITY_MET_SHARE:.0%} of each language's file names break its dominant "
+        "convention (snake_case, kebab-case or camelCase/PascalCase; partial credit up to "
+        f"{MINORITY_PARTIAL_SHARE:.0%}). Names a language expects in every folder (__init__.py, "
+        "index.*, mod.rs, main.*, conftest.py, Django app modules, Next.js and SvelteKit route "
+        "files, migrations and similar) are exempt, and a language's "
+        f"convention is judged once {naming_consistency.CONVENTION_MIN_FILES} of its file names "
+        "have one."
+    )
+    summary = naming_consistency.summarize((item.path, item.language) for item in source)
+    if not summary.files:
+        reason = (
+            f"Only conventionally named source files were found ({summary.exempt:,})."
+            if summary.exempt
+            else "No first-party source files were found."
+        )
+        return _signal("naming", None, reason, threshold)
+    share = summary.duplicate_share
+    parts = [
+        1.0 if share <= DUPLICATE_MET_SHARE else 0.5 if share <= DUPLICATE_PARTIAL_SHARE else 0.0
+    ]
+    top = summary.duplicates[:5]
+    measurement = [
+        f"{summary.duplicated_files:,} of {summary.files:,} first-party source file(s) "
+        f"({share:.1%}) share a basename with {others} or more others"
+        + (": " + ", ".join(f"{name} ({count})" for name, count in top) if top else "")
+        + "."
+    ]
+    if summary.exempt:
+        measurement.append(f"{summary.exempt:,} conventionally named file(s) exempt.")
+    actions: list[str] = []
+    if parts[0] < 1.0:
+        names = ", ".join(name for name, _ in summary.duplicates[:LIST_LIMIT])
+        actions.append(f"Give the most repeated file names a module-specific name: {names}.")
+    if summary.languages:
+        minority = summary.minority_share
+        parts.append(
+            1.0
+            if minority <= MINORITY_MET_SHARE
+            else 0.5
+            if minority <= MINORITY_PARTIAL_SHARE
+            else 0.0
+        )
+        mixed = [mix for mix in summary.languages if mix.minority]
+        detail = "; ".join(
+            f"{mix.language}: {mix.minority} of {mix.classified} not {mix.dominant}"
+            for mix in mixed[:5]
+        )
+        measurement.append(
+            f"{minority:.1%} of {summary.judged:,} file name(s) break their language's dominant "
+            "convention" + (f" ({detail})" if detail else "") + "."
+        )
+        if parts[-1] < 1.0:
+            actions.append(
+                "Rename files to their language's dominant naming convention: "
+                + ", ".join(f"{mix.language} ({mix.dominant})" for mix in mixed[:5])
+                + "."
+            )
+    else:
+        measurement.append(
+            f"No language has {naming_consistency.CONVENTION_MIN_FILES} file names with a "
+            "convention, so the convention mix was not judged."
+        )
+    return _signal("naming", sum(parts) / len(parts), " ".join(measurement), threshold, actions)
+
+
 def analyze_ai_readiness(
     root: Path,
     items: Sequence[FileInventory],
@@ -612,6 +690,7 @@ def analyze_ai_readiness(
         _tests(root, items, source),
         _deterministic_setup(root, items),
         _guard_rails(root, items),
+        _naming(source),
     ]
     assessed = [signal for signal in signals if signal["points"] is not None]
     possible = sum(signal["weight"] for signal in assessed)
@@ -644,8 +723,8 @@ def analyze_ai_readiness(
         "limitations": [
             "Token counts are estimated as file bytes / 4, not with a model tokenizer.",
             (
-                "Generated, build-output and vendored files are excluded from size, layout and "
-                "test signals."
+                "Generated, build-output and vendored files are excluded from size, layout, "
+                "test and naming signals."
             ),
             (
                 "Guide quality checks look for commands and headings, not whether the "
