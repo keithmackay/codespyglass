@@ -14,6 +14,7 @@ from typing import Any
 from urllib.parse import unquote, urlsplit
 
 from codespyglass.analyzers import nuget_manifests
+from codespyglass.analyzers.gradle_pub_locks import parse_gradle_lockfile, parse_pubspec_lock
 from codespyglass.analyzers.pnpm import parse_pnpm_lock
 from codespyglass.file_classification import code_origin, counts_as_team_code
 from codespyglass.scope import scoped_files
@@ -696,6 +697,10 @@ PARSERS: dict[str, tuple[str, Callable[[Path, str], list[Dependency]]]] = {
     "composer.lock": ("composer", _composer_lock),
     "gemfile.lock": ("rubygems", _gemfile_lock),
     "pom.xml": ("maven", lambda path, relative: _xml_dependencies(path, relative, "maven")),
+    "gradle.lockfile": ("maven", parse_gradle_lockfile),
+    "buildscript-gradle.lockfile": ("maven", parse_gradle_lockfile),
+    "settings-gradle.lockfile": ("maven", parse_gradle_lockfile),
+    "pubspec.lock": ("pub", parse_pubspec_lock),
 }
 
 
