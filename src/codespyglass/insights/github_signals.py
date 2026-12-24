@@ -1031,6 +1031,7 @@ class _RunWindow:
     capped: bool = False
     total_reason: str | None = None
     unread: list[Slice] = field(default_factory=list)
+    total_at_least: bool = False  # `total` rests on a capped total_count: a lower bound
 
 
 def _cap_phrase(cap: int) -> str:
@@ -1069,48 +1070,62 @@ TOTAL_UNDERCOUNTED = (
     "is not known."
 )
 TOTAL_MISSING = "GitHub gave no total_count for a slice read, so the window's total is not known."
+# GitHub's total_count for a workflow-run query was seen to stop at this value: on react/react
+# (#180) the 365-day window and two separate days each reported exactly 2,500 while the window
+# held more. A count of exactly this value is a lower bound, never an exact denominator (a
+# count above it shows that query was not capped).
+TOTAL_COUNT_CEILING = 2500
 TOTAL_BELOW_READ = (
     "GitHub's total_count for the slices read was below the runs read, so the window's total "
     "is not known."
 )
 
 
-def _slice_total(result: SliceResult) -> int | None:
-    """The window's run total from the slices' total_count values.
+def _slice_total(result: SliceResult) -> tuple[int | None, bool]:
+    """The window's run total from the slices' total_count values, and whether it is only a
+    lower bound.
 
     A slice that was halved counts as the sum of its halves when both are known; otherwise
-    (a half left unread) as its own total_count, or the known halves when they are more.
+    (a half left unread) as its own total_count, or the known halves when they are more. The
+    total is a lower bound when a count it rests on is at TOTAL_COUNT_CEILING, or when the
+    known halves outgrew their slice's own count (so that count was capped) and a half is
+    still unread.
     """
     asked = {outcome.part: outcome for outcome in result.outcomes}
 
-    def total(part: Slice) -> int | None:
+    def total(part: Slice) -> tuple[int | None, bool]:
         outcome = asked.get(part)
         if outcome is None:
-            return None
+            return None, False
+        own = outcome.count
+        capped = own == TOTAL_COUNT_CEILING
         if outcome.status != SPLIT:
-            return outcome.count
+            return own, capped
         halves = [total(half) for half in part.halves(RUN_SLICE_FLOOR)]
-        known = sum(count for count in halves if count is not None)
-        if None not in halves:
-            return known
-        return None if outcome.count is None else max(outcome.count, known)
+        known = sum(count for count, _ in halves if count is not None)
+        lower = any(at_least for _, at_least in halves)
+        if all(count is not None for count, _ in halves):
+            return known, lower
+        if own is None:
+            return None, False
+        return max(own, known), lower or capped or known > own
 
     return total(result.window)
 
 
 def _window_total(
     result: SliceResult, runs_read: int, undercounted: bool
-) -> tuple[int | None, str | None]:
+) -> tuple[int | None, str | None, bool]:
     """The window's total and, when it is unknown, why (no reason for a window read in one
     slice that simply had no total_count, as before)."""
-    total = _slice_total(result)
+    total, at_least = _slice_total(result)
     if total is None:
         if undercounted:
-            return None, TOTAL_UNDERCOUNTED
-        return None, TOTAL_MISSING if len(result.outcomes) > 1 else None
+            return None, TOTAL_UNDERCOUNTED, False
+        return None, TOTAL_MISSING if len(result.outcomes) > 1 else None, False
     if total < runs_read:
-        return None, TOTAL_BELOW_READ
-    return total, None
+        return None, TOTAL_BELOW_READ, False
+    return total, None, at_least
 
 
 def _whole_days_from(moment: datetime) -> datetime:
@@ -1178,17 +1193,25 @@ def _read_runs(state: _Repository, query: str, since: date, today: date) -> _Run
         if begun != result.covered_from:  # a stop ended part-way through a day: drop that day
             runs = [run for run in runs if (when := _run_time(run)) is None or when >= begun]
         covered = begun.date() if begun < result.window.stop else None
-    total, reason = _window_total(result, len(runs), undercounted)
+    total, reason, at_least = _window_total(result, len(runs), undercounted)
     return _RunWindow(
-        runs, result.seen, covered, total, truncated, cut, cut == cap_cut, reason, result.unread
-    )
+        runs, result.seen, covered, total, truncated, cut, cut == cap_cut, reason, result.unread,
+        at_least,
+    )  # fmt: skip
+
+
+def _count_text(count: object) -> str:
+    """A slice's total_count as text: `2,500+` at GitHub's count ceiling, `more` when unknown."""
+    if not isinstance(count, int):
+        return "more"
+    return f"{count:,}+" if count == TOTAL_COUNT_CEILING else f"{count:,}"
 
 
 def _truncated_note(what: str, slices: Sequence[Mapping[str, Any]]) -> str:
     """Names the one-minute slices in which GitHub's per-query limit hid runs."""
     shown = [
         f"{str(row['from'])[:16].replace('T', ' ')} UTC ({row['runs_read']:,} of "
-        + (f"{row['runs_total']:,}" if isinstance(row["runs_total"], int) else "more")
+        + _count_text(row["runs_total"])
         + ")"
         for row in slices[:5]
     ]
@@ -1204,24 +1227,35 @@ def _truncated_note(what: str, slices: Sequence[Mapping[str, Any]]) -> str:
 def _span_note(read: _RunWindow, today: date, covered_days: int) -> str:
     """The partial reason when a stop ended the reading of the workflow-run window."""
     count = len(read.seen) if read.covered_from is None else len(read.runs)
-    total = reported_total(count, read.total, "GitHub")
+    if not isinstance(read.total, int):
+        total = ""
+    elif read.total_at_least and read.total >= count:
+        total = f" of at least {read.total:,} GitHub counted"
+    else:
+        total = reported_total(count, read.total, "GitHub")
+    bound = (
+        " That total is a lower bound: a GitHub total_count it rests on was capped (counts "
+        f"appear to stop at {TOTAL_COUNT_CEILING:,} for one query)."
+        if read.total_at_least and isinstance(read.total, int)
+        else ""
+    )
     if read.covered_from is None:
         return (
             f"No part of the {WINDOW_DAYS}-day window of workflow runs was read in full "
             f"({len(read.seen):,} runs read{total}); stopped by {read.cut}. Run statistics and "
-            "default-branch health are not given."
+            "default-branch health are not given." + bound
         )
     span = f"{read.covered_from.isoformat()} to {today.isoformat()}"
     if read.capped:
         return (
             f"Run statistics and default-branch health cover the newest {len(read.runs):,} "
             f"workflow runs over {covered_days} days ({span}){total} for the {WINDOW_DAYS}-day "
-            f"window; stopped by {read.cut}."
+            f"window; stopped by {read.cut}.{bound}"
         )
     return (
         f"Workflow runs created from {span} were read in full ({covered_days} of the "
         f"{WINDOW_DAYS}-day window; {len(read.runs):,} runs{total} for the window); stopped by "
-        f"{read.cut}. Run statistics and default-branch health cover {span} only."
+        f"{read.cut}. Run statistics and default-branch health cover {span} only.{bound}"
     )
 
 
@@ -1262,6 +1296,7 @@ def _run_coverage(
         covered_to=today if covered_from is not None else None,
         stop=stop,
         limit=limit,
+        matched_at_least=read.total_at_least,
     )
     return record.record("workflow runs")
 
@@ -1424,6 +1459,8 @@ def _pipelines(state: _Repository) -> tuple[dict[str, Any], str | None]:
     }
     if read.total_reason is not None:
         data["window"]["runs_total_reason"] = read.total_reason
+    if read.total_at_least:
+        data["window"]["runs_total_at_least"] = True
     if workflows_cut is not None:
         notes.insert(0, f"Not every workflow was read; stopped by {workflows_cut}.")
     if read.truncated:
@@ -1431,9 +1468,10 @@ def _pipelines(state: _Repository) -> tuple[dict[str, Any], str | None]:
     if read.cut is not None:
         notes.insert(0, _span_note(read, today, covered_days))
     elif not read.truncated and not complete and isinstance(read.total, int):
+        reported = f"at least {read.total:,}" if read.total_at_least else f"{read.total:,}"
         notes.insert(
             0,
-            f"GitHub reported {read.total:,} workflow runs for the {WINDOW_DAYS}-day window "
+            f"GitHub reported {reported} workflow runs for the {WINDOW_DAYS}-day window "
             f"but returned {len(runs):,}.",
         )
     if not complete:

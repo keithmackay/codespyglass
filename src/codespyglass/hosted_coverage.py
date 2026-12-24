@@ -5,6 +5,8 @@ in one shape, `Coverage`, and one sentence built from it by `describe`:
 
 - `window`: the dates asked for (`from`, `to`, `days`), or None when the read had no window.
 - `matched`: the provider's total for the window, or None when it did not report one.
+- `matched_at_least`: True when `matched` is only a lower bound (the provider's count was
+  capped); the field is written only then.
 - `read`: the rows read (kept for the window).
 - `covered_from` / `covered_to`: the span actually read, or None when it is not known.
 - `stop`: the shared `StopReason` value that ended the read early (or `row_limit`, a row cap
@@ -116,6 +118,7 @@ class Coverage:
     covered_to: date | None = None
     stop: str | None = None
     limit: int | None = None
+    matched_at_least: bool = False
 
     def __post_init__(self) -> None:
         if self.state not in STATES:
@@ -155,7 +158,7 @@ class Coverage:
             "stop": self.stop,
             "limit": self.limit,
             "sentence": describe(self, noun, singular),
-        }
+        } | ({"matched_at_least": True} if self.matched_at_least else {})
 
 
 def state_for(read: int, matched: int | None, stop: str | None) -> str:
@@ -179,6 +182,7 @@ def coverage(
     stop: str | None = None,
     limit: int | None = None,
     state: str | None = None,
+    matched_at_least: bool = False,
 ) -> Coverage:
     """A record whose state follows from its counts and stop unless `state` is given."""
     stop = None if stop == StopReason.COMPLETE else stop
@@ -191,6 +195,7 @@ def coverage(
         _day(covered_to),
         stop,
         limit,
+        matched_at_least and matched is not None,
     )
 
 
@@ -344,6 +349,10 @@ def _window_phrase(window: Window | None) -> str | None:
     return None
 
 
+def _bound(record: Coverage) -> str:
+    return "at least " if record.matched_at_least else ""
+
+
 def describe(record: Coverage, noun: str, singular: str | None = None) -> str:
     """One sentence saying how much of its window `record` read; `noun` is plural."""
     one = singular or _singular(noun)
@@ -355,7 +364,7 @@ def describe(record: Coverage, noun: str, singular: str | None = None) -> str:
     if record.state == NOT_READ:
         parts = [f"No {noun} were read" + (f" for {window}" if window else "")]
         if record.matched is not None:
-            parts.append(f"the provider reported {record.matched:,}")
+            parts.append(f"the provider reported {_bound(record)}{record.matched:,}")
         if stop:
             parts.append(f"stopped by {stop}")
         return "; ".join(parts) + "."
@@ -365,7 +374,7 @@ def describe(record: Coverage, noun: str, singular: str | None = None) -> str:
             return f"No {noun} were found{where}; the read was complete."
         return f"Read {_count(record.read, noun, one)}{where}; the read was complete."
     if record.matched is not None:
-        head = f"Read {record.read:,} of {_count(record.matched, noun, one)}"
+        head = f"Read {record.read:,} of {_bound(record)}{_count(record.matched, noun, one)}"
     else:
         head = f"Read {_count(record.read, noun, one)}"
     days = record.covered_days
@@ -433,4 +442,5 @@ def _parse(entry: Mapping[str, Any]) -> Coverage:
         _date(entry.get("covered_to")),
         stop if isinstance(stop, str) else None,
         _int(entry.get("limit")),
+        entry.get("matched_at_least") is True,
     )
