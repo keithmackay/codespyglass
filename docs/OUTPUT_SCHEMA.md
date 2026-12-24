@@ -12,7 +12,7 @@ Results written before the product rename (2026-12-18) carry `codescan_version` 
 - `results.json`: normalized evidence with outer `schema_version: "1.0"`, scan ID/version, UTC timestamps, root label, scope/profile, analyzer statuses, findings, dependency/advisory/license records, application-layer classifications and file inventory. It retains legacy score-free `metric_assessments` plus their independent `metric_assessment_contract_version: "1.0"`, and adds `priority_assessments` with separate `priority_assessment_contract_version: "1.0"`. It also adds `project_structure_contract_version: "1.0"`, `project_structure` and `repository_activity`. These independently scoped priority, project/activity and language contracts are described below. Application-layer records retain relative paths, classifier/rule IDs, confidence and basis. Scope records user excludes, in-root output exclusion and sensitive developer-mapping exclusion. Vulnerabilities preserve supplied affected-range events, fixed versions and advisory timestamps, and expose validated CVE IDs and canonical overview links as described below.
 - `developer-identities.enc.json` (standard scan): authenticated encrypted mapping from pseudonymous developer IDs to canonical names/emails, exact author aliases, aggregate activity, and UTC yearly activity. Names/emails do not appear in the Markdown/JSON report. `--minimal` and `--no-developer-tracking` omit it.
 
-LOC currently means nonblank physical lines. It is not comment-aware and does not measure executable statements. A NUL byte marks a file as binary; binary files remain in inventory with their byte count and extension-derived language, but line counts are zero and `is_binary` is true. Invalid UTF-8 without NUL is decoded with replacement for line counting. Language is inferred only from filename extension; unknown extensions remain `unknown`. Unreadable discovered files are excluded from CSV and totals and named in a finding with partial inventory status. Absolute scan paths and file contents are not written to these artifacts.
+LOC currently means nonblank physical lines. It is not comment-aware and does not measure executable statements. A NUL byte marks a file as binary; binary files remain in inventory with their byte count and extension-derived language, but line counts are zero and `is_binary` is true. Dependency lockfiles (see the file classification contract) stay in inventory with their measured `total_lines`, `blank_lines` and `bytes`, but report `loc` 0, so they add nothing to headline, category, language or project LOC. Invalid UTF-8 without NUL is decoded with replacement for line counting. Language is inferred only from filename extension; unknown extensions remain `unknown`. Unreadable discovered files are excluded from CSV and totals and named in a finding with partial inventory status. Absolute scan paths and file contents are not written to these artifacts.
 
 Project-controlled strings are HTML-escaped in `report.html` and Markdown-escaped in `report.md`; invalid Unicode and HTML-forbidden C0/C1 control characters are normalized in the HTML presentation. Normalized evidence values remain unchanged in `results.json`. The HTML bundles its CSS and evidence-browser JavaScript and loads no remote scripts, fonts, analytics or other assets. Complete normalized evidence is embedded in evidence.html as inert escaped JSON so the browser does not depend on fetching a sibling JSON file. Direct `file://` browser/platform acceptance remains a separate verification gate; no sibling JSON is fetched automatically. Explicit CVE/advisory links navigate to external overviews only when a reader opens them. The sibling `files.csv` and `results.json` remain available independently.
 
@@ -228,16 +228,49 @@ JSON, YAML, HTML, CSS, Markdown and MSBuild formats can be named without claimin
 that their behavior was analyzed.
 
 Exclusive category IDs are `source_code`, `configuration_data`,
-`dependency_metadata`, `documentation`, `generated_build`, `third_party`,
-`test_fixture`, `assets_binary` and `unknown`. `test_fixture` holds every file under
+`localization_data`, `dependency_metadata`, `documentation`, `generated_build`,
+`third_party`, `test_fixture`, `assets_binary` and `unknown`. `test_fixture` holds every file under
 a `testdata/`, `test_data/` or `test-data/` folder (the Go convention for test input);
 like generated and third-party files, these are not judged as the team's code
 (`counts_as_team_code`), so they stay out of complexity, nesting, parse-coverage,
 source security-rule, test/documentation evidence, developer-activity and
 AI-attribution code totals. Their raw records stay in `files`, and their `code_origin`
 is still `team`. Categories use reviewed filename/path/binary-flag
-rules, not verified authorship or runtime use. The classifier never reads source
+rules, not verified authorship or runtime use.
+`localization_data` covers translation catalog formats (`.po`, `.pot`, `.xlf`,
+`.xliff`, `.arb`, `.strings`) and JSON, YAML, TOML or properties files in an
+`i18n`, `l10n`, `locale(s)`, `translation(s)` or `lang(s)` folder; the latter
+get a `<format> localization catalog` file format, so they form their own row in
+the language breakdown. JavaScript named `*.bundle.js`, or `*-bundle.js` in a `static`, `public`
+or `wwwroot` folder, is generated bundler output, like `*.min.js`. The classifier never reads source
 contents. Raw file/LOC/byte totals are preserved, including zero-line binaries.
+
+ML tokenizer tables are the one content-based rule, and it is decided while the
+inventory counts lines. A file is a tokenizer table when its name is a known
+tokenizer name (`merges.txt`, `vocab.txt`, `vocab.json`, `<name>-merges.txt`,
+`<name>-vocab.json`, `tokenizer.json`, `bpe_simple_vocab*.txt`) **and** its text has
+at least 1,000 nonblank lines, of which at least 90% of up to 10,000 evenly spaced
+lines are token, token-pair (`a b`) or token-to-id (`"tok": 12,`) entries; a
+`tokenizer.json` must also contain `"model"` and `"vocab"` keys. Such a file is
+`assets_binary` with format `Tokenizer vocabulary/merges table`, and like a binary
+it adds no LOC: its row keeps the measured `total_lines`, `blank_lines` and
+`bytes`, with `loc` 0, so headline, documentation, configuration and format LOC
+leave it out. The name alone never qualifies: a short `docs/vocab.txt` glossary
+stays documentation and a hand-written `tokenizer.json` stays configuration.
+Generated and third-party path rules still take precedence. Path-only consumers
+(Git-history churn in the work estimate, developer and AI-attribution reports,
+and the pre-flight folder tree) cannot read contents and keep the filename rule;
+the developer and AI-attribution reports count only source code, so these files
+add nothing there either way.
+
+Jupyter notebooks (`.ipynb`) are `source_code` with format `Jupyter notebook`.
+Their inventory `loc`, `blank_lines` and `total_lines` count `code` cells only
+(outputs, markdown/raw cells and metadata excluded), `language` comes from the
+notebook's kernel metadata (reviewed names only, else `unknown`), and the file row
+adds `loc_basis`, which states the cell count, the language basis, and that
+notebook code is not parsed by language packs. A notebook that cannot be parsed
+(malformed JSON, over 16 MiB, over 100,000 cells) records LOC 0 and says so in
+`loc_basis`; its LOC is unavailable, not zero. Only notebook rows carry `loc_basis`.
 
 System and project composition add `categories`, `source_loc`, `source_files`
 and `category_classifier`. Each present category includes ID/label, file/LOC/byte
@@ -246,6 +279,24 @@ with inventory; source-only totals include only `source_code`. They are descript
 counts, not language-parser coverage denominators or quality grades. Composition's
 `languages` uses known file formats when the legacy language is `unknown`.
 Registered language-profile metric rows retain their original IDs and applicability.
+
+Dependency lockfiles are machine-generated package-manager output, so they keep the
+`dependency_metadata` category but add no LOC. The rule is the exact filename,
+case-insensitive: `package-lock.json`, `npm-shrinkwrap.json`, `yarn.lock`,
+`pnpm-lock.yaml` (and `pnpm-lock.<name>.yaml`), `bun.lock`, `bun.lockb`, `uv.lock`,
+`poetry.lock`, `pdm.lock`, `Pipfile.lock`, `Cargo.lock`, `Gemfile.lock`,
+`composer.lock`, `go.sum`, `gradle.lockfile`, `packages.lock.json`,
+`Package.resolved`, `Podfile.lock`, `pubspec.lock`, `mix.lock` and `conan.lock`
+(`DEPENDENCY_LOCKFILE_NAMES` in `src/codespyglass/file_classification.py`). Their
+`classification_basis` says so, and their inventory row has `loc` 0 with the measured
+physical and blank line counts kept, so headline LOC, the dependency category's LOC,
+the language and project composition and the pre-flight folder tree's line counts
+leave them out. A lockfile under a conventional third-party or generated path keeps
+that category, and still has `loc` 0. Dependency, licence and advisory readers parse
+the files directly and are unaffected. Git-history consumers use the same filename
+rule: the work estimate counts lockfile changes as dependency work, and the developer
+and AI-attribution reports count only source code, so lockfile churn is already left
+out there. Scans saved before this rule keep the LOC they recorded.
 
 HTML/Markdown composition groups formats without rules and below 1% of system
 LOC into an expandable Other row. The threshold uses exact whole-system format
