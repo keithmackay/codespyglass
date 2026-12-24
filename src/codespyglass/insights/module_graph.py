@@ -39,7 +39,8 @@ _JS = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".vue", ".svelte")
 _JS_TRY = ("", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".vue", ".svelte", ".d.ts")
 _JS_INDEX = ("/index.ts", "/index.tsx", "/index.js", "/index.jsx", "/index.mjs")
 _NAMESPACE = {".cs": "csharp", ".java": "jvm", ".kt": "jvm", ".scala": "jvm", ".php": "php"}
-SUPPORTED_SUFFIXES = frozenset({".rs", ".py", ".go", *_JS, *_NAMESPACE})
+_C_FAMILY = (".c", ".h", ".cc", ".hh", ".cpp", ".hpp", ".cxx", ".hxx")
+SUPPORTED_SUFFIXES = frozenset({".rs", ".py", ".go", *_JS, *_NAMESPACE, *_C_FAMILY})
 
 _RUST_USE = re.compile(r"^[ \t]*(?:pub(?:\([^)]*\))?[ \t]+)?use[ \t]+([^;]{1,2000});", re.MULTILINE)
 _RUST_INLINE = re.compile(r"\b(crate(?:::[A-Za-z_][A-Za-z0-9_]*)+)")
@@ -63,6 +64,13 @@ _PHP_USE = re.compile(r"^[ \t]*use[ \t]+(?:function[ \t]+|const[ \t]+)?([\w\\]+)
 _GO_MODULE = re.compile(r"^module[ \t]+(\S+)", re.MULTILINE)
 _GO_STRING = re.compile(r'"([^"\s]{1,300})"')
 _JS_TYPE_ONLY = re.compile(r"^[;\s]*(?:import|export)\s+type\b")
+# Top-level folders whose include roots never serve the rest of the tree: vendored
+# code holds someone else's headers, and tooling keeps its own copies of them.
+_NOT_SHARED = frozenset(
+    {"vendor", "vendors", "third_party", "thirdparty", "3rdparty", "external", "extern", "deps"}
+    | {"tools", "tooling", "scripts"}
+)
+_C_INCLUDE = re.compile(r'^[ \t]*#[ \t]*include[ \t]*([<"])([^>"\n]{1,300})[>"]', re.MULTILINE)
 _RUST_QUALIFIED = re.compile(r"(?<![\w:])([a-z_][a-z0-9_]{0,63})::[A-Za-z_{]")
 
 # (import specifier, character offset, type-only syntax) for an import not resolved in-project.
@@ -198,6 +206,25 @@ class _Resolver:
                     self.packages[directory] = package["name"]
                     self.package_names[package["name"]] = directory
         self.namespaces: dict[tuple[str, str], list[str]] = defaultdict(list)
+        # Headers by their path under each include root: the repository root, every
+        # folder named `include` (`include/`, `src/include/`, `arch/x86/include/`, ...) and
+        # its `uapi` folder, where `#include <dir/name.h>` paths usually start.
+        self.headers: dict[str, list[tuple[str, str]]] = defaultdict(list)
+        for path in paths:
+            if PurePosixPath(path).suffix.lower() not in _C_FAMILY:
+                continue
+            parts = PurePosixPath(path).parts
+            self.headers[path].append((".", path))
+            for index, part in enumerate(parts[:-1]):
+                if part != "include":
+                    continue
+                self.headers["/".join(parts[index + 1 :])].append(
+                    ("/".join(parts[: index + 1]), path)
+                )
+                if index + 2 < len(parts) and parts[index + 1] == "uapi":
+                    self.headers["/".join(parts[index + 2 :])].append(
+                        ("/".join(parts[: index + 2]), path)
+                    )
 
     def read(self, path: str) -> str | None:
         try:
@@ -420,6 +447,68 @@ class _Resolver:
                     targets.append(owner)
                 if len(seen) >= MAX_NAMESPACE_TARGETS:
                     break
+        return targets, external
+
+    # C / C++ --------------------------------------------------------------
+    @staticmethod
+    def _normal(*parts: str) -> str | None:
+        resolved: list[str] = []
+        for part in PurePosixPath(*parts).parts:
+            if part == "..":
+                if not resolved:
+                    return None
+                resolved.pop()
+            elif part != ".":
+                resolved.append(part)
+        return "/".join(resolved) or None
+
+    def _include_lookup(self, path: str, spec: str) -> str | None:
+        """The header an include root holds for this file; None when unclear.
+
+        A root under `X/` serves files under `X/` first (`tools/include` for `tools/...`,
+        `arch/x86/include` for `arch/x86/...`); the repository root and a top-level
+        `include` serve every file. The most specific root wins, then the shallowest
+        (`include` before `include/uapi`). Only when no such root holds the header may
+        one top-level folder's include root serve the rest of the tree (`src/include`
+        for `contrib/...`): never a vendored or tooling one, and never for a header that
+        a root which does not serve this file also holds (`asm/barrier.h` under
+        `arch/x86/include`, or a vendored copy). A choice between different headers, or a
+        match on the including file itself, is left unresolved.
+        """
+        own = PurePosixPath(path).parts
+        ranked: list[tuple[int, int, int, str]] = []
+        restricted = False
+        for root, candidate in self.headers.get(self._normal(spec) or "", ()):
+            parts = () if root == "." else PurePosixPath(root).parts
+            owner = parts[: -2 if parts[-1:] == ("uapi",) else -1]
+            if own[: len(owner)] == owner:
+                ranked.append((0, -len(owner), len(parts), candidate))
+            elif len(owner) == 1 and owner[0].casefold() not in _NOT_SHARED:
+                ranked.append((1, 0, len(parts), candidate))
+            else:
+                restricted = True  # e.g. `arch/x86/include`: the header is subtree-specific
+        ranked.sort()  # before the fallback check: the best candidate decides, not index order
+        if not ranked or (restricted and ranked[0][0] == 1):
+            return None
+        best = {item[3] for item in ranked if item[:3] == ranked[0][:3]}
+        return next(iter(best)) if len(best) == 1 and path not in best else None
+
+    def c_family(self, path: str, text: str) -> tuple[list[str], list[_External]]:
+        directory = str(PurePosixPath(path).parent)
+        targets: list[str] = []
+        external: list[_External] = []
+        for match in _C_INCLUDE.finditer(text):
+            quoted, spec = match.group(1) == '"', match.group(2).strip()
+            found: str | None = None
+            if quoted:  # `"name.h"` searches the including file's folder first
+                local = self._normal(directory, spec)
+                if local in self.files and local != path:
+                    found = local
+            found = found or self._include_lookup(path, spec)
+            if found:
+                targets.append(found)
+            else:
+                external.append((spec, match.start(), False))
         return targets, external
 
     # Go -------------------------------------------------------------------
@@ -689,6 +778,9 @@ def collect_imports(
         elif suffix in _NAMESPACE:
             targets, missing = resolver.namespace(path, text)
             family = _NAMESPACE[suffix]
+        elif suffix in _C_FAMILY:
+            targets, missing = resolver.c_family(path, text)
+            family = "c"
         else:
             targets, missing = resolver.javascript(path, text)
         scan.targets[path] = targets

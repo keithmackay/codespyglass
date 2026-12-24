@@ -9,6 +9,7 @@ from codespyglass.insights.module_graph import (
     _feedback_edges,
     assign_modules,
     build_module_graph,
+    collect_imports,
 )
 from codespyglass.insights.path_roles import source_role
 
@@ -263,3 +264,109 @@ def test_production_imports_of_a_tooling_folder_are_a_layering_note_not_a_cycle(
     flow = next(s for s in signals if s.area == "architecture")
     assert "layering note, not graded" in flow.detail
     assert any("layering note" in example["detail"] for example in flow.examples)
+
+
+def test_c_includes_resolve_against_include_roots_and_link_their_modules(tmp_path):
+    files = _project(
+        tmp_path,
+        {
+            "include/linux/proc_fs.h": "#include <linux/types.h>\n",
+            "include/linux/types.h": "",
+            "include/uapi/linux/types.h": "",
+            "include/uapi/linux/magic.h": "",
+            "fs/super.c": "#include <linux/magic.h>\n",
+            "vendor/include/stdio.h": "",
+            "tools/include/linux/types.h": "",
+            "fs/proc/internal.h": "#include <linux/proc_fs.h>\n",
+            "fs/proc/generic.c": '#include <linux/proc_fs.h>\n#  include "internal.h"\n'
+            "#include <stdio.h>\n",
+            "tools/perf/main.c": "#include <linux/types.h>\n",
+            "lib/util.cpp": '#include "src/core.hpp"\n',
+            "src/core.hpp": "",
+        },
+    )
+    files.append({"path": "b/q.sql", "loc": 1, "language": "x", "is_binary": False,
+                  "file_category": "source_code"})  # fmt: skip
+    (tmp_path / "b/q.sql").parent.mkdir()
+    (tmp_path / "b/q.sql").write_text("select 1", encoding="utf-8")
+    structure = {"projects": [{"id": "root", "path": "."}]}
+    assigned = assign_modules(files[:-1], structure)
+    modules = {path: module for path, (module, _, _) in assigned.items()}
+
+    graph = build_module_graph(tmp_path, files, structure)
+    examples = {
+        (example["from"], example["to"]) for edge in graph["edges"] for example in edge["examples"]
+    }
+
+    assert ("fs/proc/generic.c", "include/linux/proc_fs.h") in examples
+    assert ("fs/proc/internal.h", "include/linux/proc_fs.h") in examples
+    # The nearest include root wins: `tools/include` for a file under `tools/`.
+    assert ("tools/perf/main.c", "tools/include/linux/types.h") in examples
+    # `include` is shallower than `include/uapi`, so it holds `<linux/types.h>`.
+    scan = collect_imports(tmp_path, files, structure)
+    assert scan.targets["include/linux/proc_fs.h"] == ["include/linux/types.h"]
+    assert ("lib/util.cpp", "src/core.hpp") in examples
+    # `include/uapi` is a root too, for headers that exist only there.
+    assert scan.targets["fs/super.c"] == ["include/uapi/linux/magic.h"]
+    # Another subtree's include folder never serves this file: <stdio.h> stays external.
+    assert scan.targets["fs/proc/generic.c"] == ["include/linux/proc_fs.h", "fs/proc/internal.h"]
+    assert graph["coverage"]["files_unsupported_language"] == 1  # only the SQL file
+    assert graph["coverage"]["imports_external_or_unresolved"] == 1  # <stdio.h>
+    assert (modules["fs/proc/generic.c"], modules["include/linux/proc_fs.h"]) in _edges(graph)
+
+
+def test_c_include_uses_only_include_folders_that_serve_the_including_file(tmp_path):
+    files = _project(
+        tmp_path,
+        {
+            "arch/x86/include/asm/io.h": "",
+            "arch/arm/include/asm/io.h": "",
+            "arch/x86/include/asm/only_x86.h": "",
+            "include/asm/io.h": "",
+            "include/linux/a.h": "#include <linux/a.h>\n",
+            "tools/include/linux/a.h": "",
+            "kernel/core.c": "#include <asm/io.h>\n#include <asm/only_x86.h>\n",
+            "src/include/postgres.h": "",
+            "src/include/stdio.h": "",
+            "third_party/include/zlib.h": "",
+            "contrib/foo/foo.c": '#include "postgres.h"\n#include <zlib.h>\n',
+            "src/backend/x.c": "#include <stdio.h>\n",
+            "tools/include/asm/barrier.h": "",
+            "arch/x86/include/asm/barrier.h": "",
+            "tools/include/linux/only_tools.h": "",
+            "kernel/sched/core.c": "#include <asm/barrier.h>\n#include <linux/only_tools.h>\n",
+            "arch/x86/boot/setup.c": "#include <asm/io.h>\n",
+        },
+    )
+
+    scan = collect_imports(tmp_path, files, STRUCTURE)
+
+    # A top-level `include` serves every file; `arch/x86/include` only `arch/x86/...`.
+    assert scan.targets["kernel/core.c"] == ["include/asm/io.h"]
+    assert scan.external_counts["kernel/core.c"] == 1  # only_x86.h is not its header
+    assert scan.targets["arch/x86/boot/setup.c"] == ["arch/x86/include/asm/io.h"]
+    # A lone top-level folder's include root serves the rest of the tree; a vendored one does not.
+    assert scan.targets["contrib/foo/foo.c"] == ["src/include/postgres.h"]
+    assert scan.targets["src/backend/x.c"] == ["src/include/stdio.h"]
+    # Tooling roots never serve other code, and an arch-specific header is not guessed.
+    assert scan.targets["kernel/sched/core.c"] == []
+    # A header that includes its own path is not linked to another tree's copy.
+    assert scan.targets["include/linux/a.h"] == []
+
+
+def test_c_include_prefers_an_own_root_even_when_a_fallback_root_is_indexed_first(tmp_path):
+    files = _project(
+        tmp_path,
+        {
+            "bench/include/linux/bitops.h": "",
+            "include/linux/bitops.h": "",
+            "tools/include/linux/bitops.h": "",
+            "kernel/x.c": "#include <linux/bitops.h>\n",
+        },
+    )
+
+    scan = collect_imports(tmp_path, files, STRUCTURE)
+
+    # `bench/include` sorts first and a tooling copy exists, but the top-level `include`
+    # serves `kernel/` directly, so it still wins.
+    assert scan.targets["kernel/x.c"] == ["include/linux/bitops.h"]
