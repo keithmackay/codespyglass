@@ -12,7 +12,7 @@ Results written before the product rename (2026-12-18) carry `codescan_version` 
 - `results.json`: normalized evidence with outer `schema_version: "1.0"`, scan ID/version, UTC timestamps, root label, scope/profile, analyzer statuses, findings, dependency/advisory/license records, application-layer classifications and file inventory. It retains legacy score-free `metric_assessments` plus their independent `metric_assessment_contract_version: "1.0"`, and adds `priority_assessments` with separate `priority_assessment_contract_version: "1.0"`. It also adds `project_structure_contract_version: "1.0"`, `project_structure` and `repository_activity`. These independently scoped priority, project/activity and language contracts are described below. Application-layer records retain relative paths, classifier/rule IDs, confidence and basis. Scope records user excludes, in-root output exclusion and sensitive developer-mapping exclusion. Vulnerabilities preserve supplied affected-range events, fixed versions and advisory timestamps, and expose validated CVE IDs and canonical overview links as described below.
 - `developer-identities.enc.json` (standard scan): authenticated encrypted mapping from pseudonymous developer IDs to canonical names/emails, exact author aliases, aggregate activity, and UTC yearly activity. Names/emails do not appear in the Markdown/JSON report. `--minimal` and `--no-developer-tracking` omit it.
 
-LOC currently means nonblank physical lines. It is not comment-aware and does not measure executable statements. A NUL byte marks a file as binary; binary files remain in inventory with their byte count and extension-derived language, but line counts are zero and `is_binary` is true. Invalid UTF-8 without NUL is decoded with replacement for line counting. Language is inferred only from filename extension; unknown extensions remain `unknown`. Unreadable discovered files are excluded from CSV and totals and named in a finding with partial inventory status. Absolute scan paths and file contents are not written to these artifacts.
+LOC currently means nonblank physical lines. It is not comment-aware and does not measure executable statements. A NUL byte marks a file as binary; binary files remain in inventory with their byte count and extension-derived language, but line counts are zero and `is_binary` is true. Dependency lockfiles (see the file classification contract) stay in inventory with their measured `total_lines`, `blank_lines` and `bytes`, but report `loc` 0, so they add nothing to headline, category, language or project LOC. Invalid UTF-8 without NUL is decoded with replacement for line counting. Language is inferred only from filename extension; unknown extensions remain `unknown`. Unreadable discovered files are excluded from CSV and totals and named in a finding with partial inventory status. Absolute scan paths and file contents are not written to these artifacts.
 
 Project-controlled strings are HTML-escaped in `report.html` and Markdown-escaped in `report.md`; invalid Unicode and HTML-forbidden C0/C1 control characters are normalized in the HTML presentation. Normalized evidence values remain unchanged in `results.json`. The HTML bundles its CSS and evidence-browser JavaScript and loads no remote scripts, fonts, analytics or other assets. Complete normalized evidence is embedded in evidence.html as inert escaped JSON so the browser does not depend on fetching a sibling JSON file. Direct `file://` browser/platform acceptance remains a separate verification gate; no sibling JSON is fetched automatically. Explicit CVE/advisory links navigate to external overviews only when a reader opens them. The sibling `files.csv` and `results.json` remain available independently.
 
@@ -217,27 +217,78 @@ paths, names and source evidence. Catalog-asserted public libraries, exact
 versions, dated references and existing critical/high CVE matches require a
 separate explicit selection. See the [complete field contract and exclusions](BENCHMARK_PREVIEW.md).
 
-## File classification contract 1.1
+## File classification contract 1.2
 
-`category_classifier` identifies `codespyglass.file-classification` version `1.1`
-(1.1 adds the `test_fixture` category; 1.0 results have none), its
-filename/path method and limitations. Every file retains its original measured
+`category_classifier` identifies `codespyglass.file-classification` version `1.2`
+(1.2 adds the `type_declarations` category and labels compiled and minified
+bundles `generated_build`; 1.1 adds the `test_fixture` category; 1.0 results
+have none), its filename/path method and limitations. Every file retains its
+original measured
 `language` and adds `file_format`, `file_category`, `file_category_label` and
 `classification_basis`. Format recognition is independent of analyzer support;
 JSON, YAML, HTML, CSS, Markdown and MSBuild formats can be named without claiming
 that their behavior was analyzed.
 
 Exclusive category IDs are `source_code`, `configuration_data`,
-`dependency_metadata`, `documentation`, `generated_build`, `third_party`,
-`test_fixture`, `assets_binary` and `unknown`. `test_fixture` holds every file under
+`localization_data`, `dependency_metadata`, `documentation`, `generated_build`,
+`third_party`, `test_fixture`, `type_declarations`, `assets_binary` and `unknown`. `test_fixture` holds every file under
 a `testdata/`, `test_data/` or `test-data/` folder (the Go convention for test input);
 like generated and third-party files, these are not judged as the team's code
 (`counts_as_team_code`), so they stay out of complexity, nesting, parse-coverage,
 source security-rule, test/documentation evidence, developer-activity and
 AI-attribution code totals. Their raw records stay in `files`, and their `code_origin`
-is still `team`. Categories use reviewed filename/path/binary-flag
-rules, not verified authorship or runtime use. The classifier never reads source
-contents. Raw file/LOC/byte totals are preserved, including zero-line binaries.
+is still `team`. `type_declarations` holds ambient type declarations, which describe an
+API's types and are never executed: TypeScript `*.d.ts`/`*.d.mts`/`*.d.cts`, Flow
+`*.js.flow`, and script files under a `flow-typed/` folder (elsewhere, `src/@types/`
+included, only the declaration suffixes count, since such folders may hold runtime code). They are
+excluded from team-code grading the same way, with `code_origin` `team`, and the
+cryptography review does not read them (a declared TLS protocol union is not a use of
+TLS 1.0); the review's `limitations` state how many were left out. Conventional vendor (`node_modules/@types/`), build-output and test-data rules
+take precedence. Compiled and minified script/style bundles are `generated_build`
+(`code_origin` `generated`): a `.js`, `.mjs`, `.cjs` or `.css` file (or a `.ts`
+declaration file) whose sibling `<file>.map` source map is in the scan, and a `.js`,
+`.mjs`, `.cjs` or `.css` file of at least 4,096 bytes that averages 250 or more bytes
+per line. The second rule uses the inventory's byte and line counts, a size heuristic
+that can also catch a hand-written file with very long lines. Categories use reviewed filename/path/binary-flag
+rules, not verified authorship or runtime use.
+`localization_data` covers translation catalog formats (`.po`, `.pot`, `.xlf`,
+`.xliff`, `.arb`, `.strings`) and JSON, YAML, TOML or properties files in an
+`i18n`, `l10n`, `locale(s)`, `translation(s)` or `lang(s)` folder; the latter
+get a `<format> localization catalog` file format, so they form their own row in
+the language breakdown. JavaScript named `*.bundle.js`, or `*-bundle.js` in a `static`, `public`
+or `wwwroot` folder, is generated bundler output, like `*.min.js`. The classifier never reads source
+contents. Test snapshots (any file under a `__snapshots__` folder, and text
+`.snap`, `.snap.new` and `.snapshot` files from Jest, Vitest, Insta or turbopack) are
+`generated_build` with the format `Test snapshot` (issue #199), so they leave source-code
+LOC and no longer read as `Unrecognized`; the headline nonblank-line total still counts
+every text file. Raw file/LOC/byte totals are preserved, including zero-line binaries.
+
+ML tokenizer tables are the one content-based rule, and it is decided while the
+inventory counts lines. A file is a tokenizer table when its name is a known
+tokenizer name (`merges.txt`, `vocab.txt`, `vocab.json`, `<name>-merges.txt`,
+`<name>-vocab.json`, `tokenizer.json`, `bpe_simple_vocab*.txt`) **and** its text has
+at least 1,000 nonblank lines, of which at least 90% of up to 10,000 evenly spaced
+lines are token, token-pair (`a b`) or token-to-id (`"tok": 12,`) entries; a
+`tokenizer.json` must also contain `"model"` and `"vocab"` keys. Such a file is
+`assets_binary` with format `Tokenizer vocabulary/merges table`, and like a binary
+it adds no LOC: its row keeps the measured `total_lines`, `blank_lines` and
+`bytes`, with `loc` 0, so headline, documentation, configuration and format LOC
+leave it out. The name alone never qualifies: a short `docs/vocab.txt` glossary
+stays documentation and a hand-written `tokenizer.json` stays configuration.
+Generated and third-party path rules still take precedence. Path-only consumers
+(Git-history churn in the work estimate, developer and AI-attribution reports,
+and the pre-flight folder tree) cannot read contents and keep the filename rule;
+the developer and AI-attribution reports count only source code, so these files
+add nothing there either way.
+
+Jupyter notebooks (`.ipynb`) are `source_code` with format `Jupyter notebook`.
+Their inventory `loc`, `blank_lines` and `total_lines` count `code` cells only
+(outputs, markdown/raw cells and metadata excluded), `language` comes from the
+notebook's kernel metadata (reviewed names only, else `unknown`), and the file row
+adds `loc_basis`, which states the cell count, the language basis, and that
+notebook code is not parsed by language packs. A notebook that cannot be parsed
+(malformed JSON, over 16 MiB, over 100,000 cells) records LOC 0 and says so in
+`loc_basis`; its LOC is unavailable, not zero. Only notebook rows carry `loc_basis`.
 
 System and project composition add `categories`, `source_loc`, `source_files`
 and `category_classifier`. Each present category includes ID/label, file/LOC/byte
@@ -246,6 +297,24 @@ with inventory; source-only totals include only `source_code`. They are descript
 counts, not language-parser coverage denominators or quality grades. Composition's
 `languages` uses known file formats when the legacy language is `unknown`.
 Registered language-profile metric rows retain their original IDs and applicability.
+
+Dependency lockfiles are machine-generated package-manager output, so they keep the
+`dependency_metadata` category but add no LOC. The rule is the exact filename,
+case-insensitive: `package-lock.json`, `npm-shrinkwrap.json`, `yarn.lock`,
+`pnpm-lock.yaml` (and `pnpm-lock.<name>.yaml`), `bun.lock`, `bun.lockb`, `uv.lock`,
+`poetry.lock`, `pdm.lock`, `Pipfile.lock`, `Cargo.lock`, `Gemfile.lock`,
+`composer.lock`, `go.sum`, `gradle.lockfile`, `packages.lock.json`,
+`Package.resolved`, `Podfile.lock`, `pubspec.lock`, `mix.lock` and `conan.lock`
+(`DEPENDENCY_LOCKFILE_NAMES` in `src/codespyglass/file_classification.py`). Their
+`classification_basis` says so, and their inventory row has `loc` 0 with the measured
+physical and blank line counts kept, so headline LOC, the dependency category's LOC,
+the language and project composition and the pre-flight folder tree's line counts
+leave them out. A lockfile under a conventional third-party or generated path keeps
+that category, and still has `loc` 0. Dependency, licence and advisory readers parse
+the files directly and are unaffected. Git-history consumers use the same filename
+rule: the work estimate counts lockfile changes as dependency work, and the developer
+and AI-attribution reports count only source code, so lockfile churn is already left
+out there. Scans saved before this rule keep the LOC they recorded.
 
 HTML/Markdown composition groups formats without rules and below 1% of system
 LOC into an expandable Other row. The threshold uses exact whole-system format
@@ -256,6 +325,18 @@ complete and unaggregated. A displayed Other group is not the `unknown` category
 The complete evidence browser filters inventory by category and lists largest
 files first. Older imported JSON remains readable with explicit missing
 classification labels rather than being reclassified as genuine unknowns.
+
+Generated ORM migration schema snapshots are `generated_build`, with their own
+`classification_basis`, and like binaries they add no LOC: the row keeps its measured
+`total_lines`, `blank_lines` and `bytes`, with `loc` 0, so headline, category,
+language and project LOC, the pre-flight folder tree and the setup's vendored-folder
+suggestions leave them out. The rule needs the tool's folder layout and its generated
+filename together: Drizzle Kit `<drizzle|migrations>/meta/<number>_snapshot.json` and
+`<drizzle|migrations>/meta/_journal.json`, and Drift `drift_schema_v<number>.json`
+anywhere under a `drift_schemas/` folder. Hand-written migration SQL and code, and
+JSON that matches only the folder or only the filename, keep their usual category.
+A Drizzle output folder with another name is not recognized. Conventional vendor
+folders still take precedence.
 
 ## Suggested and declared vendored folders
 

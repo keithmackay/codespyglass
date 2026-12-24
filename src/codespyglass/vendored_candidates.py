@@ -23,9 +23,11 @@ from typing import Any
 
 from codespyglass.analyzers.inventory import FileInventory, inventory_file
 from codespyglass.discovery import DiscoveredFile, is_conventional_ci_path
+from codespyglass.file_classification import without_lockfile_loc
 from codespyglass.git_stream import GitLogStream, git_command, git_environment
 from codespyglass.languages.source_origin import DECLARED_VENDORED_REASON, classify_source_origin
 from codespyglass.models import FolderDecision
+from codespyglass.orm_snapshots import without_schema_snapshot_loc
 from codespyglass.path_globs import matches_glob_subtree
 from codespyglass.subprojects import SubprojectDiscovery
 
@@ -721,12 +723,15 @@ def suggest_for_folder(
     unreadable = 0
     for entry in files:
         try:
-            items.append(inventory_file(entry.path, resolved))
+            # Same lockfile rule as the scan's inventory, so setup and report agree (#194).
+            items.append(without_lockfile_loc(inventory_file(entry.path, resolved)))
         except OSError:
             unreadable += 1
     repositories = [item.path for item in discovery.projects if item.is_git_repository]
     if discovery.root_is_git:
         repositories.append(".")
+    # Same ORM schema-snapshot LOC rule as the scan's inventory, so setup and report agree.
+    items = [without_schema_snapshot_loc(item) for item in items]
     found = find_vendored_candidates(resolved, items, repositories=repositories, vendored=vendored)
     if unreadable:
         found.notes.append(f"{unreadable} file(s) could not be read and were left out.")
