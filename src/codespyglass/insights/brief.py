@@ -1363,8 +1363,9 @@ def external_tool_coverage_limits(
                 "area": "security",
                 "title": f"Partial secret scan ({run.get('label') or run.get('tool_id')})",
                 "current": str(run["coverage_limitation"]),
-                "target": "Scan every first-party file: raise --tool-max-files or "
-                "--tool-max-bytes until no first-party file is omitted.",
+                "target": "Scan every first-party file: raise --tool-max-files, "
+                "--tool-max-bytes or --tool-max-file-bytes until no first-party file is "
+                "omitted.",
             }
         )
     return rows

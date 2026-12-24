@@ -37,14 +37,18 @@ from codespyglass.network_tls import https_handler
 from codespyglass.optional_tool_adapters import normalize_tool_output
 
 MiB = 1024 * 1024
+# Default per-file cap of the tool snapshot; --tool-max-file-bytes changes it.
 MAX_FILE_BYTES = 2 * MiB
-# Snapshot caps. The defaults fit a large monorepo's first-party code; --tool-max-files
-# and --tool-max-bytes change them within the bounds below, which keep the owned copy
-# (written to the system temporary folder) to a size a workstation can hold.
+# Snapshot caps. The defaults fit a large monorepo's first-party code; --tool-max-files,
+# --tool-max-bytes and --tool-max-file-bytes change them within the bounds below, which
+# keep the owned copy (written to the system temporary folder) to a size a workstation
+# can hold. A file is read whole into memory before it is copied, so the per-file cap
+# also bounds the memory one read uses.
 DEFAULT_TOOL_MAX_FILES = 50_000
 DEFAULT_TOOL_MAX_BYTES = 512 * MiB
 TOOL_MAX_FILES_RANGE = (1, 1_000_000)
 TOOL_MAX_BYTES_RANGE = (1 * MiB, 16 * 1024 * MiB)
+TOOL_MAX_FILE_BYTES_RANGE = (64 * 1024, 256 * MiB)
 SECRET_SCANNING_TOOLS = frozenset({"gitleaks"})
 MAX_DOWNLOAD_BYTES = 160 * 1024 * 1024
 MAX_OUTPUT_BYTES = 16 * 1024 * 1024
@@ -855,7 +859,9 @@ def prepare_tools(
     return outcomes
 
 
-def _read_file(root: Path, relative: str) -> bytes:
+def _read_file(root: Path, relative: str, max_file_bytes: int | None = None) -> bytes:
+    """Read at most one byte past the per-file cap, so an oversized file is detectable."""
+    limit = MAX_FILE_BYTES if max_file_bytes is None else max_file_bytes
     path = PurePosixPath(relative)
     if (
         path.is_absolute()
@@ -877,18 +883,24 @@ def _read_file(root: Path, relative: str) -> bytes:
             with os.fdopen(file_descriptor, "rb") as stream:
                 if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
                     raise OSError("Snapshot input is not regular")
-                return stream.read(MAX_FILE_BYTES + 1)
+                return stream.read(limit + 1)
         finally:
             os.close(descriptor)
     if os.name == "nt":
         from codespyglass.windows_files import read_windows_regular_file
 
-        return read_windows_regular_file(root, relative, MAX_FILE_BYTES)
+        return read_windows_regular_file(root, relative, limit)
     raise OSError("Safe snapshot reads are unavailable on this platform")
 
 
-def validate_tool_limits(max_files: int, max_bytes: int) -> None:
-    """Reject snapshot caps outside the reviewed bounds, naming the bound that failed."""
+def validate_tool_limits(
+    max_files: int, max_bytes: int, *, max_file_bytes: int | None = None
+) -> None:
+    """Reject snapshot caps outside the reviewed bounds, naming the bound that failed.
+
+    ``max_file_bytes`` is the per-file cap when one was chosen; ``None`` keeps the
+    default and is not compared with the total, so a small total stays valid as before.
+    """
     low, high = TOOL_MAX_FILES_RANGE
     if (
         isinstance(max_files, bool)
@@ -904,6 +916,23 @@ def validate_tool_limits(max_files: int, max_bytes: int) -> None:
     ):
         raise ValueError(
             f"tool max bytes must be from {_size(low)} to {_size(high)} ({low:,} to {high:,} bytes)"
+        )
+    if max_file_bytes is None:
+        return
+    low, high = TOOL_MAX_FILE_BYTES_RANGE
+    if (
+        isinstance(max_file_bytes, bool)
+        or not isinstance(max_file_bytes, int)
+        or not low <= max_file_bytes <= high
+    ):
+        raise ValueError(
+            f"tool max file bytes must be from {_size(low)} to {_size(high)} "
+            f"({low:,} to {high:,} bytes)"
+        )
+    if max_file_bytes > max_bytes:
+        raise ValueError(
+            f"tool max file bytes ({_size(max_file_bytes)}) must not exceed the total snapshot "
+            f"size (--tool-max-bytes, {_size(max_bytes)})"
         )
 
 
@@ -954,6 +983,7 @@ class _Snapshot:
     binary_files: int = 0
     max_files: int = DEFAULT_TOOL_MAX_FILES
     max_bytes: int = DEFAULT_TOOL_MAX_BYTES
+    max_file_bytes: int = MAX_FILE_BYTES
     copied_bytes: int = 0
     omitted_by_limit: dict[str, int] = field(
         default_factory=lambda: {"files": 0, "file_bytes": 0, "snapshot_bytes": 0}
@@ -1005,6 +1035,7 @@ def _snapshot(
     *,
     max_files: int = DEFAULT_TOOL_MAX_FILES,
     max_bytes: int = DEFAULT_TOOL_MAX_BYTES,
+    max_file_bytes: int | None = None,
 ) -> _Snapshot:
     """Copy matched inputs in priority order until a cap is reached.
 
@@ -1012,9 +1043,19 @@ def _snapshot(
     on a hard link would change the scanned file's own mode, and a native tool could
     write through a link into the target.
     """
+    if max_file_bytes is None:
+        max_file_bytes = MAX_FILE_BYTES
     directory = workspace / "source"
     directory.mkdir(mode=0o700)
-    result = _Snapshot(directory, set(), 0, 0, max_files=max_files, max_bytes=max_bytes)
+    result = _Snapshot(
+        directory,
+        set(),
+        0,
+        0,
+        max_files=max_files,
+        max_bytes=max_bytes,
+        max_file_bytes=max_file_bytes,
+    )
     result.tiers = {name: {"matched": 0, "scanned": 0} for name in SNAPSHOT_TIERS}
     candidates = sorted(
         (
@@ -1040,12 +1081,12 @@ def _snapshot(
             result.limit("files", first_party)
             continue
         try:
-            data = _read_file(root, item.relative_path)
+            data = _read_file(root, item.relative_path, max_file_bytes)
         except OSError:
             result.omitted += 1
             result.unreadable += 1
             continue
-        if len(data) > MAX_FILE_BYTES:
+        if len(data) > max_file_bytes:
             result.limit("file_bytes", first_party)
             continue
         if b"\0" in data:
@@ -1086,7 +1127,8 @@ def _omission_reason(snapshot: _Snapshot, analyzer_omitted: bool) -> str | None:
             )
         if by_limit["file_bytes"]:
             causes.append(
-                f"{by_limit['file_bytes']:,} larger than the {_size(MAX_FILE_BYTES)} per-file limit"
+                f"{by_limit['file_bytes']:,} larger than the {_size(snapshot.max_file_bytes)} "
+                "per-file limit (--tool-max-file-bytes)"
             )
         if by_limit["snapshot_bytes"]:
             causes.append(
@@ -1121,7 +1163,7 @@ def _secret_scan_limitation(tool: str, snapshot: _Snapshot) -> str | None:
         f"first-party coverage {coverage if coverage is not None else 0:.1f}% "
         f"({snapshot.first_party_omitted_by_limit:,} first-party files omitted by snapshot "
         "limits). Credentials in omitted files were not looked for; rerun with a higher "
-        "--tool-max-files or --tool-max-bytes."
+        "--tool-max-files, --tool-max-bytes or --tool-max-file-bytes."
     )
 
 
@@ -1278,9 +1320,14 @@ def run_optional_tools(
     include_hidden: bool = False,
     max_files: int = DEFAULT_TOOL_MAX_FILES,
     max_bytes: int = DEFAULT_TOOL_MAX_BYTES,
+    max_file_bytes: int | None = None,
 ) -> list[dict[str, Any]]:
-    """Run selected prepared tools; never install or fetch an unavailable analyzer."""
-    validate_tool_limits(max_files, max_bytes)
+    """Run selected prepared tools; never install or fetch an unavailable analyzer.
+
+    ``max_file_bytes`` is the per-file snapshot cap; ``None`` uses ``MAX_FILE_BYTES``.
+    """
+    validate_tool_limits(max_files, max_bytes, max_file_bytes=max_file_bytes)
+    file_cap = MAX_FILE_BYTES if max_file_bytes is None else max_file_bytes
     root = root.resolve(strict=True)
     try:
         cache = _cache_root(cache_dir, root)
@@ -1299,6 +1346,7 @@ def run_optional_tools(
                     cache=cache,
                     max_files=max_files,
                     max_bytes=max_bytes,
+                    max_file_bytes=file_cap,
                 )
             )
             continue
@@ -1379,7 +1427,13 @@ def run_optional_tools(
         try:
             with _workspace() as workspace:
                 snapshot = _snapshot(
-                    root, tool, workspace, files, max_files=max_files, max_bytes=max_bytes
+                    root,
+                    tool,
+                    workspace,
+                    files,
+                    max_files=max_files,
+                    max_bytes=max_bytes,
+                    max_file_bytes=file_cap,
                 )
                 run.update(
                     matched_files=snapshot.matched,
@@ -1388,7 +1442,7 @@ def run_optional_tools(
                     excluded_binary_files=snapshot.binary_files,
                     snapshot_limits={
                         "max_files": max_files,
-                        "max_file_bytes": MAX_FILE_BYTES,
+                        "max_file_bytes": file_cap,
                         "max_snapshot_bytes": max_bytes,
                     },
                     snapshot_bytes=snapshot.copied_bytes,

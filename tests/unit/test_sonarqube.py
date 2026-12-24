@@ -560,6 +560,24 @@ def test_java_version_parsing(output, major):
 # ------------------------------------------------------------------ runs
 
 
+def test_a_raised_per_file_cap_raises_the_scanner_file_size_limit(tmp_path, fake, cache):
+    from codespyglass.discovery import discover_files
+
+    root = _project(tmp_path, {"app/main.py": "x = 1\n"})
+    record = sonarqube.run(
+        root,
+        discover_files(root),
+        cache=cache,
+        max_files=1000,
+        max_bytes=256 * 1024 * 1024,
+        max_file_bytes=64 * 1024 * 1024,
+        hooks=fake.hooks(),
+    )
+    assert record["status"] == "completed", record["sonarqube"]["reason"]
+    assert record["snapshot_limits"]["max_file_bytes"] == 64 * 1024 * 1024
+    assert fake.scanner_properties["sonar.filesize.limit"] == "68"
+
+
 def test_ready_run_reads_metrics_with_get_only_and_deletes_the_data_folder(tmp_path, fake, cache):
     root = _project(
         tmp_path,
@@ -621,6 +639,8 @@ def test_ready_run_reads_metrics_with_get_only_and_deletes_the_data_folder(tmp_p
         assert expected in server_args
     assert fake.scanner_properties["sonar.scm.disabled"] == "true"
     assert fake.scanner_properties["sonar.scanner.skipJreProvisioning"] == "true"
+    # The default 2 MiB snapshot cap keeps SonarQube's own 20 MB file-size limit.
+    assert fake.scanner_properties["sonar.filesize.limit"] == "20"
     assert fake.scanner_properties["sonar.host.url"].startswith("http://127.0.0.1:")
 
 

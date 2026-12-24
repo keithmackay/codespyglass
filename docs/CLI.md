@@ -18,8 +18,14 @@ See [native profiles and limits](NATIVE_TOOLS.md).
 Each extra tool reads an owned copy (snapshot) of the matching files, never the
 folder itself. `--tool-max-files N` (default 50,000; 1 to 1,000,000) and
 `--tool-max-bytes SIZE` (default 512 MiB; 1 MiB to 16 GiB, given in bytes or with a
-`KiB`, `MiB` or `GiB` suffix, for example `--tool-max-bytes 2GiB`) cap that copy; a
-file over 2 MiB is never copied. Files are copied in priority order: first-party
+`KiB`, `MiB` or `GiB` suffix, for example `--tool-max-bytes 2GiB`) cap that copy, and
+`--tool-max-file-bytes SIZE` (default 2 MiB; 64 KiB to 256 MiB, same size syntax, and
+no larger than `--tool-max-bytes`) caps each file in it: a larger file is never
+copied. Raising the per-file cap lets larger files (big generated sources, minified
+bundles, data files) reach the tools, at the cost of more memory (each file is read
+whole before it is copied) and more temporary disk. SonarQube's own
+`sonar.filesize.limit` (default 20 MB) is raised to match a larger cap, so it
+analyses every file that was copied. Files are copied in priority order: first-party
 source, configuration and project metadata, then first-party tests, documentation
 and assets, then generated files, then declared-vendored (`--vendored`) and
 third-party files, so on a large repository the team's code fits first. The copy is
@@ -27,7 +33,8 @@ written to the system temporary folder, so the size cap is also the most disk sp
 a tool run can use; files are copied rather than hard-linked because the copy is
 made read-only. When a cap is reached the run is partial and its reason names each
 limit with counts; `results.json` records `omitted_by_limit` (`files`, `file_bytes`,
-`snapshot_bytes`), the first-party omitted count and first-party coverage. A secret
+`snapshot_bytes`), the caps used in `snapshot_limits` (`max_files`, `max_file_bytes`,
+`max_snapshot_bytes`), the first-party omitted count and first-party coverage. A secret
 scan (Gitleaks) that omitted first-party files also shows "Secret scanning covered X
 of Y files; first-party coverage N%" in the Security area of the brief.
 
@@ -38,7 +45,7 @@ codespyglass --version
 codespyglass scan PATH [--output DIR] [--exclude PATTERN] [--vendored PATTERN] [--assess-vendored PATTERN] [--include-hidden] [--list-folders] [--include-folder PATH] [--exclude-folder PATH] [--include-tests|--exclude-tests] [--include-build|--exclude-build] [--include-vendored|--exclude-vendored] [--force] [--since YYYY-MM-DD] [--until YYYY-MM-DD]
 codespyglass scan PATH [--minimal]
 codespyglass suggest-vendored PATH [--exclude PATTERN] [--vendored PATTERN] [--include-hidden] [--format text|json]
-codespyglass scan PATH --extra-tool ID [--tool-max-files N] [--tool-max-bytes SIZE]
+codespyglass scan PATH --extra-tool ID [--tool-max-files N] [--tool-max-bytes SIZE] [--tool-max-file-bytes SIZE]
 codespyglass scan PATH --report-layout overall|subprojects|both [--activity-view separate|aggregate] [--save-project-preferences]
 codespyglass scan PATH --ai-delivery auto|yes|no [--save-project-preferences]
 codespyglass scan PATH --vulnerability-scan offline --no-license-scan --no-developer-tracking

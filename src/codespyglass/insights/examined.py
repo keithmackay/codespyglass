@@ -265,6 +265,7 @@ def _tools(payload: Mapping[str, Any]) -> list[dict[str, Any]]:
         limits = run.get("omitted_by_limit") or {}
         options = ["--tool-max-files"] * bool(limits.get("files"))
         options += ["--tool-max-bytes"] * bool(limits.get("snapshot_bytes"))
+        options += ["--tool-max-file-bytes"] * bool(limits.get("file_bytes"))
         matched = run.get("matched_files")
         total = (
             matched - _int(run.get("excluded_binary_files")) if isinstance(matched, int) else None

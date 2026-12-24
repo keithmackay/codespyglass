@@ -549,6 +549,7 @@ def write_scan(
     folder_notes: Mapping[str, str] | None = None,
     tool_max_files: int = DEFAULT_TOOL_MAX_FILES,
     tool_max_bytes: int = DEFAULT_TOOL_MAX_BYTES,
+    tool_max_file_bytes: int | None = None,
     lookup_timeout: int = DEFAULT_LOOKUP_TIMEOUT_SECONDS,
     secret_history_commits: int = DEFAULT_HISTORY_COMMITS,
     advisory_exceptions: Path | None = None,
@@ -564,7 +565,7 @@ def write_scan(
         [load_exception_file(advisory_exceptions, root)] if advisory_exceptions is not None else []
     )
 
-    validate_tool_limits(tool_max_files, tool_max_bytes)
+    validate_tool_limits(tool_max_files, tool_max_bytes, max_file_bytes=tool_max_file_bytes)
 
     validate_graph_max_nodes(graph_max_nodes)
     if graph_max_bytes is not None:
@@ -750,6 +751,7 @@ def write_scan(
                 "external_tool_preparations": external_tool_preparations,
                 "tool_max_files": tool_max_files,
                 "tool_max_bytes": tool_max_bytes,
+                "tool_max_file_bytes": tool_max_file_bytes,
                 "run_contact": run_contact,
                 "insight_options": insight_options,
                 "secret_history_commits": secret_history_commits,
@@ -1919,6 +1921,7 @@ def write_scan(
                     include_hidden=include_hidden,
                     max_files=tool_max_files,
                     max_bytes=tool_max_bytes,
+                    max_file_bytes=tool_max_file_bytes,
                 ),
             ),
             [
