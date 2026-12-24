@@ -966,6 +966,8 @@ class _Snapshot:
     first_party_policy: int = 0
     first_party_omitted_by_limit: int = 0
     tiers: dict[str, dict[str, int]] = field(default_factory=dict)
+    # Every matched path that was not copied, with its cause, in candidate order.
+    skipped: list[tuple[str, str]] = field(default_factory=list)
 
     @property
     def eligible(self) -> int:
@@ -990,8 +992,9 @@ class _Snapshot:
     def limited(self) -> int:
         return sum(self.omitted_by_limit.values())
 
-    def limit(self, cause: str, first_party: bool) -> None:
+    def limit(self, cause: str, first_party: bool, path: str) -> None:
         """Record one file a snapshot cap left out."""
+        self.skipped.append((path, cause))
         self.omitted_by_limit[cause] += 1
         self.omitted += 1
         self.first_party_omitted_by_limit += first_party
@@ -1035,25 +1038,30 @@ def _snapshot(
             result.omitted += 1
             result.omitted_by_policy += 1
             result.first_party_policy += first_party
+            result.skipped.append((item.relative_path, "policy"))
             continue
         if len(result.files) >= max_files:
-            result.limit("files", first_party)
+            result.limit("files", first_party, item.relative_path)
             continue
         try:
             data = _read_file(root, item.relative_path)
         except OSError:
             result.omitted += 1
             result.unreadable += 1
+            result.skipped.append((item.relative_path, "unreadable"))
             continue
-        if len(data) > MAX_FILE_BYTES:
-            result.limit("file_bytes", first_party)
-            continue
+        # Binary before size: a large font or image is excluded as binary, not counted
+        # as a first-party file the per-file limit left out.
         if b"\0" in data:
             result.binary_files += 1
             result.first_party_binary += first_party
+            result.skipped.append((item.relative_path, "binary"))
+            continue
+        if len(data) > MAX_FILE_BYTES:
+            result.limit("file_bytes", first_party, item.relative_path)
             continue
         if result.copied_bytes + len(data) > max_bytes:
-            result.limit("snapshot_bytes", first_party)
+            result.limit("snapshot_bytes", first_party, item.relative_path)
             continue
         try:
             destination = directory / item.relative_path
@@ -1063,6 +1071,7 @@ def _snapshot(
         except OSError:
             result.omitted += 1
             result.unreadable += 1
+            result.skipped.append((item.relative_path, "unreadable"))
             continue
         result.files.add(item.relative_path)
         result.copied_bytes += len(data)

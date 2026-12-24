@@ -10,7 +10,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
-from codespyglass.sonarqube import COVERAGE_LABELS, TOOL_ID, empty_block
+from codespyglass.sonarqube import COVERAGE_LABELS, SKIP_REASONS, TOOL_ID, empty_block
 
 _STATUS = {
     "completed": "Completed",
@@ -223,6 +223,7 @@ def render_sonarqube_html(
             )
         out.append("</tbody></table></div>")
         _html_languages(block, out, escape)
+        _html_skipped(block, out, escape)
         _html_issues(block, out, escape)
         conditions = [item for item in gate.get("conditions") or [] if isinstance(item, Mapping)]
         if conditions:
@@ -295,6 +296,48 @@ def _html_languages(
             + "</td></tr>"
         )
     out.append("</tbody></table></div>")
+
+
+def _skipped(block: Mapping[str, Any]) -> tuple[list[Mapping[str, Any]], int]:
+    """The listed skipped files and the complete count."""
+    snapshot = block.get("snapshot") if isinstance(block.get("snapshot"), Mapping) else {}
+    assert isinstance(snapshot, Mapping)
+    rows = [row for row in snapshot.get("skipped") or [] if isinstance(row, Mapping)]
+    total = snapshot.get("skipped_total")
+    return rows, total if type(total) is int and total >= len(rows) else len(rows)
+
+
+def _skipped_note(shown: int, total: int, where: str) -> str:
+    if total > shown:
+        return f"Showing {shown:,} of {total:,} skipped files {where}."
+    return ""
+
+
+def _html_skipped(
+    block: Mapping[str, Any], out: list[str], escape: Callable[[object], str]
+) -> None:
+    rows, total = _skipped(block)
+    if not rows:
+        return
+    out.append(
+        f"<details><summary>Files SonarQube did not analyse ({total:,})</summary>"
+        '<div class="ext-table-wrap" tabindex="0" role="group" aria-label="Files SonarQube did '
+        'not analyse"><table><caption>Files SonarQube did not analyse</caption><thead><tr>'
+        '<th scope="col">Path</th><th scope="col">Reason</th></tr></thead><tbody>'
+    )
+    for row in rows:
+        out.append(
+            "<tr><td><code>"
+            + escape(str(row.get("path")))
+            + "</code></td><td>"
+            + escape(SKIP_REASONS.get(str(row.get("reason")), "Not reported"))
+            + "</td></tr>"
+        )
+    out.append("</tbody></table></div>")
+    note = _skipped_note(len(rows), total, "here; results.json keeps the complete count")
+    if note:
+        out.append('<p class="ext-note">' + escape(note) + "</p>")
+    out.append("</details>")
 
 
 def _html_issues(block: Mapping[str, Any], out: list[str], escape: Callable[[object], str]) -> None:
@@ -439,6 +482,28 @@ def render_sonarqube_markdown(block: Mapping[str, Any] | None) -> list[str]:
                     f"{COVERAGE_LABELS.get(str(row.get('coverage')), 'Unknown')} | "
                     f"{ncloc if type(ncloc) is int else 'Not measured'} |"
                 )
+        skipped, skipped_total = _skipped(block)
+        if skipped:
+            shown = skipped[:25]
+            lines.extend(
+                [
+                    "",
+                    f"Files SonarQube did not analyse: {skipped_total:,}.",
+                    "",
+                    "| Path | Reason |",
+                    "|---|---|",
+                ]
+            )
+            lines.extend(
+                f"| {_cell(str(row.get('path')))} | "
+                f"{SKIP_REASONS.get(str(row.get('reason')), 'Not reported')} |"
+                for row in shown
+            )
+            note = _skipped_note(
+                len(shown), skipped_total, "here; report.html lists more and results.json up to 500"
+            )
+            if note:
+                lines.extend(["", note])
         total, rows = _issue_total(block)
         lines.extend(
             [
@@ -482,4 +547,4 @@ def render_sonarqube_markdown(block: Mapping[str, Any] | None) -> list[str]:
 
 
 def _cell(value: str) -> str:
-    return value.replace("|", "\\|").replace("\n", " ")
+    return value.replace("|", "\\|").replace("\r", " ").replace("\n", " ")

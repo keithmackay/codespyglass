@@ -28,7 +28,7 @@
     "limitations"
   ],
   "properties": {
-    "contract_version": {"const": "1.0"},
+    "contract_version": {"const": "1.1"},
     "status": {"enum": ["completed", "partial", "skipped", "failed"]},
     "reason": {"type": ["string", "null"]},
     "tool": {"$ref": "#/$defs/Tool"},
@@ -131,14 +131,24 @@
         "supplied_files",
         "omitted_files",
         "skipped_needs_build_files",
-        "omitted_by_policy"
+        "omitted_by_policy",
+        "skipped",
+        "skipped_total",
+        "skipped_row_limit"
       ],
       "properties": {
         "matched_files": {"type": ["integer", "null"]},
         "supplied_files": {"type": "integer"},
         "omitted_files": {"type": ["integer", "null"]},
         "skipped_needs_build_files": {"type": "integer"},
-        "omitted_by_policy": {"type": "integer"}
+        "omitted_by_policy": {"type": "integer"},
+        "skipped": {
+          "description": "Selected files SonarQube did not analyse, by relative path and reason, grouped by reason; at most skipped_row_limit rows.",
+          "type": "array",
+          "items": {"$ref": "#/$defs/SkippedFile"}
+        },
+        "skipped_total": {"type": "integer", "minimum": 0},
+        "skipped_row_limit": {"const": 500}
       }
     },
     "timings": {
@@ -164,6 +174,26 @@
     "limitations": {"type": "array", "items": {"type": "string"}}
   },
   "$defs": {
+    "SkippedFile": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "reason"],
+      "properties": {
+        "path": {"type": "string"},
+        "reason": {
+          "enum": [
+            "file_bytes",
+            "files",
+            "snapshot_bytes",
+            "unreadable",
+            "binary",
+            "policy",
+            "skipped_needs_build",
+            "not_in_community_build"
+          ]
+        }
+      }
+    },
     "Rating": {"enum": ["A", "B", "C", "D", "E", null]},
     "Tool": {
       "type": "object",
