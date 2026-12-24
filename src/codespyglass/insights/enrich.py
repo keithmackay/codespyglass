@@ -12,6 +12,13 @@ from codespyglass.analyzers.secret_corroboration import corroborate, host_source
 from codespyglass.analyzers.secrets_crypto import secret_coverage_gaps
 from codespyglass.file_classification import counts_as_team_code, is_test_path
 from codespyglass.insights import llm
+from codespyglass.insights.ai_delivery import (
+    AiDeliveryChoice,
+    AiDeliveryEvidence,
+    assess_ai_delivery,
+    document_kinds,
+    find_agent_rules,
+)
 from codespyglass.insights.brief import build_brief
 from codespyglass.insights.delivery import (
     _TEST_PATH,
@@ -62,8 +69,17 @@ class InsightOptions:
     llm_model: str | None = None
     llm_excerpts: bool = False
     thresholds: Thresholds | None = None
+    # Vendored trees (relative globs) that also get their own section; set by the scan.
+    assess_vendored: tuple[str, ...] = ()
+    # Their files the folder selection leaves out, with language rows read for that section
+    # alone: kept out of results.json's ``files`` and ``language_analysis`` (#127, decision B).
+    assessed_paths: tuple[str, ...] = ()
+    assessed_sources: tuple[Mapping[str, Any], ...] = ()
     # File types left out of the work-mix estimate's default view (report filters still list them).
     work_mix_exclude: tuple[str, ...] = ()
+    # "auto" uses the inference; "yes" and "no" are the user's own answer.
+    ai_delivery: AiDeliveryChoice = "auto"
+    ai_delivery_saved: bool = False
 
 
 def _hosted_progress(message: str) -> None:
@@ -241,6 +257,18 @@ def build_insights(
     source = [row for row in files if row.get("file_category") == "source_code"]
     source_paths = [str(row["path"]) for row in source if not row.get("is_binary")]
     thresholds = options.thresholds or default_thresholds()
+    from codespyglass.insights.vendored_assessment import (
+        AssessedTrees,
+        build_vendored_assessment,
+    )
+
+    assessed = AssessedTrees(
+        payload,
+        options.assess_vendored,
+        extra_paths=options.assessed_paths,
+        extra_sources=options.assessed_sources,
+    )
+    separate_stats: dict[str, FileStat] = {}
 
     collection = (
         collect_delivery_insights(
@@ -251,6 +279,8 @@ def build_insights(
             until=until,
             thresholds=thresholds,
             work_mix_exclude=options.work_mix_exclude,
+            separate_paths=assessed.source_paths(),
+            separate_stats=separate_stats,
         )
         if options.delivery and repository_paths
         else DeliveryCollection({"status": "not_requested", "aggregate": None, "repositories": []})
@@ -299,8 +329,21 @@ def build_insights(
     }
     knowledge = _knowledge(graph, thresholds)
     hidden = _hidden_coupling(collection.report.get("co_change") or [], assignments, graph)
+    excludes = (payload.get("scope") or {}).get("exclude_patterns") or ()
+    ai_delivery = assess_ai_delivery(
+        collection.report,
+        hosted,
+        AiDeliveryEvidence(
+            find_agent_rules(root, repository_paths or ["."], tuple(map(str, excludes))),
+            document_kinds(files),
+        ),
+        thresholds,
+        choice=options.ai_delivery,
+        saved=options.ai_delivery_saved,
+    )
     brief = build_brief(
         payload.get("priority_assessments") or [],
+        ai_delivery=ai_delivery,
         delivery=collection.report,
         hosted=hosted,
         module_graph=graph,
@@ -380,7 +423,20 @@ def build_insights(
         "dependency_usage": usage,
         "hotspots": hotspots,
         "knowledge": knowledge,
+        "ai_delivery": ai_delivery,
         "hidden_coupling": hidden,
         "llm": model,
         "thresholds": thresholds.report(),
+        **(
+            {
+                "vendored_assessment": build_vendored_assessment(
+                    payload,
+                    assessed,
+                    changed=separate_stats,
+                    rank_hotspots=lambda scores: _hotspots(scores, separate_stats, thresholds),
+                )
+            }
+            if options.assess_vendored
+            else {}
+        ),
     }

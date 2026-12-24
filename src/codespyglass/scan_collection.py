@@ -564,6 +564,13 @@ def _write_scan_collection(
                 _inherited_exceptions=exceptions,
                 _collection_exclude_paths=tuple(dict.fromkeys(extra_paths)),
             )
+            kwargs["assess_vendored"] = tuple(
+                dict.fromkeys(
+                    mapped
+                    for pattern in scan_kwargs.get("assess_vendored", ())
+                    for mapped in _mapped_vendored_globs(pattern, plan)
+                )
+            )
             if kwargs.get("folder_choices") is not None:
                 # Folder choices are relative to the overall root; re-root them per project.
                 kwargs["folder_choices"] = kwargs["folder_choices"].rerooted(plan.project.path)
