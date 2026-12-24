@@ -2448,16 +2448,20 @@ def test_budget_stop_keeps_the_newest_span_read_in_full(tmp_path):
     pipelines = report["github"]["repositories"][0]["groups"]["pipelines"]
     assert pipelines["status"] == "partial"
     # The oldest day read (2026-11-16) is incomplete, so the span starts the day after it.
+    # GitHub's count for the window is 2,500, the value it reports for any larger total
+    # (#206), and the slices left unread leave it unresolved: a lower bound, not a total.
     assert pipelines["reason"].startswith(
         "Workflow runs created from 2026-11-17 to 2026-12-17 were read in full (31 of the "
-        "365-day window; 296 runs of the 2,500 GitHub reported for the window); stopped by the "
-        "request budget (9 requests, --hosted-max-requests). Run statistics and default-branch "
-        "health cover 2026-11-17 to 2026-12-17 only."
+        "365-day window; 296 runs of at least 2,500 in the window); stopped by the request "
+        "budget (9 requests, --hosted-max-requests). GitHub reports a workflow-run total above "
+        "2,500 as 2,500, so the window's full total is not known. Run statistics and "
+        "default-branch health cover 2026-11-17 to 2026-12-17 only."
     )
     window = pipelines["window"]
     assert window["from"] == "2026-11-17" and window["covered_days"] == 31
     assert window["long_window"] is False and window["complete"] is False
-    assert (window["runs_total"], window["runs_read"], pipelines["runs"]) == (2500, 296, 296)
+    assert (window["runs_total"], window["runs_read"], pipelines["runs"]) == (None, 296, 296)
+    assert window["runs_total_capped"] is True and window["runs_total_at_least"] == 2500
     # Every statistic is computed on the 296 runs of the span, not the 300 read.
     assert pipelines["events"] == {"pull_request": 74, "push": 222}
     assert pipelines["queue_seconds"]["count"] == 296
@@ -2599,6 +2603,67 @@ def test_run_cap_stops_at_the_newest_runs_and_reports_the_covered_span(tmp_path)
         signal_text
     )
     assert report["github"]["request_budget"]["stopped_by"] is None
+
+
+class CappingGitHub(BusyGitHub):
+    """GitHub as seen on large repositories (#206): a workflow-run total_count above 2,500 is
+    reported as 2,500."""
+
+    def __call__(self, method, url, body, token):
+        payload = super().__call__(method, url, body, token)
+        if "/actions/runs?per_page" in url and isinstance(payload.get("total_count"), int):
+            payload["total_count"] = min(payload["total_count"], 2500)
+        return payload
+
+
+def test_a_capped_total_below_the_runs_read_is_never_their_denominator(tmp_path):
+    # 12,000 runs, forty a day, and a run cap of 3,000: GitHub's count for the window (2,500,
+    # capped) is below the runs read. The old reason said "2,965 ... of the 2,500 GitHub
+    # reported"; the window's total is not known, only that it holds at least what was read.
+    fake = CappingGitHub(quiet=0, runs=_spread(12000, 1, 40))
+    report = _limited(tmp_path, fake, groups=("pipelines",), max_runs=3000)
+    pipelines = _group(report, "pipelines")
+    window = pipelines["window"]
+    assert window["run_cap_reached"] is True and window["complete"] is False
+    assert window["runs_total"] is None and window["runs_total_capped"] is True
+    read = window["runs_read"]
+    assert read > 2500 and window["runs_total_at_least"] >= read
+    assert window["runs_total_reason"].startswith(
+        "GitHub reports a workflow-run total above 2,500 as 2,500"
+    )
+    reason = pipelines["reason"]
+    assert reason == window["incomplete_reason"]
+    assert "GitHub reported" not in reason and "of the 2,500" not in reason
+    assert reason == (
+        f"Run statistics and default-branch health cover the newest {read:,} workflow runs "
+        f"over {window['covered_days']} days ({window['from']} to 2026-12-17) of the 365-day "
+        f"window, which holds at least {window['runs_total_at_least']:,} runs (GitHub reports a "
+        "workflow-run total above 2,500 as 2,500, so the window's full total is not known); "
+        "stopped by the run cap (3,000 runs, --hosted-max-runs)."
+    )
+    # Neither the coverage record nor the examined table sets the runs against a total.
+    assert pipelines["coverage"][0]["matched"] is None
+    assert "of the" not in pipelines["coverage"][0]["sentence"]
+    assert "did not report a total" not in pipelines["coverage"][0]["sentence"]
+
+
+def test_a_capped_count_resolved_by_reading_every_slice_is_the_total(tmp_path):
+    # GitHub caps the whole window's count at 2,500, but every slice is read and each one's
+    # count is below the cap, so their sum is the measured total.
+    fake = CappingGitHub(quiet=0, runs=_spread(3000, 1, 10))
+    window = _group(_limited(tmp_path, fake, groups=("pipelines",)), "pipelines")["window"]
+    assert window["complete"] is True
+    assert window["runs_total"] == window["runs_read"] == 3000
+    assert "runs_total_capped" not in window and "runs_total_reason" not in window
+
+
+def test_a_count_above_the_cap_is_a_reported_total(tmp_path):
+    # A total above 2,500 cannot be GitHub's capped value, so it stays the denominator.
+    fake = BusyGitHub(quiet=0, runs=_spread(12000, 1, 40))
+    window = _group(_limited(tmp_path, fake, groups=("pipelines",), max_runs=500), "pipelines")[
+        "window"
+    ]
+    assert window["runs_total"] == 12000 and "runs_total_capped" not in window
 
 
 def _partial_span_text(report):
@@ -2828,9 +2893,12 @@ def test_run_coverage_of_a_budget_stop_names_the_span_and_the_budget(tmp_path):
         _budgeted(tmp_path, fake, groups=("pipelines",), max_requests=9)
     )
     assert (record["state"], record["stop"], record["limit"]) == ("partial", "budget", 9)
+    # GitHub's count of 2,500 for the window may be its cap (#206): never a denominator.
+    assert record["matched"] is None
     assert record["sentence"] == (
-        "Read 296 of 2,500 workflow runs over 31 of 365 days (2026-11-17 to 2026-12-17); "
-        "stopped by the request budget (9 requests, --hosted-max-requests)."
+        "Read 296 workflow runs over 31 of 365 days (2026-11-17 to 2026-12-17); the window "
+        "holds at least 2,500 (GitHub reports a total above 2,500 as 2,500, so the full total "
+        "is not known); stopped by the request budget (9 requests, --hosted-max-requests)."
     )
     # GitHub's reason keeps its own wording.
     assert pipelines["reason"].startswith("Workflow runs created from 2026-11-17 to 2026-12-17")
@@ -3069,3 +3137,17 @@ def test_a_quiet_window_is_one_date_range_request_as_before(tmp_path):
         "truncated_days": [], "run_cap": 5000, "run_cap_reached": False,
         "incomplete_reason": None,
     }  # fmt: skip
+
+
+def test_a_capped_busy_minute_without_a_stop_is_never_complete(tmp_path):
+    # Review of #206: a one-minute slice holding 3,000 runs is truncated at 1,000 and GitHub
+    # reports its count as 2,500. Nothing stopped the read, but the capped total means not
+    # every run was read, so the coverage record must be partial, not "the read was complete".
+    fake = CappingGitHub(quiet=0, runs=_busy_minute(3000))
+    pipelines = _group(_budgeted(tmp_path, fake, groups=("pipelines",)), "pipelines")
+    window = pipelines["window"]
+    assert window["complete"] is False and window["runs_total_capped"] is True
+    entry = pipelines["coverage"][0]
+    assert entry["state"] == "partial" and entry["matched"] is None
+    assert "complete" not in entry["sentence"]
+    assert "at least" in entry["sentence"] and "did not report a total" not in entry["sentence"]

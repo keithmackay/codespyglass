@@ -39,7 +39,7 @@ from typing import Any
 
 from codespyglass.coverage_wording import reported_total, share_phrase
 from codespyglass.hosted_budget import PROGRESS_SECONDS, request_phrase, time_phrase
-from codespyglass.hosted_coverage import Window, coverage
+from codespyglass.hosted_coverage import PARTIAL, Window, coverage
 from codespyglass.hosted_paging import (
     CONNECTION,
     MALFORMED,
@@ -119,6 +119,10 @@ MAX_RUN_SECONDS = 35 * 86400  # GitHub's workflow run time limit
 # check_suite_id, created, event, head_sha or status; paging just ends there. The response's
 # total_count still says how many matched, so a window is read in `created` date slices.
 RESULT_CAP = 1000
+# GitHub's workflow-run list reports a total above 2,500 as 2,500 (seen live on
+# rust-lang/rust and godotengine/godot, issue #206): a total_count of exactly TOTAL_COUNT_CAP
+# says only "at least this many", so a window total that rests on one is a lower bound.
+TOTAL_COUNT_CAP = 2500
 # `created` also takes full timestamps (`created=2026-12-15T13:00:00Z..2026-12-15T13:59:59Z`,
 # both ends inclusive; GitHub Docs, "Understanding the search syntax", Query for dates, which the
 # REST "List workflow runs for a repository" `created` parameter refers to:
@@ -1019,7 +1023,8 @@ class _RunWindow:
     a window read in one slice). `truncated` lists the one-minute slices that alone held more
     runs than GitHub returns for one query. `unread` lists the slices left unread, newest
     first. `cut` is what stopped the reading, if anything; `capped` is True when that was the
-    run cap (--hosted-max-runs).
+    run cap (--hosted-max-runs). `total_capped` is True when the total rests on a count GitHub
+    capped at TOTAL_COUNT_CAP: `total` is then None and `total_at_least` a lower bound.
     """
 
     runs: list[Mapping[str, Any]]
@@ -1031,6 +1036,8 @@ class _RunWindow:
     capped: bool = False
     total_reason: str | None = None
     unread: list[Slice] = field(default_factory=list)
+    total_capped: bool = False
+    total_at_least: int | None = None
 
 
 def _cap_phrase(cap: int) -> str:
@@ -1073,44 +1080,66 @@ TOTAL_BELOW_READ = (
     "GitHub's total_count for the slices read was below the runs read, so the window's total "
     "is not known."
 )
+TOTAL_CAPPED = (
+    f"GitHub reports a workflow-run total above {TOTAL_COUNT_CAP:,} as {TOTAL_COUNT_CAP:,}, and "
+    "the window's total rests on such a count for a slice left unread, so the window's total "
+    "is not known."
+)
 
 
-def _slice_total(result: SliceResult) -> int | None:
-    """The window's run total from the slices' total_count values.
+@dataclass(frozen=True)
+class _WindowTotal:
+    """The window's run total, or None with `reason`; `at_least` is a lower bound for it when
+    the total rests on a count GitHub capped (`capped`)."""
+
+    total: int | None
+    reason: str | None = None
+    capped: bool = False
+    at_least: int | None = None
+
+
+def _slice_total(result: SliceResult) -> tuple[int | None, bool]:
+    """The window's run total from the slices' total_count values, and whether it rests on a
+    count of TOTAL_COUNT_CAP (GitHub's capped total, so only a lower bound).
 
     A slice that was halved counts as the sum of its halves when both are known; otherwise
     (a half left unread) as its own total_count, or the known halves when they are more.
     """
     asked = {outcome.part: outcome for outcome in result.outcomes}
 
-    def total(part: Slice) -> int | None:
+    def total(part: Slice) -> tuple[int | None, bool]:
         outcome = asked.get(part)
         if outcome is None:
-            return None
+            return None, False
+        own_capped = outcome.count == TOTAL_COUNT_CAP
         if outcome.status != SPLIT:
-            return outcome.count
+            return outcome.count, own_capped
         halves = [total(half) for half in part.halves(RUN_SLICE_FLOOR)]
-        known = sum(count for count in halves if count is not None)
-        if None not in halves:
-            return known
-        return None if outcome.count is None else max(outcome.count, known)
+        known = sum(count for count, _ in halves if count is not None)
+        capped = any(flag for _, flag in halves)
+        if all(count is not None for count, _ in halves):
+            return known, capped
+        if outcome.count is None:
+            return None, capped
+        return max(outcome.count, known), capped or own_capped
 
     return total(result.window)
 
 
-def _window_total(
-    result: SliceResult, runs_read: int, undercounted: bool
-) -> tuple[int | None, str | None]:
+def _window_total(result: SliceResult, runs_read: int, undercounted: bool) -> _WindowTotal:
     """The window's total and, when it is unknown, why (no reason for a window read in one
-    slice that simply had no total_count, as before)."""
-    total = _slice_total(result)
+    slice that simply had no total_count, as before). A total that rests on GitHub's capped
+    count is unknown too; `at_least` then keeps the most that is known."""
+    total, capped = _slice_total(result)
     if total is None:
         if undercounted:
-            return None, TOTAL_UNDERCOUNTED
-        return None, TOTAL_MISSING if len(result.outcomes) > 1 else None
+            return _WindowTotal(None, TOTAL_UNDERCOUNTED)
+        return _WindowTotal(None, TOTAL_MISSING if len(result.outcomes) > 1 else None)
+    if capped:
+        return _WindowTotal(None, TOTAL_CAPPED, True, max(total, runs_read))
     if total < runs_read:
-        return None, TOTAL_BELOW_READ
-    return total, None
+        return _WindowTotal(None, TOTAL_BELOW_READ)
+    return _WindowTotal(total)
 
 
 def _whole_days_from(moment: datetime) -> datetime:
@@ -1178,10 +1207,11 @@ def _read_runs(state: _Repository, query: str, since: date, today: date) -> _Run
         if begun != result.covered_from:  # a stop ended part-way through a day: drop that day
             runs = [run for run in runs if (when := _run_time(run)) is None or when >= begun]
         covered = begun.date() if begun < result.window.stop else None
-    total, reason = _window_total(result, len(runs), undercounted)
+    known = _window_total(result, len(runs), undercounted)
     return _RunWindow(
-        runs, result.seen, covered, total, truncated, cut, cut == cap_cut, reason, result.unread
-    )
+        runs, result.seen, covered, known.total, truncated, cut, cut == cap_cut, known.reason,
+        result.unread, known.capped, known.at_least,
+    )  # fmt: skip
 
 
 def _truncated_note(what: str, slices: Sequence[Mapping[str, Any]]) -> str:
@@ -1201,11 +1231,25 @@ def _truncated_note(what: str, slices: Sequence[Mapping[str, Any]]) -> str:
     )
 
 
+CAPPED_TOTAL_NOTE = (
+    f"GitHub reports a workflow-run total above {TOTAL_COUNT_CAP:,} as {TOTAL_COUNT_CAP:,}, so "
+    "the window's full total is not known"
+)
+
+
 def _span_note(read: _RunWindow, today: date, covered_days: int) -> str:
-    """The partial reason when a stop ended the reading of the workflow-run window."""
+    """The partial reason when a stop ended the reading of the workflow-run window.
+
+    When the window's total rests on GitHub's capped count (`total_capped`), no "of the N
+    GitHub reported" is written: the clause gives the lower bound and says the total is not
+    known, so the runs read are never set against a smaller or capped denominator.
+    """
     count = len(read.seen) if read.covered_from is None else len(read.runs)
     total = reported_total(count, read.total, "GitHub")
+    at_least = max(count, read.total_at_least or 0)
     if read.covered_from is None:
+        if read.total_capped:
+            total = f" of at least {at_least:,} in the window; {CAPPED_TOTAL_NOTE}"
         return (
             f"No part of the {WINDOW_DAYS}-day window of workflow runs was read in full "
             f"({len(read.seen):,} runs read{total}); stopped by {read.cut}. Run statistics and "
@@ -1213,15 +1257,24 @@ def _span_note(read: _RunWindow, today: date, covered_days: int) -> str:
         )
     span = f"{read.covered_from.isoformat()} to {today.isoformat()}"
     if read.capped:
+        window = f"{total} for the {WINDOW_DAYS}-day window"
+        if read.total_capped:
+            window = (
+                f" of the {WINDOW_DAYS}-day window, which holds at least {at_least:,} runs "
+                f"({CAPPED_TOTAL_NOTE})"
+            )
         return (
             f"Run statistics and default-branch health cover the newest {len(read.runs):,} "
-            f"workflow runs over {covered_days} days ({span}){total} for the {WINDOW_DAYS}-day "
-            f"window; stopped by {read.cut}."
+            f"workflow runs over {covered_days} days ({span}){window}; stopped by {read.cut}."
         )
+    runs = f"{len(read.runs):,} runs{total} for the window"
+    if read.total_capped:
+        runs = f"{len(read.runs):,} runs of at least {at_least:,} in the window"
+    capped_note = f" {CAPPED_TOTAL_NOTE}." if read.total_capped else ""
     return (
         f"Workflow runs created from {span} were read in full ({covered_days} of the "
-        f"{WINDOW_DAYS}-day window; {len(read.runs):,} runs{total} for the window); stopped by "
-        f"{read.cut}. Run statistics and default-branch health cover {span} only."
+        f"{WINDOW_DAYS}-day window; {runs}); stopped by {read.cut}.{capped_note} Run statistics "
+        f"and default-branch health cover {span} only."
     )
 
 
@@ -1262,8 +1315,25 @@ def _run_coverage(
         covered_to=today if covered_from is not None else None,
         stop=stop,
         limit=limit,
+        # A capped total is never "every matched row read", even when nothing stopped
+        # the reading (a truncated busy minute), so the record cannot be complete.
+        state=PARTIAL if read.total_capped else None,
     )
-    return record.record("workflow runs")
+    entry = record.record("workflow runs")
+    if read.total_capped:  # GitHub gave a count, but a capped one: say so, not "no total"
+        capped = (
+            f"the window holds at least {read.total_at_least or 0:,} (GitHub reports a total "
+            f"above {TOTAL_COUNT_CAP:,} as {TOTAL_COUNT_CAP:,}, so the full total is not known)"
+        )
+        sentence = entry["sentence"]
+        if _NO_TOTAL in sentence:
+            entry["sentence"] = sentence.replace(_NO_TOTAL, capped)
+        else:  # the shared wording changed: still state the cap rather than drop it
+            entry["sentence"] = sentence.rstrip(".") + f"; {capped}."
+    return entry
+
+
+_NO_TOTAL = "the provider did not report a total"
 
 
 def _pipelines(state: _Repository) -> tuple[dict[str, Any], str | None]:
@@ -1424,6 +1494,9 @@ def _pipelines(state: _Repository) -> tuple[dict[str, Any], str | None]:
     }
     if read.total_reason is not None:
         data["window"]["runs_total_reason"] = read.total_reason
+    if read.total_capped:
+        data["window"]["runs_total_capped"] = True
+        data["window"]["runs_total_at_least"] = read.total_at_least
     if workflows_cut is not None:
         notes.insert(0, f"Not every workflow was read; stopped by {workflows_cut}.")
     if read.truncated:

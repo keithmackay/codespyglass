@@ -108,7 +108,13 @@ reads the 365-day run window in `created` slices: the whole window first, then a
 accepts UTC timestamps). Only a single minute with more than 1,000 runs keeps its newest 1,000 and
 is listed as truncated (the default branch's runs are then read separately, so its health is still
 complete). `window.runs_total` adds up GitHub's count for each slice, so it is never below
-`runs_read`. When the budget stops the reading, every pipelines statistic covers only
+`runs_read`. GitHub reports a workflow-run total above 2,500 as 2,500, so when the total rests on
+such a count for a slice left unread, `runs_total` is `null`, `runs_total_capped` is `true`, and
+`runs_total_at_least` gives the lower bound; the reason then says the window holds at least that
+many runs and that the full total is not known, rather than setting the runs read against 2,500.
+A capped count cannot be told apart from a true total of exactly 2,500, so such a window is also
+reported with an unknown total, and its coverage is never complete. When the budget stops the
+reading, every pipelines statistic covers only
 the newest span read in full, `window.from` is its start, and the reason names the dates, the runs
 read against GitHub's total and the cause; default-branch health from a span shorter than 90 days
 is shown but not graded.
