@@ -38,7 +38,7 @@ from codespyglass.renderers.developer_rework import render_rework_markdown
 from codespyglass.renderers.folder_selection import markdown_lines as folder_selection_markdown
 from codespyglass.renderers.line_units import LINE_UNITS_NOTE, format_kloc, format_line_prose
 from codespyglass.renderers.markdown_brief import render_markdown_brief
-from codespyglass.renderers.markdown_text import escape_markdown, inline_code
+from codespyglass.renderers.markdown_text import escape_markdown, inline_code, table_code
 from codespyglass.renderers.origin_labels import origin_text
 from codespyglass.renderers.origin_trees import render_vendored_trees_markdown
 from codespyglass.renderers.priority_dashboard import priority_anchor
@@ -61,6 +61,7 @@ def _prose(value: str) -> str:
 
 _escape_markdown = escape_markdown
 _inline_code = inline_code
+_table_code = table_code
 
 
 def _priority_anchor(metric_id: str) -> str:
@@ -335,7 +336,7 @@ def _composition_sections(structure: dict[str, Any]) -> list[str]:
         visible = [*grouped.primary, *([grouped.aggregate] if grouped.aggregate else [])]
         for language in visible:
             lines.append(
-                f"| {_table_cell(str(project['name']))} ({_inline_code(str(project['path']))}) | {_table_cell(str(language['language']))} | {language['files']} | {_table_cell(format_kloc(language['loc']))} | {language['percentage']:.2f}% | {language['percentage_of_system']:.2f}% |"
+                f"| {_table_cell(str(project['name']))} ({_table_code(str(project['path']))}) | {_table_cell(str(language['language']))} | {language['files']} | {_table_cell(format_kloc(language['loc']))} | {language['percentage']:.2f}% | {language['percentage_of_system']:.2f}% |"
             )
     for project in shown_projects:
         grouped = group_composition_formats(
@@ -517,7 +518,7 @@ def _activity_sections(activity: dict[str, Any] | None) -> list[str]:
             "Shallow history." if repository.get("shallow") else "Selected history window."
         )
         lines.append(
-            f"| {_inline_code(str(repository.get('path', '.')))} | {_table_cell(str(repository.get('status', 'unknown')))} | {count if count is not None else 'unknown'} | {authors if authors is not None else 'unknown'} | {_table_cell(str(repository.get('last_commit_at') or 'Not supplied'))} | {_table_cell(str(reason))} |"
+            f"| {_table_code(str(repository.get('path', '.')))} | {_table_cell(str(repository.get('status', 'unknown')))} | {count if count is not None else 'unknown'} | {authors if authors is not None else 'unknown'} | {_table_cell(str(repository.get('last_commit_at') or 'Not supplied'))} | {_table_cell(str(reason))} |"
         )
     return lines + [""]
 
@@ -946,7 +947,7 @@ def render_report(
         )
         for row in summaries(language_analysis):
             lines.append(
-                f"| {row['name']} | {row['status']} | {row['files_analyzed']}/{row['files_total']} | "
+                f"| {_table_cell(str(row['name']))} | {_table_cell(str(row['status']))} | {row['files_analyzed']}/{row['files_total']} | "
                 f"{summary_value(row, 'functions')} | "
                 f"{summary_value(row, 'hotspots')} | "
                 f"{summary_value(row, 'security_candidates')} |"
@@ -970,9 +971,9 @@ def render_report(
                 continue
             for metric in row["metrics"]:
                 lines.append(
-                    f"| {row['name']} | {row['metric_profile']} | {metric['metric_id']} | "
-                    f"{metric['status']} | {_table_cell(format_kloc(metric['value'])) if metric['unit'] == 'lines' else metric['value'] if metric['value'] is not None else 'unavailable'} | "
-                    f"{metric['aggregation']} | {metric['files_measured']}/{metric['files_applicable']} |"
+                    f"| {_table_cell(str(row['name']))} | {_table_cell(str(row['metric_profile']))} | {_table_cell(str(metric['metric_id']))} | "
+                    f"{_table_cell(str(metric['status']))} | {_table_cell(format_kloc(metric['value'])) if metric['unit'] == 'lines' else metric['value'] if metric['value'] is not None else 'unavailable'} | "
+                    f"{_table_cell(str(metric['aggregation']))} | {metric['files_measured']}/{metric['files_applicable']} |"
                 )
     if application_layers is not None:
         lines.extend(["", "## Application layer context", ""])
@@ -994,9 +995,7 @@ def render_report(
             vendored_candidates, scan_scope.folder_decisions, cell=_table_cell
         )
     )
-    lines.extend(
-        render_secrets_crypto_markdown(secrets_crypto, cell=_table_cell, code=_inline_code)
-    )
+    lines.extend(render_secrets_crypto_markdown(secrets_crypto, cell=_table_cell, code=_table_code))
     lines.extend(render_ai_readiness_markdown(ai_readiness, cell=_table_cell))
     lines.extend(["", "## Findings", ""])
     if findings:
