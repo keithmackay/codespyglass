@@ -361,3 +361,25 @@ def test_test_class_suffix_needs_a_capital_test_word(path, expected):
     from codespyglass.file_classification import is_test_path
 
     assert is_test_path(path) is expected
+
+
+@pytest.mark.parametrize(
+    ("path", "file_format"),
+    [
+        ("manimlib/shaders/stroke.wgsl", "WGSL"),
+        ("shaders/inserts/surface_mesh.wgsl", "WGSL"),
+        ("shaders/common.glsl", "GLSL"),
+        ("shaders/quad.vert", "GLSL"),
+        ("shaders/quad.frag", "GLSL"),
+        ("shaders/blur.comp", "GLSL"),
+        ("shaders/lines.geom", "GLSL"),
+        ("shaders/patch.tesc", "GLSL"),
+        ("shaders/patch.tese", "GLSL"),
+        ("Shaders/Lighting.HLSL", "HLSL"),
+        ("Renderer/Shaders.metal", "Metal"),
+    ],
+)
+def test_gpu_shader_sources_are_application_source_code(path, file_format):
+    classified = classify_file(file(path))
+    assert classified.file_format == file_format
+    assert classified.category == "source_code"
