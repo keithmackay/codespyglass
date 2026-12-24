@@ -35,8 +35,16 @@ MIT = "MIT License\n\nCopyright (c) {}\n\nPermission is hereby granted\n"
 
 
 def _git(root, *args):
+    # No background auto-maintenance: a detached ``git maintenance`` run after a commit
+    # can hold ``.git/objects/maintenance.lock`` while a test snapshots the tree.
+    settings = (
+        "user.name=Dev",
+        "user.email=dev@example.com",
+        "maintenance.auto=false",
+        "gc.auto=0",
+    )
     subprocess.run(
-        ["git", "-c", "user.name=Dev", "-c", "user.email=dev@example.com", *args],
+        ["git", *(flag for item in settings for flag in ("-c", item)), *args],
         cwd=root,
         check=True,
         capture_output=True,
