@@ -300,7 +300,37 @@ _ASSET_FORMATS = {
     ".a": "Static library",
     ".lib": "Static library",
     ".o": "Object file",
+    # A measured text .obj is a Wavefront mesh, not compiled output; see ``_format_name``.
     ".obj": "Object file",
+    # 3D models, CAD exchange files, toolpaths and color lookup tables: often text, but
+    # sample or scene data rather than code (#209).
+    ".gltf": "glTF 3D model",
+    ".glb": "glTF binary 3D model",
+    ".fbx": "FBX 3D model",
+    ".dae": "COLLADA 3D model",
+    ".stl": "STL 3D model",
+    ".ply": "PLY 3D model",
+    ".3ds": "3DS 3D model",
+    ".3mf": "3MF 3D model",
+    ".amf": "AMF 3D model",
+    ".wrl": "VRML 3D model",
+    ".x3d": "X3D 3D model",
+    ".usd": "USD 3D scene",
+    ".usda": "USD 3D scene",
+    ".usdc": "USD 3D scene",
+    ".usdz": "USD 3D scene",
+    ".mtl": "Wavefront material",
+    ".ldr": "LDraw model",
+    ".mpd": "LDraw model or DASH manifest",
+    ".ifc": "IFC building model",
+    ".step": "STEP CAD model",
+    ".stp": "STEP CAD model",
+    ".iges": "IGES CAD model",
+    ".igs": "IGES CAD model",
+    ".gcode": "G-code toolpath",
+    ".cube": "Color lookup table",
+    ".3dl": "Color lookup table",
+    ".csp": "Color lookup table",
     ".bin": "Binary data",
     ".wasm": "WebAssembly",
     ".mp3": "MP3 audio",
@@ -481,7 +511,7 @@ TEST_FIXTURE_REASON = (
 TEST_FILENAME_MARKER = re.compile(r"(?:^|[._-])(?:test|spec)(?:[._-]|$)", re.IGNORECASE)
 
 
-def _format_name(filename: str, language: str, binary: bool) -> str:
+def _format_name(filename: str, language: str, binary: bool, *, measured_text: bool = False) -> str:
     suffix = PurePosixPath(filename).suffix
     if filename.endswith((".js.map", ".mjs.map", ".cjs.map", ".ts.map")):
         return "JavaScript/TypeScript source map"
@@ -511,6 +541,9 @@ def _format_name(filename: str, language: str, binary: bool) -> str:
         return "Gradle build script"
     if suffix in _PROJECT_FORMATS:
         return _PROJECT_FORMATS[suffix]
+    if suffix == ".obj" and measured_text:
+        # Only measured text lines prove a mesh: path-only callers have no binary flag.
+        return "Wavefront OBJ mesh"
     for formats in (_CONFIG_FORMATS, _DOCUMENT_FORMATS, _ASSET_FORMATS):
         if suffix in formats:
             return formats[suffix]
@@ -605,7 +638,9 @@ def classify_file(item: FileInventory) -> FileClassification:
     filename = relative.name.casefold()
     suffix = PurePosixPath(filename).suffix
     directories = {part.casefold() for part in relative.parts[:-1]}
-    file_format = _format_name(filename, item.language, item.is_binary)
+    file_format = _format_name(
+        filename, item.language, item.is_binary, measured_text=not item.is_binary and item.loc > 0
+    )
 
     def result(category: str, basis: str) -> FileClassification:
         return FileClassification(file_format, category, CATEGORY_LABELS[category], basis)

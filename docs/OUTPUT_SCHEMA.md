@@ -257,6 +257,16 @@ The complete evidence browser filters inventory by category and lists largest
 files first. Older imported JSON remains readable with explicit missing
 classification labels rather than being reclassified as genuine unknowns.
 
+`assets_binary` also holds text formats that are scene or sample data rather than
+code: 3D models and scenes (glTF, COLLADA, FBX, STL, PLY, VRML, X3D, USD, LDraw), CAD
+exchange files (IFC, STEP, IGES), G-code toolpaths and color lookup tables (`.cube`,
+`.3dl`, `.csp`). They stay out of source-code LOC but are still team files, not
+excluded like generated or vendored code. An `.obj` with measured text lines is named
+`Wavefront OBJ mesh`; otherwise it stays `Object file`. `.mpd` is named for both common
+uses (LDraw model or MPEG-DASH manifest), since the classifier does not read contents.
+Suffixes take precedence, so the rare CSPm `.csp` or STEP 7 `.stl` source is also
+counted as an asset.
+
 ## Suggested and declared vendored folders
 
 `vendored_candidates` is a list of folders that look like upstream copies, largest first. Each row has `path`, `pattern` (a glob for exactly that folder), `files`, `loc`, `share_of_lines` (a fraction of all inventoried non-blank lines, or null), `confidence` (`high`, `medium`, `low`), `decision` (`undecided` or `declared_vendored`) and `signals` (`id`, `label`, `strong`, `detail`, `path`). It is a suggestion: file categories and origins do not depend on it. The `vendored_candidates` analyzer status says whether the check was complete or skipped, so an empty list alone is not a "none found" result.
