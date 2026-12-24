@@ -587,8 +587,9 @@ def _summarize(repos: Sequence[_Repo], now: int, thresholds: Thresholds) -> dict
     lifetimes = [value for repo in repos for value in repo.branch_lifetimes]
     branch_sizes = [value for repo in repos for value in repo.branch_commit_counts]
 
+    # Count active weeks and the span on the same week grid, so the share stays <= 1.0 (#172).
     weeks = {commit.committed // (7 * 86400) for commit in commits}
-    span_weeks = max(1, (last - first) // (7 * 86400) + 1)
+    span_weeks = last // (7 * 86400) - first // (7 * 86400) + 1
     ordered = sorted(commit.committed for commit in commits)
     longest_gap = max((later - earlier for earlier, later in pairwise(ordered)), default=0)
     months: Counter[str] = Counter(
