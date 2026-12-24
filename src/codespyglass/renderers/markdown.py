@@ -34,6 +34,7 @@ from codespyglass.renderers.composition_formats import (
     FORMAT_GROUPING_DESCRIPTION,
     group_composition_formats,
 )
+from codespyglass.renderers.dependency_upgrades import upgrades_markdown
 from codespyglass.renderers.developer_rework import render_rework_markdown
 from codespyglass.renderers.folder_selection import markdown_lines as folder_selection_markdown
 from codespyglass.renderers.line_units import LINE_UNITS_NOTE, format_kloc, format_line_prose
@@ -1136,6 +1137,7 @@ def render_report(
             if not accepted_count(advisory_exceptions)
             else "No open advisory matches; every match is accepted (recorded)."
         )
+    lines.extend(upgrades_markdown(vulnerabilities, analyzers))
     lines.extend(exceptions_markdown(advisory_exceptions))
     lines.extend(["", "## Analyzer status", "", "| Analyzer | Status | Details |", "|---|---|---|"])
     for analyzer in analyzers:

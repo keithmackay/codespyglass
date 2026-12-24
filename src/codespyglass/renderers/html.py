@@ -42,6 +42,7 @@ from codespyglass.renderers.brief import (
     render_thresholds,
 )
 from codespyglass.renderers.composition_graph import GRAPH_STYLE
+from codespyglass.renderers.dependency_upgrades import render_upgrades
 from codespyglass.renderers.developer_activity import DEVELOPER_STYLE, render_developer_activity
 from codespyglass.renderers.evidence_explorer import (
     EXPLORER_STYLE,
@@ -1256,6 +1257,8 @@ def render_html_report(
         if group.id == "security-privacy" and vulnerabilities:
             out.append(render_ready(dependency_usage))
             out.append(render_advisory_preview(vulnerabilities, escape=_e))
+        if group.id == "security-privacy":
+            out.append(render_upgrades(vulnerabilities, analyzers))
         if group.id == "security-privacy" and advisory_exceptions:
             out.append(render_exceptions(advisory_exceptions))
         if group.id == "dependency-sustainability":
