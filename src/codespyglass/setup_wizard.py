@@ -565,8 +565,8 @@ def _choose_ai_review(
     excerpts = _yes_no(
         ask,
         tell,
-        "Also send short source excerpts (likely credentials masked) so the AI can triage "
-        "security findings? This sends some source text.",
+        "Also send short source excerpts and the agent guide files (likely credentials masked) "
+        "so the AI can triage security findings and review the guide? This sends some file text.",
         bool(saved_profile and saved_profile.ai_provider and saved_profile.ai_excerpts),
     )
     return provider, excerpts

@@ -254,16 +254,27 @@ def _broken_references(
     return missing
 
 
-def _agent_guidance(root: Path, items: Sequence[FileInventory]) -> dict[str, Any]:
-    guides = sorted(
+def agent_guide_paths(root: Path, paths: Iterable[str]) -> list[str]:
+    """Relative paths of the first-party agent guides the Agent guidance signal reads."""
+    return sorted(
         {
-            item.path
-            for item in items
-            if PurePosixPath(item.path).name.casefold() in AGENT_GUIDE_NAMES
-            and counts_as_team_code(item.path)
+            path
+            for path in paths
+            if PurePosixPath(path).name.casefold() in AGENT_GUIDE_NAMES
+            and counts_as_team_code(path)
         }
         | {path for path in HIDDEN_GUIDES if _safe_file(root, path)}
     )
+
+
+def read_agent_guide(root: Path, relative: str) -> str | None:
+    """A guide's text under the same symlink, containment and size checks as the signal."""
+    path = _safe_file(root, relative)
+    return _read_text(path) if path else None
+
+
+def _agent_guidance(root: Path, items: Sequence[FileInventory]) -> dict[str, Any]:
+    guides = agent_guide_paths(root, (item.path for item in items))
     if not guides:
         return _signal(
             "agent_guidance",
@@ -653,3 +664,47 @@ def analyze_ai_readiness(
             ),
         ],
     }
+
+
+# Contract 1.1 adds the optional `guide_review` commentary, present only when the opt-in
+# ai-review feature ran; a block without it is unchanged from contract 1.0.
+GUIDE_REVIEW_CONTRACT_VERSION = "1.1"
+_GUIDE_CLARITY_NOT_MEASURED = "Clarity of the agent guide's prose"
+
+
+def with_guide_review(
+    section: dict[str, Any] | None, review: dict[str, Any] | None
+) -> dict[str, Any] | None:
+    """Attach the LLM's agent-guide commentary without touching any scored field.
+
+    The score, grade, signals and the deterministic improvements are left as they are, so
+    the grade is the same with or without the model. The prose-clarity entry leaves
+    `not_measured` only when the model produced an assessment; the model's suggestions are
+    appended to `improvements` as unscored, attributed rows.
+    """
+    if section is None or review is None:
+        return section
+    updated = {**section, "contract_version": GUIDE_REVIEW_CONTRACT_VERSION, "guide_review": review}
+    if review.get("status") != "completed":
+        return updated
+    updated["not_measured"] = [
+        entry
+        for entry in section.get("not_measured") or []
+        if not str(entry).startswith(_GUIDE_CLARITY_NOT_MEASURED)
+    ]
+    attribution = review.get("attribution")
+    updated["improvements"] = [
+        *(section.get("improvements") or []),
+        *(
+            {
+                "signal": "agent_guidance",
+                "label": LABELS["agent_guidance"],
+                "points_available": 0,
+                "action": suggestion,
+                "source": "llm",
+                "attribution": attribution,
+            }
+            for suggestion in review.get("suggestions") or []
+        ),
+    ]
+    return updated
