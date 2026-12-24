@@ -878,3 +878,14 @@ def test_embedded_nul_message_cannot_forge_numstat_or_publish_coauthor_content(t
     public = json.dumps(report)
     assert "Hidden Coauthor" not in public and "hidden-coauthor@example.invalid" not in public
     assert "hidden-message" not in public
+
+
+def test_notebook_diffs_are_not_counted_as_code_rework(tmp_path):
+    # Issue #189: git counts raw notebook JSON lines, and re-running a notebook rewrites
+    # its outputs, so notebook changes must not become source-code rework.
+    repo = _repo(tmp_path)
+    _commit(repo, "app.py", "one\ntwo\n")
+    _commit(repo, "analysis.ipynb", '{"cells": [], "nbformat": 4}\n')
+    _commit(repo, "analysis.ipynb", '{"cells": [], "nbformat": 4, "metadata": {}}\n')
+    rework = collect_developer_report(tmp_path, ["."]).report["rework"]
+    assert "Jupyter notebook" not in json.dumps(rework)
