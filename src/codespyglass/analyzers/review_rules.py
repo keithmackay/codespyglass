@@ -51,6 +51,8 @@ _TEST_FILE = re.compile(
     r"(?i)(?:^test_.*|.*_test\.[a-z0-9]+|.*\.(?:test|spec)\.[a-z0-9]+|.*Tests?\.(?:java|kt|cs|scala)"
     r"|.*\.(?:example|sample|template|dist|tmpl)(?:\.[a-z0-9]+)?|readme(?:\.[a-z0-9]+)?|.*\.md)$"
 )
+# "test data" as a whole word in a filename (keys_test_data.go); latest_data.py is not one.
+_TEST_DATA_FILE = re.compile(r"(?i)(?:^|[_.-])test[_-]?data(?:[_.-]|$)")
 _REFERENCE_VALUE = re.compile(
     r"^(?:\$\{.*\}|\{\{.*\}\}|\$\(.*\)|%\(.*\)s?|#\{.*\}|\$[A-Za-z_][A-Za-z0-9_]*|%[A-Za-z_][A-Za-z0-9_]*%"
     r"|<[^<>]{1,80}>|\[[^\[\]]{1,80}\])$"
@@ -136,7 +138,7 @@ def is_test_or_example_path(path: str) -> bool:
     parts = PurePosixPath(path.replace("\\", "/")).parts
     if any(part.casefold() in _TEST_DIRECTORIES for part in parts[:-1]):
         return True
-    return bool(parts) and bool(_TEST_FILE.match(parts[-1]))
+    return bool(parts) and bool(_TEST_FILE.match(parts[-1]) or _TEST_DATA_FILE.search(parts[-1]))
 
 
 def is_reference_value(value: str) -> bool:

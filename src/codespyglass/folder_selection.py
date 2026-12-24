@@ -7,8 +7,8 @@ or unchecked with a stated reason. Three families are unchecked by default:
 * ``build``: the issue #119 candidate list (caches, installed dependencies, build
   output, editor, operating-system and CI metadata; see ``candidate_exclusions``);
 * ``vendored``: vendored and third-party folders (``vendor``, ``third_party``,
-  ``external``, bundled libraries, ``--vendored`` declarations and folders that carry
-  vendoring metadata such as an ``UPSTREAM`` file);
+  ``external``, subfolders of a top-level ``deps``, bundled libraries, ``--vendored``
+  declarations and folders that carry vendoring metadata such as an ``UPSTREAM`` file);
 * ``tests``: test folders, judged with the shared test-path classification.
 
 Hidden folders that are not on the #119 list follow ``--include-hidden`` as before.
@@ -50,7 +50,12 @@ from codespyglass.discovery import (
     is_conventional_ci_path,
     path_admitted,
 )
-from codespyglass.file_classification import TEST_PARTS, TEST_PATH, classify_file
+from codespyglass.file_classification import (
+    TEST_PARTS,
+    TEST_PATH,
+    classify_file,
+    in_docs_spec_folder,
+)
 from codespyglass.file_classification import is_dockerfile_name as _is_dockerfile_name
 from codespyglass.path_globs import matches_glob, matches_glob_subtree
 
@@ -171,6 +176,14 @@ def folder_rule(
     lowered = name.casefold()
     if lowered in _VENDORED_NAMES:
         return FolderRule("vendored", "Conventional vendored or third-party folder name.")
+    if len(parts) == 2 and parts[0].casefold() == "deps":
+        # Same heuristic as the file classification (source_origin.ROOT_DEPS_REASON):
+        # only the subfolders of a top-level deps/ folder, never deps/ itself.
+        return FolderRule(
+            "vendored",
+            "Subfolder of a top-level deps/ folder, a common vendored-dependency layout "
+            "(folder-name heuristic).",
+        )
     if len(parts) > 1 and (parts[-2].casefold(), lowered) in _VENDORED_PAIRS:
         return FolderRule("vendored", "Bundled front-end library folder.")
     if vendored_patterns and matches_glob_subtree(relative_path, vendored_patterns):
@@ -182,7 +195,8 @@ def folder_rule(
     )
     if markers:
         return FolderRule("vendored", f"Carries vendoring metadata ({markers[0]}).")
-    if is_test_folder_name(name):
+    # A documentation spec folder (``doc/specs``) holds design documents, not tests.
+    if is_test_folder_name(name) and not in_docs_spec_folder(relative_path + "/"):
         return FolderRule("tests", "Test folder (test naming convention).")
     if name.startswith("."):
         return FolderRule("hidden", "Hidden folder; analysed only with --include-hidden.")
@@ -714,6 +728,38 @@ class FolderSelection:
         """
         return self.file_checked(relative_file) or is_conventional_ci_path(relative_file)
 
+    def vendored_by_default(self, relative_file: str) -> bool:
+        """Whether a file is out of the code metrics only because its tree is vendored.
+
+        True when the folder that unchecks it is a vendored folder left at its default.
+        A test or build folder inside the tree, or a folder the user unchecked, is not.
+        """
+        if self.metric_file(relative_file):
+            return False
+        parent = relative_file.rsplit("/", 1)[0] if "/" in relative_file else "."
+        root = self.states.get(self.state_for(parent).unchecked_root or "")
+        if root is None or root.category != "vendored" or root.decision != "default":
+            return False
+        # A folder above the tree that the user (or a remembered choice) unchecked wins too.
+        if any(
+            not (state := self.states[ancestor]).checked
+            and state.decision not in {"default", "inherited"}
+            for ancestor in _ancestors(root.path)
+            if ancestor in self.states
+        ):
+            return False
+        # A collapsed tree lists no inner folders, so judge those below the root here.
+        parts = parent.split("/")
+        for depth in range(len(root.path.split("/")) + 1, len(parts) + 1):
+            rule = folder_rule("/".join(parts[:depth]))
+            if (
+                rule is not None
+                and rule.category != "vendored"
+                and not (rule.category == "hidden" and self.include_hidden)
+            ):
+                return False
+        return True
+
     def checked_folders(self) -> list[str]:
         return [path for path, state in self.states.items() if state.checked and path != "."]
 
@@ -1077,12 +1123,18 @@ def _count_text(node: FolderNode) -> str:
 
 
 def tree_rows(
-    selection: FolderSelection, expanded: set[str] | None = None, *, max_rows: int = 400
+    selection: FolderSelection,
+    expanded: set[str] | None = None,
+    *,
+    max_rows: int = 400,
+    notes: Mapping[str, str] | None = None,
 ) -> tuple[list[tuple[str, str]], int]:
     """Visible (path, text) rows for a tree; children show only for expanded folders.
 
     ``expanded=None`` shows every folder except the contents of unchecked folders, which
-    follow their parent. Returns the rows and how many folders were not shown.
+    follow their parent. ``notes`` adds a remark to a folder's row (the guided flow's
+    possible-upstream-copy suggestions). Returns the rows and how many folders were not
+    shown.
     """
     rows: list[tuple[str, str]] = []
     hidden = 0
@@ -1116,6 +1168,8 @@ def tree_rows(
                 )
             elif state.user_changed:
                 note = f"  -- checked ({_decision_text(state)})"
+            if notes and child in notes:
+                note += f"  -- {notes[child]}"
             indent = "  " * (child_node.depth - 1)
             more = "" if show_children or not child_node.children else " (+)"
             rows.append(

@@ -81,6 +81,15 @@ def test_branch_lifetime_merge_style_and_stale_branches_are_measured(repo):
     assert collection.file_stats["app/core.py"].commits == 2
 
 
+def test_recently_active_accounts_leave_out_bots_like_the_author_total(repo):
+    _commit(repo, "lock.txt", "chore: bump", "2026-05-07T10:00:00+00:00",
+            email="1+helper[bot]@users.noreply.example.com")  # fmt: skip
+    people = collect_delivery_insights(repo, ["."], now=NOW).report["aggregate"]["people"]
+
+    assert people["all_time"]["author_accounts"] == 2
+    assert people["active_last_90_days"] == 2
+
+
 def test_report_contains_no_identities_branch_names_or_subjects(repo):
     collection = collect_delivery_insights(repo, ["."], ["app/core.py"], now=NOW)
     text = json.dumps(collection.report)
@@ -116,6 +125,51 @@ def test_missing_or_non_git_directory_is_unavailable_not_an_error(tmp_path):
 )
 def test_commit_type_prefers_explicit_convention_then_keywords(subject, expected):
     assert commit_type(subject) == expected
+
+
+def test_tests_change_with_code_counts_unit_test_sources_not_spec_docs(tmp_path):
+    # Issue #214: a ``doc/specs`` document is not a test change; a ``ut_*`` C++ test is.
+    root = tmp_path / "project"
+    root.mkdir()
+    _git(root, "init", "-b", "main")
+    plan = [
+        ("src/app.cpp", "doc/specs/x/spec.md"),
+        ("src/host/lib.cpp", "src/host/ut_host/ScreenBufferTests.cpp"),
+        ("src/other.cpp", "tests/fixtures/data.json"),
+    ]
+    for day, (source, other) in enumerate(plan, start=1):
+        for name in (source, other):
+            path = root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(f"{day}\n")
+        _git(root, "add", "-A")
+        _git(root, "commit", "-m", f"change {day}", date=f"2026-05-0{day}T10:00:00+00:00")
+    collection = collect_delivery_insights(root, ["."], [], now=NOW)
+    discipline = collection.report["aggregate"]["test_discipline"]
+    assert discipline["source_commits"] == 3
+    assert discipline["source_commits_touching_tests"] == 1
+
+
+def test_a_marker_only_test_file_is_not_also_counted_as_a_source_change(tmp_path):
+    # Review of #214: ``foo_spec.js`` and ``foo_test.ts`` are test files by the marker
+    # fallback, so a commit touching only them is not a source commit that "touches tests".
+    root = tmp_path / "project"
+    root.mkdir()
+    _git(root, "init", "-b", "main")
+    for day, names in enumerate(
+        (("src/app.js",), ("src/foo_spec.js",), ("src/foo_test.ts", "lib/test_util.js")),
+        start=1,
+    ):
+        for name in names:
+            path = root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(f"{day}\n")
+        _git(root, "add", "-A")
+        _git(root, "commit", "-m", f"change {day}", date=f"2026-05-0{day}T10:00:00+00:00")
+    collection = collect_delivery_insights(root, ["."], [], now=NOW)
+    discipline = collection.report["aggregate"]["test_discipline"]
+    assert discipline["source_commits"] == 1
+    assert discipline["source_commits_touching_tests"] == 0
 
 
 def test_subject_sample_is_even_across_ninety_days():

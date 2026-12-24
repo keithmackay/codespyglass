@@ -13,6 +13,7 @@ from html import escape
 from typing import Any
 
 from codespyglass.advisories import vulnerability_sort_key
+from codespyglass.advisory_severity import display_bucket
 from codespyglass.analyzers.application_layers import (
     LayerClassification,
     application_layer_summary,
@@ -28,7 +29,10 @@ from codespyglass.languages.runner import LIMITATIONS, SourceAnalysis, summaries
 from codespyglass.models import AnalyzerStatus, Finding, MetricAssessment, MetricCoverage, ScanScope
 from codespyglass.priorities import PriorityAssessment, build_priority_assessments
 from codespyglass.renderers.advisory_details import advisory_anchor, render_advisory_preview
+from codespyglass.renderers.advisory_exceptions import exceptions_note, render_exceptions
+from codespyglass.renderers.advisory_fixes import render_ready
 from codespyglass.renderers.ai_attribution import render_ai_attribution_html
+from codespyglass.renderers.ai_readiness import render_ai_readiness_html
 from codespyglass.renderers.brief import (
     BRIEF_SCRIPT,
     BRIEF_STYLE,
@@ -49,6 +53,7 @@ from codespyglass.renderers.folder_selection import html_section as folder_selec
 from codespyglass.renderers.json import render_results
 from codespyglass.renderers.line_units import format_kloc, format_line_prose
 from codespyglass.renderers.nearby_details import NEARBY_STYLE, render_nearby_details_script
+from codespyglass.renderers.origin_trees import render_vendored_trees_html
 from codespyglass.renderers.priority_dashboard import (
     PRIORITY_STYLE,
     priority_legend,
@@ -76,6 +81,7 @@ from codespyglass.renderers.system_sections import (
     render_repository_activity,
     render_system_overview,
 )
+from codespyglass.renderers.vendored_candidates import render_vendored_candidates_html
 from codespyglass.report_context import build_report_context
 from codespyglass.report_links import SiblingReportLink
 from codespyglass.run_contact import RunContact, RunContactError, parse_run_contact
@@ -436,6 +442,7 @@ def render_html_report(
     findings: Sequence[Finding] = (),
     dependencies: Sequence[Dependency] = (),
     vulnerabilities: Sequence[Vulnerability] = (),
+    advisory_exceptions: Mapping[str, Any] | None = None,
     analyzers: Sequence[AnalyzerStatus] = (),
     package_licenses: Sequence[PackageLicense] = (),
     declared_package_licenses: Sequence[DeclaredPackageLicense] = (),
@@ -457,8 +464,11 @@ def render_html_report(
     insights: Mapping[str, Any] | None = None,
     sibling_links: Sequence[SiblingReportLink] = (),
     dependency_usage: Mapping[str, Any] | None = None,
+    vendored_candidates: Sequence[Mapping[str, Any]] = (),
 ) -> str:
     """Render summary, descriptive inventory, grouped evidence, and limitations."""
+    from codespyglass.renderers.vendored_assessment import render_vendored_assessment_html
+
     brief_markup = render_brief(insights) if insights else ""
     saved_results_supplied = results_json is not None
     priorities = (
@@ -563,12 +573,13 @@ def render_html_report(
     vulnerability_facts = len(vulnerabilities)
     license_facts = len(package_licenses) + len(declared_package_licenses)
     vulnerability_severity = Counter(
-        (vulnerability.severity or "unknown").strip().casefold()
-        for vulnerability in vulnerabilities
+        display_bucket(vulnerability.severity) for vulnerability in vulnerabilities
     )
     critical_high_vulnerabilities = (
         vulnerability_severity["critical"] + vulnerability_severity["high"]
     )
+    unrated_vulnerabilities = vulnerability_severity["unknown"]
+    unrated_note = f", {unrated_vulnerabilities:,} unrated" if unrated_vulnerabilities else ""
     continuity_candidates = sum(
         finding.category
         in {
@@ -623,25 +634,38 @@ def render_html_report(
         else "No potential local-secrets filename candidate was recorded; this is not proof that secrets are absent."
     )
     vendored_vulnerabilities = [item for item in vulnerabilities if item.vendored]
+    vendored_severity = Counter(display_bucket(item.severity) for item in vendored_vulnerabilities)
+    vendored_unrated = (
+        f", {vendored_severity['unknown']:,} unrated" if vendored_severity["unknown"] else ""
+    )
     vendored_note = (
         f" Of these, {len(vendored_vulnerabilities):,} are in vendored code "
-        f"({sum((item.severity or '').strip().casefold() in {'critical', 'high'} for item in vendored_vulnerabilities):,} critical/high), "
+        f"({vendored_severity['critical'] + vendored_severity['high']:,} critical/high{vendored_unrated}), "
         "from lockfiles in vendored folders (--vendored or conventional third-party folders); "
         "they are included in the totals."
         if vendored_vulnerabilities
         else ""
     )
+    non_production_vulnerabilities = [item for item in vulnerabilities if item.non_production]
+    if non_production_vulnerabilities:
+        vendored_note += (
+            f" {len(non_production_vulnerabilities):,} come from test-fixture or archived "
+            "lockfiles (a folder-name heuristic); they are listed but do not count toward the "
+            "Dependencies grade."
+        )
+    if accepted_note := exceptions_note(advisory_exceptions):
+        vendored_note += f" {accepted_note}"
     if vulnerability_lookup_state == "completed":
         vulnerability_summary = (
             f"{len(vulnerabilities):,} known advisory match(es) "
             f"({vulnerability_severity['critical']:,} critical, "
-            f"{vulnerability_severity['high']:,} high); Lookup status: completed."
+            f"{vulnerability_severity['high']:,} high{unrated_note}); Lookup status: completed."
             f"{vendored_note}"
         )
     elif vulnerability_lookup_state in {"partial", "failed"}:
         vulnerability_summary = (
             f"Known advisory lookup {vulnerability_lookup_state}; "
-            f"{len(vulnerabilities):,} match record(s) available, with incomplete coverage."
+            f"{len(vulnerabilities):,} match record(s) available{unrated_note}, with incomplete coverage."
             f"{vendored_note}"
         )
     else:
@@ -651,10 +675,12 @@ def render_html_report(
         )
     if vulnerability_lookup_state == "completed":
         vulnerability_kpi_value = f"{critical_high_vulnerabilities:,}"
-        vulnerability_kpi_label = "Critical/high advisory matches"
+        vulnerability_kpi_label = f"Critical/high advisory matches{unrated_note}"
     elif vulnerability_lookup_state in {"partial", "failed"}:
         vulnerability_kpi_value = f"{critical_high_vulnerabilities:,}" if vulnerabilities else "—"
-        vulnerability_kpi_label = f"Critical/high results · lookup {vulnerability_lookup_state}"
+        vulnerability_kpi_label = (
+            f"Critical/high results{unrated_note} · lookup {vulnerability_lookup_state}"
+        )
     else:
         vulnerability_kpi_value = "—"
         vulnerability_kpi_label = f"Critical/high advisory lookup · {vulnerability_lookup_state}"
@@ -744,6 +770,9 @@ def render_html_report(
         render_system_overview(
             project_structure, repository_activity, composition_graph=composition_graph, escape=_e
         ),
+        render_vendored_candidates_html(
+            vendored_candidates, scan_scope.folder_decisions, escape=_e
+        ),
         render_repository_activity(repository_activity, escape=_e),
         render_developer_activity(developer_activity, escape=_e),
         render_ai_attribution_html(saved_header.get("ai_attribution"), escape=_e),
@@ -760,6 +789,11 @@ def render_html_report(
             finding_href=lambda rule_id: (
                 resolve_priority_ref(f"finding:{rule_id}") or "#evidence-explorer"
             ),
+        ),
+        render_vendored_trees_html(project_structure.get("vendored_trees"), escape=_e),
+        render_ai_readiness_html(saved_header.get("ai_readiness"), escape=_e),
+        render_vendored_assessment_html(
+            insights, project_structure.get("vendored_trees"), escape=_e
         ),
         render_language_scorecards(project_structure, escape=_e),
         render_external_tool_results(external_tool_runs or (), escape=_e),
@@ -1220,7 +1254,10 @@ def render_html_report(
                 "the files that import each vulnerable package</a>.</p>"
             )
         if group.id == "security-privacy" and vulnerabilities:
+            out.append(render_ready(dependency_usage))
             out.append(render_advisory_preview(vulnerabilities, escape=_e))
+        if group.id == "security-privacy" and advisory_exceptions:
+            out.append(render_exceptions(advisory_exceptions))
         if group.id == "dependency-sustainability":
             if dependencies:
                 out.append(
@@ -1426,7 +1463,7 @@ def render_html_report(
             (
                 '<p class="muted">More information needed and context are kept separate from the scale. A best-practice rating applies only to that measured check. Improvement targets are conditional on meeting the stated criterion; no overall score or cost estimate is calculated.</p>'
                 if not brief_markup
-                else f'<p class="muted">More information needed and context are kept separate from the scale. A best-practice rating applies only to that measured check. The overall grade and area grades in the opening brief are a heuristic roll-up of these metric ratings: each area takes its worst graded signal, and the overall grade averages the graded areas, held within a configured number of steps of the weakest area (two by default; see the thresholds listed at the end of this report). Five-point levels map to letters: {GRADE_LEVEL_MAP}. There is no E. Unmeasured areas are excluded rather than assumed healthy. Improvement targets are conditional on meeting the stated criterion; no cost estimate is calculated.</p>'
+                else f'<p class="muted">More information needed and context are kept separate from the scale. A best-practice rating applies only to that measured check. The overall grade and area grades in the opening brief are a heuristic roll-up of these metric ratings: each area takes its worst graded signal, raised one step when enough of its graded signals are healthy (the brief states the rule, and each area that earned the step says so), and the overall grade averages the graded areas, held within a configured number of steps of the weakest area (two by default; see the thresholds listed at the end of this report). Five-point levels map to letters: {GRADE_LEVEL_MAP}. There is no E. Unmeasured areas are excluded rather than assumed healthy. Improvement targets are conditional on meeting the stated criterion; no cost estimate is calculated.</p>'
             ),
             "</section>",
             '<footer>CodeSpyglass is a decision-support tool. Review evidence, scope, and limitations before drawing conclusions. <a href="#top">Return to top</a></footer>',

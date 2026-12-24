@@ -13,9 +13,11 @@ from html import escape
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from codespyglass.advisory_exceptions import collection_section, inherited_exception_files
 from codespyglass.analyzers.inventory import FileInventory
 from codespyglass.discovery import is_excluded_path
 from codespyglass.path_globs import matches_glob_subtree
+from codespyglass.renderers.advisory_exceptions import render_exceptions
 from codespyglass.renderers.csv import render_inventory_csv
 from codespyglass.renderers.line_units import format_kloc
 from codespyglass.report_links import SiblingReportLink, render_sibling_links
@@ -25,6 +27,7 @@ from codespyglass.subprojects import (
     build_project_composition,
     project_for_path,
 )
+from codespyglass.vendored_candidates import AUTOMATIC_EXCLUDE
 
 MAX_COLLECTION_PROJECTS = 100
 COLLECTION_ARTIFACT_TYPE = "codespyglass.collection"
@@ -202,7 +205,9 @@ def _preflight(output: Path, plans: Sequence[_Plan], *, force: bool) -> None:
                 )
 
 
-def _report_summary(plan: _Plan, output: Path) -> dict[str, Any]:
+def _report_summary(
+    plan: _Plan, output: Path, lookups: list[tuple[bool, dict[str, Any] | None]]
+) -> dict[str, Any]:
     record: dict[str, Any] = {
         "id": plan.project.id,
         "path": plan.project.path,
@@ -231,6 +236,10 @@ def _report_summary(plan: _Plan, output: Path) -> dict[str, Any]:
     data = json.loads(result_path.read_text(encoding="utf-8"))
     if not isinstance(data, dict) or not isinstance(data.get("files"), list):
         raise TypeError("child report JSON has an invalid shape")
+    statuses = {row["name"]: row["status"] for row in data["analyzers"]}
+    lookup = None if "advisory_exceptions" in statuses else statuses.get("vulnerability_lookup")
+    checked = lookup == "completed" or (lookup == "skipped" and not data["dependencies"])
+    lookups.append((checked, data.get("advisory_exceptions")))
     expected = {
         Path(item.path).relative_to(plan.project.path).as_posix()
         if plan.project.path != "."
@@ -378,6 +387,7 @@ def _index_html(payload: dict[str, Any], sibling_links: Sequence[SiblingReportLi
         out.append(
             "<p>No incomplete report or declared analyzer/metric gap was recorded. Each report still defines its measurement limits.</p>"
         )
+    out.append(render_exceptions(payload.get("advisory_exceptions")))
     out.append("</section></main></body></html>")
     return "\n".join(out)
 
@@ -443,6 +453,9 @@ def write_scan_collection(
     _preflight(output, plans, force=bool(scan_kwargs.get("force", False)))
     output.mkdir(parents=True, exist_ok=True)
     started = datetime.now(UTC).isoformat()
+    # Repository-wide advisory exceptions also apply inside each child project's report.
+    lookups: list[tuple[bool, dict[str, Any] | None]] = []
+    exceptions = inherited_exception_files(root, scan_kwargs.get("advisory_exceptions"), excludes)
     records: list[dict[str, Any]] = []
     for plan in plans:
         try:
@@ -464,23 +477,44 @@ def write_scan_collection(
                 boundary = root / other.path
                 if boundary != plan.root and boundary.is_relative_to(plan.root):
                     extra_paths.append(boundary)
-            child_excludes = [
-                mapped for pattern in excludes for mapped in _mapped_globs(pattern, plan)
-            ]
+            parent_notes = scan_kwargs.get("folder_notes") or {}
+            folder_notes: dict[str, str] = {}
+
+            def mapped_patterns(
+                patterns: Sequence[str],
+                flag: str,
+                mapping: Callable[[str, _Plan], tuple[str, ...]],
+                plan: _Plan = plan,
+                notes: dict[str, str] = folder_notes,
+                parent_notes: dict[str, str] = parent_notes,
+            ) -> list[str]:
+                """Re-rooted globs, each keeping the reason its parent pattern had."""
+                result = []
+                for pattern in patterns:
+                    reason = parent_notes.get(pattern, f"Named with {flag} for the whole scan.")
+                    for mapped in mapping(pattern, plan):
+                        notes.setdefault(mapped, reason)
+                        result.append(mapped)
+                return result
+
+            child_excludes = mapped_patterns(excludes, "--exclude", _mapped_globs)
             for excluded in extra_paths:
                 if excluded.is_relative_to(plan.root):
-                    child_excludes.append(
+                    boundary_glob = (
                         _literal_glob(excluded.relative_to(plan.root).as_posix()) + "/**"
                     )
+                    folder_notes[AUTOMATIC_EXCLUDE + boundary_glob] = ""
+                    child_excludes.append(boundary_glob)
             kwargs.update(
                 excludes=tuple(dict.fromkeys(child_excludes)),
                 vendored=tuple(
                     dict.fromkeys(
-                        mapped
-                        for pattern in scan_kwargs.get("vendored", ())
-                        for mapped in _mapped_vendored_globs(pattern, plan)
+                        mapped_patterns(
+                            scan_kwargs.get("vendored", ()), "--vendored", _mapped_vendored_globs
+                        )
                     )
                 ),
+                folder_notes=folder_notes,
                 sql_dialect_overrides=tuple(
                     (mapped, dialect)
                     for pattern, dialect in scan_kwargs.get("sql_dialect_overrides", ())
@@ -492,7 +526,16 @@ def write_scan_collection(
                     [], "completed", [], plan.project.is_git_repository, 1
                 ),
                 _collection_dispatch=False,
+                advisory_exceptions=None,
+                _inherited_exceptions=exceptions,
                 _collection_exclude_paths=tuple(dict.fromkeys(extra_paths)),
+            )
+            kwargs["assess_vendored"] = tuple(
+                dict.fromkeys(
+                    mapped
+                    for pattern in scan_kwargs.get("assess_vendored", ())
+                    for mapped in _mapped_vendored_globs(pattern, plan)
+                )
             )
             if kwargs.get("folder_choices") is not None:
                 # Folder choices are relative to the overall root; re-root them per project.
@@ -500,7 +543,7 @@ def write_scan_collection(
             if plan.project.id == "root":
                 kwargs["_report_label"] = plan.project.name
             scan(plan.root, plan.output, **kwargs)
-            record = _report_summary(plan, output)
+            record = _report_summary(plan, output, lookups)
         except Exception as exc:  # noqa: BLE001 - one child must not discard other reports
             record = {
                 "id": plan.project.id,
@@ -565,6 +608,12 @@ def write_scan_collection(
             "history_until": scan_kwargs.get("git_until"),
         },
     }
+    if report_layout == "subprojects" and scan_kwargs.get("vulnerability_mode"):
+        # A child that failed or was too large to read left no entry, so nothing is stale yet.
+        lookups += [(False, None)] * (len(plans) - len(lookups))
+        section = collection_section(exceptions, lookups, today=datetime.now(UTC).date())
+        if section is not None:
+            payload["advisory_exceptions"] = section
     if report_layout == "both":
         kwargs = dict(scan_kwargs)
         kwargs.update(

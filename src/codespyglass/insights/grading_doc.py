@@ -30,7 +30,7 @@ from codespyglass.languages.registry import (
     manifest,
 )
 from codespyglass.languages.runner import rules
-from codespyglass.priorities import RUBRICS, build_priority_assessments
+from codespyglass.priorities import RUBRIC_NOTES, RUBRICS, build_priority_assessments
 
 REGENERATE = "uv run python -m codespyglass.insights.grading_doc > docs/GRADING_CRITERIA.md"
 # Metrics computed from per-language function measurements (syntax-decisions-v1 only).
@@ -64,6 +64,13 @@ _PROFILE_COUNTS = {
     "sql-static-v1": SQL_METRICS,
     "infrastructure-static-v1": INFRASTRUCTURE_METRICS,
 }
+
+
+_INLINE_TESTS_NOTE = (
+    "Heuristic. Needs `tests.min_source_commits` source-changing commits. Not raised when at "
+    "least `tests.inline_language_share` of them change Rust source, whose unit tests sit "
+    "inline in the same file."
+)
 
 
 def _letter(level: int) -> str:
@@ -100,6 +107,7 @@ def _rubric_table(metric_id: str, titles: dict[str, str], depth: str = "####") -
             ["Grade", "Criterion"],
             [[_letter(level), criteria[level]] for level in range(5, 0, -1)],
         ),
+        *([RUBRIC_NOTES[metric_id], ""] if metric_id in RUBRIC_NOTES else []),
     ]
 
 
@@ -181,7 +189,7 @@ def _language_section(identifier: str, titles: dict[str, str]) -> list[str]:
         lines += [
             (
                 "Function metrics are graded from the highest value found in project source "
-                "(generated, vendored and unknown-origin files are excluded). A or B needs "
+                "(generated, vendored and unknown-origin files are excluded, and so are test files, whose functions stay in the function evidence but do not grade production code health). A or B needs "
                 "complete parsing of every applicable file."
             ),
             "",
@@ -245,6 +253,10 @@ class SignalRule:
     note: str = ""
 
 
+_AI_READING = "Heuristic. Only under the AI-assisted delivery reading."
+_PEOPLE_READING = "Not graded under the AI-assisted delivery reading."
+
+
 def _history(t: Thresholds) -> str:
     days = t.integer("history.recent_days")
     return "the last year" if days == 365 else f"the last {days:,} days"
@@ -256,7 +268,9 @@ def _pipeline_rules() -> list[SignalRule]:
         "Azure DevOps branch policies (Code Read) or GitHub rulesets and branch protection "
         "(Metadata Read; classic-protection details need Administration Read). Share of scanned "
         "hosted repositories in which the local scan found source files; only enabled, blocking "
-        "policies or active rules covering the default branch count."
+        "policies or active rules covering the default branch count. A protected GitHub "
+        "default branch whose classic-protection details the token cannot read is left out "
+        "of the share: its settings are unknown, not missing."
     )
     runs = (
         "Azure DevOps pipelines (Build Read) or GitHub Actions workflows (Actions Read). Share "
@@ -518,7 +532,9 @@ def _pipeline_rules() -> list[SignalRule]:
             "secret scanning alerts (Read), only where the scanner is enabled; not enabled is "
             "never graded here. On GitHub only alerts in application code count (Dependabot: "
             "runtime or unknown scope); alerts in tests, scripts and tooling, generated and "
-            "vendored or third-party code are reported separately and never graded.",
+            "vendored or third-party code are reported separately and never graded. "
+            "Secret-scanning alerts from custom patterns, which match text an organisation "
+            "defined, are counted separately and never graded.",
         ),
         SignalRule(
             "security",
@@ -720,7 +736,7 @@ def _flow_rules() -> list[SignalRule]:
                 "Share of source-changing commits that also change a test is below "
                 f"{_share(t.number('tests.share_rare'))}."
             ),
-            "Heuristic. Needs `tests.min_source_commits` source-changing commits.",
+            _INLINE_TESTS_NOTE,
         ),
         SignalRule(
             "testing",
@@ -730,7 +746,7 @@ def _flow_rules() -> list[SignalRule]:
                 f"Share is at least {_share(t.number('tests.share_rare'))} and below "
                 f"{_share(t.number('tests.share_some'))}."
             ),
-            "Heuristic. Needs `tests.min_source_commits` source-changing commits.",
+            _INLINE_TESTS_NOTE,
         ),
         SignalRule(
             "testing",
@@ -756,13 +772,14 @@ def _flow_rules() -> list[SignalRule]:
             2,
             lambda t: f"One account covers half of the commits in {_history(t)} (bus factor 1).",
             "Shown as 'A single maintainer carries all of the work' when only one account "
-            "committed.",
+            "committed. " + _PEOPLE_READING,
         ),
         SignalRule(
             "team",
             "Knowledge is concentrated in two people",
             3,
             lambda t: f"Two accounts cover half of the commits in {_history(t)}.",
+            _PEOPLE_READING,
         ),
         SignalRule(
             "team",
@@ -772,6 +789,7 @@ def _flow_rules() -> list[SignalRule]:
                 f"At least 3 and fewer than {t.integer('team.bus_factor_best')} accounts are "
                 f"needed to cover half of the commits in {_history(t)}."
             ),
+            _PEOPLE_READING,
         ),
         SignalRule(
             "team",
@@ -781,6 +799,7 @@ def _flow_rules() -> list[SignalRule]:
                 f"At least {t.integer('team.bus_factor_best')} accounts are needed to "
                 f"cover half of the commits in {_history(t)}."
             ),
+            _PEOPLE_READING,
         ),
         SignalRule(
             "team",
@@ -791,7 +810,7 @@ def _flow_rules() -> list[SignalRule]:
                 f"changed lines came from accounts with no commit in the last "
                 f"{t.integer('team.inactive_days')} days of history."
             ),
-            "Heuristic. Aliases are not merged.",
+            "Heuristic. Aliases are not merged. " + _PEOPLE_READING,
         ),
         SignalRule(
             "team",
@@ -805,6 +824,7 @@ def _flow_rules() -> list[SignalRule]:
                 "modules hold less than "
                 f"{_share(t.number('knowledge.solo_line_share_high'))} of source lines."
             ),
+            _PEOPLE_READING,
         ),
         SignalRule(
             "team",
@@ -814,6 +834,167 @@ def _flow_rules() -> list[SignalRule]:
                 "Single-author modules hold at least "
                 f"{_share(t.number('knowledge.solo_line_share_high'))} of source lines."
             ),
+            _PEOPLE_READING,
+        ),
+        SignalRule(
+            "team",
+            "Operating knowledge is documented",
+            5,
+            lambda t: "Entry points, architecture, decision records and runbooks are all found.",
+            _AI_READING,
+        ),
+        SignalRule(
+            "team",
+            "Operating knowledge is documented",
+            4,
+            lambda t: "Three of those four kinds of document are found.",
+            _AI_READING,
+        ),
+        SignalRule(
+            "team",
+            "Operating knowledge has documentation gaps",
+            3,
+            lambda t: "Two of the four kinds are found.",
+            _AI_READING,
+        ),
+        SignalRule(
+            "team",
+            "Operating knowledge has documentation gaps",
+            2,
+            lambda t: "One or none of the four kinds is found.",
+            _AI_READING,
+        ),
+        SignalRule(
+            "team",
+            "Documentation changes alongside code",
+            5,
+            lambda t: (
+                f"At least {_share(t.number('ai_delivery.docs_share_best'))} of recent source-changing commits also change documentation."
+            ),
+            _AI_READING,
+        ),
+        SignalRule(
+            "team",
+            "Documentation changes alongside code",
+            4,
+            lambda t: f"The share is at least {_share(t.number('ai_delivery.docs_share_ok'))}.",
+            _AI_READING,
+        ),
+        SignalRule(
+            "team",
+            "Documentation rarely changes with the code",
+            3,
+            lambda t: f"The share is below {_share(t.number('ai_delivery.docs_share_ok'))}.",
+            _AI_READING,
+        ),
+        SignalRule(
+            "team",
+            "The agents' operating rules are written down and current",
+            5,
+            lambda t: (
+                f"Agent instruction files exist and changed within {t.integer('ai_delivery.rules_stale_days')} days of the latest commit."
+            ),
+            _AI_READING,
+        ),
+        SignalRule(
+            "team",
+            "The agents' operating rules are written down",
+            4,
+            lambda t: (
+                "Agent instruction files exist, but the history read does not show the age of all of them."
+            ),
+            _AI_READING,
+        ),
+        SignalRule(
+            "team",
+            "The agents' operating rules may be out of date",
+            3,
+            lambda t: (
+                f"The least recently updated ones changed more than {t.integer('ai_delivery.rules_stale_days')} days before the latest commit."
+            ),
+            _AI_READING,
+        ),
+        SignalRule(
+            "team",
+            "Some repositories have no written agent rules",
+            3,
+            lambda t: (
+                "At least one scanned repository has agent instruction files and one has none."
+            ),
+            _AI_READING,
+        ),
+        SignalRule(
+            "team",
+            "The agents' operating rules are not written down",
+            2,
+            lambda t: "No agent instruction file is found at a repository root.",
+            _AI_READING,
+        ),
+        SignalRule(
+            "team",
+            "Changes trace back to an issue or pull request",
+            5,
+            lambda t: (
+                f"At least {_share(t.number('ai_delivery.traceable_share_best'))} of recent commits reference an issue or pull request, directly or through their merge."
+            ),
+            _AI_READING,
+        ),
+        SignalRule(
+            "team",
+            "Changes trace back to an issue or pull request",
+            4,
+            lambda t: (
+                f"The share is at least {_share(t.number('ai_delivery.traceable_share_ok'))}."
+            ),
+            _AI_READING,
+        ),
+        SignalRule(
+            "team",
+            "Many changes cannot be traced to an issue or pull request",
+            3,
+            lambda t: (
+                f"The share is at least {_share(t.number('ai_delivery.traceable_share_low'))}."
+            ),
+            _AI_READING,
+        ),
+        SignalRule(
+            "team",
+            "Many changes cannot be traced to an issue or pull request",
+            2,
+            lambda t: f"The share is below {_share(t.number('ai_delivery.traceable_share_low'))}.",
+            _AI_READING,
+        ),
+        SignalRule(
+            "team",
+            "Several people can operate the system",
+            5,
+            lambda t: (
+                f"At least {t.integer('ai_delivery.operators_best')} accounts not marked as bots approved or merged pull requests."
+            ),
+            _AI_READING,
+        ),
+        SignalRule(
+            "team",
+            "Several people can operate the system",
+            4,
+            lambda t: "More than one, and fewer than that.",
+            _AI_READING,
+        ),
+        SignalRule(
+            "team",
+            "One person operates the system",
+            2,
+            lambda t: (
+                f"Exactly one such account, with the merging account known for at least {t.integer('review.min_merged_pull_requests')} pull requests."
+            ),
+            _AI_READING,
+        ),
+        SignalRule(
+            "team",
+            "No human operator is visible",
+            2,
+            lambda t: "Only accounts marked as bots approved or merged.",
+            _AI_READING,
         ),
         SignalRule(
             "architecture",
@@ -862,7 +1043,7 @@ def _flow_rules() -> list[SignalRule]:
             "Complex files are also the most frequently changed",
             3,
             lambda t: (
-                "At least one hotspot file: "
+                "At least one hotspot file (test files are not counted): "
                 f"{t.integer('hotspots.min_recent_commits')} or more commits in {_history(t)} "
                 f"and a function decision score of {t.integer('hotspots.min_decision_score')} or "
                 f"more. Fewer than {t.integer('hotspots.many_files')} such files."

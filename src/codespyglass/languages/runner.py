@@ -8,7 +8,7 @@ import stat
 import sys
 from collections import defaultdict
 from collections.abc import Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import asdict, dataclass, field, replace
 from importlib import import_module, metadata
 from pathlib import Path
 from typing import Literal, TypedDict, cast
@@ -29,6 +29,7 @@ from codespyglass.languages.base import (
     SourceNotMeasured,
 )
 from codespyglass.languages.profiles import (
+    CALLABLE_METRICS,
     MetricSummary,
     normalize_metrics,
     summarize_metrics,
@@ -93,6 +94,51 @@ class SourceAnalysis:
     first_unparsed_line: int | None = None
     # SQL only: "explicit" (--sql-dialect or a --sql-dialect-for match) or "inferred".
     dialect_basis: str | None = None
+
+
+PER_CALLABLE_METRICS = CALLABLE_METRICS[1:]
+
+
+def source_analysis_record(item: SourceAnalysis) -> dict[str, object]:
+    """Serialize one file, keeping each per-callable metric once (#174).
+
+    In memory a file carries one metric record per callable for every per-callable
+    metric, repeating `functions[]` exactly. The saved record keeps one record per
+    metric: the largest value, the line of that callable and the callable count, so
+    the file-level reading stays visible and every per-callable value stays in
+    `functions[]`. A metric whose records are not all completed per-callable values
+    (unavailable, not applicable, no line) is written unchanged.
+    """
+    record = asdict(item)
+    if item.functions is None:
+        return record
+    metrics: list[dict[str, object]] = []
+    collapsed: set[str] = set()
+    for value in item.metrics:
+        metric_id = value.metric_id
+        if metric_id in collapsed:
+            continue
+        if metric_id in PER_CALLABLE_METRICS:
+            group = [entry for entry in item.metrics if entry.metric_id == metric_id]
+            if len(group) == len(item.functions) and all(
+                entry.status == "completed" and entry.value is not None and entry.line is not None
+                for entry in group
+            ):
+                worst = max(group, key=lambda entry: (entry.value or 0, -(entry.line or 0)))
+                collapsed.add(metric_id)
+                metrics.append(
+                    {
+                        **asdict(worst),
+                        "aggregation": "max",
+                        "callables": len(group),
+                    }
+                )
+                continue
+        metrics.append(asdict(value))
+    record["metrics"] = metrics
+    if collapsed:
+        record["per_callable_values"] = "functions"
+    return record
 
 
 def recovery_note(regions: int, first_line: int | None) -> str:
@@ -718,7 +764,7 @@ def _incomplete_finding(
 ) -> Finding | None:
     """Real failures are listed apart from grammar-gap recoveries and unmeasured templates.
 
-    ``skipped_elsewhere`` counts incomplete generated or vendored files, which are noted
+    ``skipped_elsewhere`` counts incomplete generated, vendored or test-fixture files, which are noted
     but never listed or graded.
     """
     not_measured = [item for item in files if item.parse_status == "not_measured"]

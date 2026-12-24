@@ -4,12 +4,21 @@ from __future__ import annotations
 
 import sys
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
-from codespyglass.file_classification import counts_as_team_code
+from codespyglass.analyzers.secret_corroboration import corroborate, host_source
+from codespyglass.analyzers.secrets_crypto import secret_coverage_gaps
+from codespyglass.file_classification import counts_as_team_code, is_test_path
 from codespyglass.insights import llm
+from codespyglass.insights.ai_delivery import (
+    AiDeliveryChoice,
+    AiDeliveryEvidence,
+    assess_ai_delivery,
+    document_kinds,
+    find_agent_rules,
+)
 from codespyglass.insights.brief import build_brief
 from codespyglass.insights.delivery import (
     _TEST_PATH,
@@ -23,6 +32,7 @@ from codespyglass.insights.dependency_usage import (
     usage_facts,
     usage_statement,
 )
+from codespyglass.insights.examined import Clones, build_examined, tag_partial_grades
 from codespyglass.insights.github_signals import ALL_GROUPS as HOSTED_SIGNAL_GROUPS
 from codespyglass.insights.hosted import (
     DEFAULT_MAX_REQUESTS,
@@ -38,7 +48,7 @@ from codespyglass.insights.module_graph import (
     collect_imports,
 )
 from codespyglass.insights.thresholds import Thresholds, default_thresholds
-from codespyglass.priorities import CI_PATH_MARKERS
+from codespyglass.priorities import CI_PATH_MARKERS, NOT_REQUESTED, exposed_secrets
 from codespyglass.sql_dialect_inference import brief_coverage_gaps
 
 CONTRACT_VERSION = "1.0"
@@ -59,8 +69,17 @@ class InsightOptions:
     llm_model: str | None = None
     llm_excerpts: bool = False
     thresholds: Thresholds | None = None
+    # Vendored trees (relative globs) that also get their own section; set by the scan.
+    assess_vendored: tuple[str, ...] = ()
+    # Their files the folder selection leaves out, with language rows read for that section
+    # alone: kept out of results.json's ``files`` and ``language_analysis`` (#127, decision B).
+    assessed_paths: tuple[str, ...] = ()
+    assessed_sources: tuple[Mapping[str, Any], ...] = ()
     # File types left out of the work-mix estimate's default view (report filters still list them).
     work_mix_exclude: tuple[str, ...] = ()
+    # "auto" uses the inference; "yes" and "no" are the user's own answer.
+    ai_delivery: AiDeliveryChoice = "auto"
+    ai_delivery_saved: bool = False
 
 
 def _hosted_progress(message: str) -> None:
@@ -100,7 +119,9 @@ def _hotspots(
             "score": stat.recent_commits * metrics[path],
         }
         for path, stat in stats.items()
-        if stat.recent_commits >= min_commits and metrics.get(path, 0) >= min_score
+        if stat.recent_commits >= min_commits
+        and metrics.get(path, 0) >= min_score
+        and not is_test_path(path)  # an often-edited test suite is not a production hotspot
     ]
     return sorted(rows, key=lambda row: (-row["score"], row["path"]))[:12]
 
@@ -197,6 +218,24 @@ def _annotate_advisory_action(brief: dict[str, Any], usage: Mapping[str, Any]) -
             row["examples"] = responsible_examples(usage) or row.get("examples") or []
 
 
+def _priorities_with_host_evidence(
+    payload: Mapping[str, Any], hosted: Mapping[str, Any]
+) -> list[Mapping[str, Any]]:
+    """The rated metrics, with the secrets row restated once the host's alerts are known."""
+    rows: list[Mapping[str, Any]] = list(payload.get("priority_assessments") or [])
+    section, host = payload.get("secrets_crypto_review"), host_source(hosted)
+    if host is None or not isinstance(section, Mapping):
+        return rows
+    corroborate(section, [host])
+    fresh = exposed_secrets(section)
+    return [
+        asdict(fresh)
+        if row.get("metric_id") == fresh.metric_id and row.get("coverage") != NOT_REQUESTED
+        else row
+        for row in rows
+    ]
+
+
 def build_insights(
     root: Path,
     payload: Mapping[str, Any],
@@ -207,6 +246,7 @@ def build_insights(
     until: str | None = None,
     llm_provider: llm.LlmProvider | None = None,
     llm_cache_dir: Path | None = None,
+    clones: Clones = (),
 ) -> dict[str, Any]:
     """Build the insight block stored under `insights` in results.json."""
     files: list[Mapping[str, Any]] = list(payload.get("files") or [])
@@ -217,6 +257,18 @@ def build_insights(
     source = [row for row in files if row.get("file_category") == "source_code"]
     source_paths = [str(row["path"]) for row in source if not row.get("is_binary")]
     thresholds = options.thresholds or default_thresholds()
+    from codespyglass.insights.vendored_assessment import (
+        AssessedTrees,
+        build_vendored_assessment,
+    )
+
+    assessed = AssessedTrees(
+        payload,
+        options.assess_vendored,
+        extra_paths=options.assessed_paths,
+        extra_sources=options.assessed_sources,
+    )
+    separate_stats: dict[str, FileStat] = {}
 
     collection = (
         collect_delivery_insights(
@@ -227,6 +279,8 @@ def build_insights(
             until=until,
             thresholds=thresholds,
             work_mix_exclude=options.work_mix_exclude,
+            separate_paths=assessed.source_paths(),
+            separate_stats=separate_stats,
         )
         if options.delivery and repository_paths
         else DeliveryCollection({"status": "not_requested", "aggregate": None, "repositories": []})
@@ -269,10 +323,27 @@ def build_insights(
         ).items()
     }
     hotspots = _hotspots(metrics, collection.file_stats, thresholds)
+    payload = {
+        **payload,
+        "priority_assessments": _priorities_with_host_evidence(payload, hosted),
+    }
     knowledge = _knowledge(graph, thresholds)
     hidden = _hidden_coupling(collection.report.get("co_change") or [], assignments, graph)
+    excludes = (payload.get("scope") or {}).get("exclude_patterns") or ()
+    ai_delivery = assess_ai_delivery(
+        collection.report,
+        hosted,
+        AiDeliveryEvidence(
+            find_agent_rules(root, repository_paths or ["."], tuple(map(str, excludes))),
+            document_kinds(files),
+        ),
+        thresholds,
+        choice=options.ai_delivery,
+        saved=options.ai_delivery_saved,
+    )
     brief = build_brief(
         payload.get("priority_assessments") or [],
+        ai_delivery=ai_delivery,
         delivery=collection.report,
         hosted=hosted,
         module_graph=graph,
@@ -281,9 +352,18 @@ def build_insights(
         hidden_coupling=hidden,
         thresholds=thresholds,
         external_tool_runs=payload.get("external_tool_runs") or (),
-        coverage_gaps=brief_coverage_gaps(payload.get("scope") or {}),
+        coverage_gaps=[
+            *brief_coverage_gaps(payload.get("scope") or {}),
+            *secret_coverage_gaps(payload.get("secrets_crypto_review")),
+        ],
     )
     _annotate_advisory_action(brief, usage)
+    examined = build_examined(
+        payload,
+        {"delivery": collection.report, "hosted": hosted, "module_graph": graph},
+        clones,
+    )
+    tag_partial_grades(brief, examined)
     model = llm.not_requested()
     provider = llm_provider or (
         llm.create_provider(options.llm_provider, options.llm_model)
@@ -336,13 +416,27 @@ def build_insights(
         "version": CONTRACT_VERSION,
         "status": "completed",
         "brief": brief,
+        "examined": examined,
         "delivery": collection.report,
         "hosted": hosted,
         "module_graph": graph,
         "dependency_usage": usage,
         "hotspots": hotspots,
         "knowledge": knowledge,
+        "ai_delivery": ai_delivery,
         "hidden_coupling": hidden,
         "llm": model,
         "thresholds": thresholds.report(),
+        **(
+            {
+                "vendored_assessment": build_vendored_assessment(
+                    payload,
+                    assessed,
+                    changed=separate_stats,
+                    rank_hotspots=lambda scores: _hotspots(scores, separate_stats, thresholds),
+                )
+            }
+            if options.assess_vendored
+            else {}
+        ),
     }

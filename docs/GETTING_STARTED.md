@@ -26,7 +26,7 @@ CodeSpyglass does not change global operating-system security settings.
 
 The guided launcher first asks which report sections to run: Composition, Code
 quality, Source security, Dependencies and advisories, Licenses, Testing,
-Documentation, Architecture and operations, Repository activity, Contributors,
+Documentation, AI readiness, Architecture and operations, Repository activity, Contributors,
 Website experience, Additional static checks, and two opt-in online features,
 Hosted pull-request flow (`hosted-flow`) and AI review (`ai-review`). Press Enter for the recommended
 code assessment, enter section IDs separated by commas, or enter **all**.
@@ -59,10 +59,11 @@ its nonblank-line count. Only checked folders are analysed for code metrics
 (composition, complexity, quality, security rules, tests/docs metrics and
 dependency usage). Three kinds start unchecked, each with its reason beside it and a
 plain summary of the files and lines that removes: **test folders** (`tests`,
-`__tests__`, `spec`, `e2e`, `src/test` and similar), **build folders** (build output,
+`__tests__`, `spec`, `e2e`, `src/test`, `ut_*` and similar; `doc/specs` is not one), **build folders** (build output,
 caches, installed dependencies and editor, OS or CI metadata such as `node_modules`,
 `.venv`, `dist`, `build`, `target`, `.idea` and `.github`) and **vendored folders**
-(`vendor`, `third_party`, `external` and bundled libraries). Type a folder's number
+(`vendor`, `third_party`, `external`, each subfolder of a top-level `deps/`
+such as `deps/openssl`, and bundled libraries). Type a folder's number
 (or its path) to check or uncheck it, `+N` to open a folder and `-N` to close it,
 **all** to check everything, **defaults** to restore the defaults, or **source** for
 only folders holding source code; press Enter to continue. Dependency manifests,
@@ -70,6 +71,14 @@ lockfiles, CI workflows and infrastructure files inside unchecked folders are st
 read by their own checks, the secret review still reads every folder, and Git
 history is not limited by this choice. Your choice is remembered for this folder,
 outside the project, and the report shows what was left out and why.
+Folders that look like copies of upstream projects (a nested licence from another
+copyright holder, a manifest naming another project, vendoring metadata, `git subtree`
+trailers, a single large import and similar local evidence) are marked **possible
+upstream copy** in the same tree, with their evidence. They keep their checkbox until
+you change it; type **suggested** to uncheck them all. A suggested folder you leave
+unchecked is also declared vendored (as with `--vendored`), so it stops counting as
+the team's code in contributor figures too, and the choice is remembered for the next
+run.
 
 You can also drop a folder onto a launcher, or use `codespyglass start PATH` after a
 manual installation. The wizard remembers your last folder and choices on this
@@ -106,7 +115,7 @@ third-party add-on yet; general inventory/credential checks can still apply.
 
 The wizard separately asks whether to include vulnerability and license checks.
 Those online checks send package names, versions and ecosystems to OSV.dev and
-deps.dev, not source files. Choose **No** for a local-only scan. Static extra
+deps.dev, and the public IDs of advisories without a severity to OSV.dev, not source files. Choose **No** for a local-only scan. Static extra
 checks run from CodeSpyglass-owned file copies using managed settings; native tools
 are not an operating-system sandbox. Downloads need internet access, but cached
 static tools can be reused offline.
@@ -244,7 +253,7 @@ Assessment and Complete evidence, with a clickable email address. The header
 links use `report.html` and `evidence.html`, so keep both pages in the same folder.
 The date remains the source scan date when saved results are re-rendered.
 
-The Complete evidence page starts with every known dependency advisory, grouped into collapsed Critical, High, Medium, Low and Unclassified sections (click a severity to expand it). Nothing is truncated, and a skipped or failed advisory lookup is reported as such rather than as a clean result.
+The Complete evidence page starts with every known dependency advisory, grouped into collapsed Critical, High, Medium, Low and Unrated sections (click a severity to expand it). Nothing is truncated, and a skipped or failed advisory lookup is reported as such rather than as a clean result.
 
 The first interactive entry is saved on this computer. Later guided repository
 and website runs show the saved name, email and phone and ask whether to use

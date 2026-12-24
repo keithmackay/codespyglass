@@ -168,8 +168,14 @@ def test_totals_grades_and_examples_leave_out_generated_and_vendored_code(scanne
 
 def test_analyzer_messages_count_what_was_not_graded(scanned):
     analyzers = {row["name"]: row for row in scanned["analyzers"]}
-    assert "more Python file(s) in generated or vendored code" in analyzers["complexity"]["message"]
-    assert "more file(s) in generated or vendored code" in analyzers["data_layer"]["message"]
+    assert (
+        "more Python file(s) in generated, vendored or test-fixture code"
+        in analyzers["complexity"]["message"]
+    )
+    assert (
+        "more file(s) in generated, vendored or test-fixture code"
+        in analyzers["data_layer"]["message"]
+    )
 
 
 def test_subproject_inside_a_vendored_folder_is_vendored_in_full(tmp_path):

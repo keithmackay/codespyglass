@@ -759,3 +759,55 @@ def test_checking_a_hidden_folder_admits_its_files_but_not_hidden_files(tmp_path
         )["files"]
     }
     assert ".config/tool.py" in checked and ".config/.secret" not in checked
+
+
+def test_ut_folders_are_test_folders_and_docs_spec_folders_are_not(tmp_path):
+    # Issue #214: C/C++ ``ut_*`` folders hold unit tests; ``doc/specs`` holds design documents.
+    root = tmp_path / "p"
+    for relative in (
+        "src/host/ut_host/ScreenBufferTests.cpp",
+        "src/output_dir/main.cpp",
+        "doc/specs/feature/spec.md",
+        "docs/api/specs/x.md",
+        "spec/models/user_spec.rb",
+    ):
+        _write(root, relative)
+    states = _states(build_folder_selection(root))
+    assert states["src/host/ut_host"] == (False, "tests")
+    assert states["spec"] == (False, "tests")
+    for path in ("src/output_dir", "doc/specs", "docs/api/specs"):
+        assert states[path] == (True, None), path
+    assert is_test_folder_name("ut_host") and not is_test_folder_name("output")
+
+
+def test_only_subfolders_of_a_top_level_deps_folder_are_vendored(tmp_path):
+    # nodejs/node layout (issue #208); deps/ itself and deeper deps/ folders stay checked.
+    root = tmp_path / "p"
+    for relative in (
+        "deps/common.gypi",
+        "deps/openssl/crypto/aes.c",
+        "deps/v8/src/api.cc",
+        "src/deps/resolver/walk.py",
+        "src/deps.py",
+    ):
+        _write(root, relative)
+    selection = build_folder_selection(root)
+    states = _states(selection)
+    assert states["deps"] == (True, None)
+    for path in ("deps/openssl", "deps/v8"):
+        assert states[path] == (False, "vendored"), path
+        assert "heuristic" in (selection.states[path].reason or "")
+    assert states["deps/openssl/crypto"][0] is False
+    assert states["src/deps"] == (True, None)
+    assert states["src/deps/resolver"] == (True, None)
+
+
+def test_a_capitalised_top_level_deps_folder_is_vendored_too(tmp_path):
+    # Its own root: "Deps" and "deps" are one folder on case-insensitive filesystems (the default
+    # on macOS and Windows), so they must not share a tree.
+    root = tmp_path / "p"
+    _write(root, "Deps/Sqlite/sqlite3.c")
+    selection = build_folder_selection(root)
+    states = _states(selection)
+    assert states["Deps/Sqlite"] == (False, "vendored")
+    assert "heuristic" in (selection.states["Deps/Sqlite"].reason or "")

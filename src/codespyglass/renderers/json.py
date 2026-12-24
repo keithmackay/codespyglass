@@ -26,7 +26,12 @@ from codespyglass.file_classification import (
 )
 from codespyglass.languages.profiles import PROFILE_METRICS
 from codespyglass.languages.registry import PACK_IDS, manifest
-from codespyglass.languages.runner import LIMITATIONS, SourceAnalysis, summaries
+from codespyglass.languages.runner import (
+    LIMITATIONS,
+    SourceAnalysis,
+    source_analysis_record,
+    summaries,
+)
 from codespyglass.models import AnalyzerStatus, Finding, MetricAssessment, ScanScope
 from codespyglass.priorities import (
     PRIORITY_CONTRACT_VERSION,
@@ -47,6 +52,7 @@ def render_results(
     analyzers: Sequence[AnalyzerStatus] = (),
     dependencies: Sequence[Dependency] = (),
     vulnerabilities: Sequence[Vulnerability] = (),
+    advisory_exceptions: dict[str, Any] | None = None,
     package_licenses: Sequence[PackageLicense] = (),
     scope: ScanScope | None = None,
     started_at: datetime | None = None,
@@ -65,6 +71,8 @@ def render_results(
     run_contact: RunContact | None = None,
     package_license_missing: Sequence[MissingLicenseResponse] = (),
     secrets_crypto: dict[str, Any] | None = None,
+    vendored_candidates: Sequence[dict[str, Any]] = (),
+    ai_readiness: dict[str, Any] | None = None,
 ) -> str:
     if priority_assessments is None:
         priority_assessments = build_priority_assessments(
@@ -102,14 +110,21 @@ def render_results(
         "composition_graph_contract_version": (composition_graph or {}).get("version", "1.1"),
         "composition_graph": composition_graph,
         "scope": asdict(scope or ScanScope()),
+        "vendored_candidates": list(vendored_candidates),
         "analyzers": [asdict(item) for item in analyzers]
         or [{"name": "inventory", "status": "completed"}],
         "findings": [asdict(item) for item in findings],
         "dependencies": [item.to_dict() for item in dependencies],
         "vulnerabilities": [item.to_dict() for item in vulnerabilities],
         "vulnerability_origin_counts": {
-            "first_party": sum(not item.vendored for item in vulnerabilities),
+            "first_party": sum(item.origin == "first_party" for item in vulnerabilities),
             "vendored": sum(item.vendored for item in vulnerabilities),
+        },
+        # Fixture and archived lockfiles (a folder-name heuristic) are listed, not graded.
+        "vulnerability_grading_counts": {
+            "graded": sum(not item.non_production for item in vulnerabilities),
+            "fixture": sum(item.origin == "fixture" for item in vulnerabilities),
+            "archived": sum(item.origin == "archived" for item in vulnerabilities),
         },
         # Every match counts; this splits the same total by the lockfile's origin label.
         "vulnerability_code_origin_counts": {
@@ -129,7 +144,7 @@ def render_results(
         "priority_assessment_contract_version": PRIORITY_CONTRACT_VERSION,
         "priority_assessments": [asdict(item) for item in priority_assessments],
         "language_analysis": {
-            "contract_version": "2.0",
+            "contract_version": "2.1",
             "metric_profile": "per-pack-capabilities-v2",
             "metric_profiles": PROFILE_METRICS,
             "metric_ids": sorted(
@@ -137,13 +152,18 @@ def render_results(
             ),
             "limitations": LIMITATIONS,
             "raw_metrics_include_generated_vendor": True,
+            "file_metrics_per_callable": (
+                "Each file record keeps one entry per per-callable metric: the largest value, "
+                "the line of that callable and the callable count. Every callable's own values "
+                "are in that file's functions list."
+            ),
             "priority_source_origins": ["project"],
             "source_origin_project_meaning": (
                 "No generated or third-party path rule matched; authorship is not verified."
             ),
             "packs": [manifest(key) for key in PACK_IDS],
             "summary": summaries(language_analysis),
-            "files": [asdict(item) for item in language_analysis],
+            "files": [source_analysis_record(item) for item in language_analysis],
         },
         "files": [
             {
@@ -165,6 +185,8 @@ def render_results(
         payload["sonarqube"] = sonarqube
     if run_contact is not None:
         payload["run_contact"] = run_contact_to_dict(run_contact)
+    if advisory_exceptions is not None:
+        payload["advisory_exceptions"] = advisory_exceptions
     if scan_timing is not None:
         payload["scan_timing"] = scan_timing
     if secrets_crypto is not None:
@@ -172,6 +194,9 @@ def render_results(
             "contract_version", "1.0"
         )
         payload["secrets_crypto_review"] = secrets_crypto
+    if ai_readiness is not None:
+        payload["ai_readiness_contract_version"] = ai_readiness.get("contract_version", "1.0")
+        payload["ai_readiness"] = ai_readiness
     if remediation := build_remediation_plan(payload):
         payload["remediation_plan_contract_version"] = "1.0"
         payload["remediation_plan"] = remediation

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import posixpath
 import re
 import tomllib
 import xml.etree.ElementTree as ET
@@ -12,6 +13,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 from urllib.parse import unquote, urlsplit
 
+from codespyglass.analyzers import nuget_manifests
 from codespyglass.analyzers.pnpm import parse_pnpm_lock
 from codespyglass.file_classification import code_origin, counts_as_team_code
 from codespyglass.scope import scoped_files
@@ -35,7 +37,9 @@ class Dependency:
     source_path: str
     version_kind: str = "resolved"
     source_paths: tuple[str, ...] = ()
-    # "vendored" when every source manifest is in a vendored folder (--vendored or conventional).
+    # "vendored" when every source manifest is in a vendored folder (--vendored or conventional);
+    # "fixture" or "archived" when every one is in a test-fixture or archived folder (a path
+    # heuristic, see ``manifest_origin``).
     origin: str = "first_party"
     # Install names this registry package appears under when a lockfile aliases it
     # (npm ``"x-cjs": "npm:x@1.0.0"``). ``name`` is the real registry package.
@@ -45,13 +49,143 @@ class Dependency:
         return asdict(self)
 
 
-def _requirements(path: Path, relative: str) -> list[Dependency]:
+_PEP508_NAME = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?")
+_REQUIREMENT_HEAD = re.compile(
+    r"^(?P<name>[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)\s*(?:\[[^\]]*\])?\s*(?P<rest>.*)$"
+)
+_SPECIFIER = re.compile(r"^(?:(?:===|==|~=|!=|<=|>=|<|>)\s*[^\s,;<>=!~]+\s*,?\s*)+$")
+_INLINE_COMMENT = re.compile(r"(?:^|\s)#.*$")
+_REQUIREMENT_OPTION = re.compile(r"\s--[A-Za-z].*$")
+_INCLUDE_OPTION = re.compile(r"^(?:-r|--requirement)(?:\s*=\s*|\s+|(?=[^\s-]))(?P<target>\S+)")
+_EDITABLE_OPTION = re.compile(r"^(?:-e|--editable)(?:\s*=\s*|\s+)(?P<target>\S+)")
+_EGG_FRAGMENT = re.compile(r"[#&]egg=(?P<name>[A-Za-z0-9][A-Za-z0-9._-]*)")
+_VCS_SCHEMES = ("git+", "hg+", "svn+", "bzr+")
+_ARCHIVE_SUFFIXES = (".whl", ".zip", ".tar.gz", ".tgz", ".tar.bz2")
+MAX_REQUIREMENT_INCLUDES = 64
+
+
+def _requirement_lines(text: str) -> list[str]:
+    """pip's order: join ``\\`` continuations, then drop comments and blank lines."""
+    logical: list[str] = []
+    pending = ""
+    for raw in text.splitlines():
+        if raw.endswith("\\") and not _INLINE_COMMENT.search(raw):
+            pending += raw[:-1]
+            continue
+        logical.append(pending + raw)
+        pending = ""
+    if pending:
+        logical.append(pending)
+    lines = []
+    for line in logical:
+        line = _INLINE_COMMENT.sub("", line).strip()
+        if line:
+            lines.append(line)
+    return lines
+
+
+def _non_registry_requirement(target: str, relative: str, name: str | None) -> Dependency | None:
+    """A URL, VCS or path requirement: never looked up, and the URL is never kept."""
+    if name is None:
+        egg = _EGG_FRAGMENT.search(target)
+        name = egg.group("name") if egg else None
+    if name is None or not _PEP508_NAME.fullmatch(name):
+        return None
+    lowered = target.casefold()
+    if lowered.startswith(_VCS_SCHEMES):
+        kind = "vcs"
+    elif "://" in lowered:
+        kind = "url"
+    else:
+        kind = "path"
+    return Dependency("pypi", name, f"{kind}:non-registry", relative, "non_registry")
+
+
+def _requirement_line(line: str, relative: str) -> Dependency | None:
+    """One PEP 508 requirement; unpinned names keep an empty version, never a guess."""
+    editable = _EDITABLE_OPTION.match(line)
+    if editable:
+        target = editable.group("target")
+        if "://" not in target and not target.casefold().startswith(_VCS_SCHEMES):
+            return None  # A local editable install is the project's own code.
+        return _non_registry_requirement(target, relative, None)
+    if line.startswith("-"):
+        return None  # Index, find-links, constraint and other pip options.
+    if "://" in line.split("@", 1)[0] or line.casefold().startswith(_VCS_SCHEMES):
+        target = line.split()[0]
+        return _non_registry_requirement(target, relative, None) if "://" in target else None
+    line = _REQUIREMENT_OPTION.sub("", line)  # --hash, --global-option, ...
+    head = _REQUIREMENT_HEAD.match(line)
+    if head is None:
+        return None
+    name, rest = head.group("name"), head.group("rest").strip()
+    if name.casefold().endswith(_ARCHIVE_SUFFIXES):
+        return None  # A local wheel or sdist path, not a registry name.
+    if rest.startswith("@"):
+        target = rest[1:].strip().split(";", 1)[0].split()
+        return _non_registry_requirement(target[0], relative, name) if target else None
+    specifier = rest.split(";", 1)[0].strip()
+    if specifier.startswith("(") and specifier.endswith(")"):
+        specifier = specifier[1:-1].strip()
+    if not specifier:
+        return Dependency("pypi", name, "", relative, "unpinned")
+    if not _SPECIFIER.fullmatch(specifier):
+        return None  # Malformed: no requirement is invented from it.
+    return Dependency("pypi", name, "".join(specifier.split()).rstrip(","), relative, "declared")
+
+
+def _requirements(
+    path: Path,
+    relative: str,
+    *,
+    in_scope: frozenset[str] | None = None,
+    notes: list[str] | None = None,
+    _seen: set[str] | None = None,
+) -> list[Dependency]:
+    """Read a pip requirements file as text; nothing is installed or resolved.
+
+    ``-r`` includes are followed only to files inside the scan scope (``in_scope``),
+    once each and to a bounded depth. Includes not followed are counted in ``notes``
+    by reason, without their target. ``-c`` constraint files add no requirements and
+    are not read.
+    """
+    seen = _seen if _seen is not None else {relative}
     found: list[Dependency] = []
-    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
-        candidate = line.split(";", 1)[0].strip()
-        match = PYTHON_REQUIREMENT.match(candidate)
-        if match and not line.lstrip().startswith("#"):
-            found.append(Dependency("pypi", match.group(1), match.group(2), relative, "declared"))
+    for line in _requirement_lines(path.read_text(encoding="utf-8-sig", errors="replace")):
+        include = _INCLUDE_OPTION.match(line)
+        if include is None:
+            record = _requirement_line(line, relative)
+            if record is not None:
+                found.append(record)
+            continue
+        if in_scope is None or notes is None:
+            continue
+        target = include.group("target")
+        joined = posixpath.normpath(posixpath.join(posixpath.dirname(relative), target))
+        if "://" in target:
+            reason = "remote"
+        elif target.startswith(("/", "\\")) or joined == ".." or joined.startswith("../"):
+            reason = "outside the scan root"
+        elif joined in seen:
+            continue  # Already read: a loop or a repeated include.
+        elif joined not in in_scope:
+            reason = "missing or outside the scan scope"
+        elif len(seen) - 1 >= MAX_REQUIREMENT_INCLUDES:
+            reason = "include limit reached"
+        else:
+            root = path.parents[len(PurePosixPath(relative).parts) - 1]
+            included = root / joined
+            if not included.resolve().is_relative_to(root.resolve()):
+                reason = "outside the scan root"
+            elif included.stat().st_size > MAX_MANIFEST_BYTES:
+                reason = "exceeds size limit"
+            else:
+                seen.add(joined)
+                found.extend(
+                    _requirements(included, joined, in_scope=in_scope, notes=notes, _seen=seen)
+                )
+                continue
+        notes.append(f"{relative}: requirements include not followed ({reason})")
     return found
 
 
@@ -283,6 +417,62 @@ def _nuget_packages_lock(path: Path, relative: str) -> list[Dependency]:
     return found
 
 
+def _nuget(declarations: list[nuget_manifests.Declaration]) -> list[Dependency]:
+    return [
+        Dependency("nuget", name, version, relative, "declared")
+        for name, version, relative in declarations
+    ]
+
+
+def _packages_config(path: Path, relative: str) -> list[Dependency]:
+    return _nuget(nuget_manifests.read_packages_config(path, relative))
+
+
+VCPKG_UNPINNED = "unpinned"
+_VCPKG_VERSION_FIELDS = ("version", "version-semver", "version-date", "version-string")
+
+
+# vcpkg's own output and port trees hold a vcpkg.json per installed or available port.
+_VCPKG_OUTPUT_FOLDERS = frozenset({"vcpkg_installed", "buildtrees"})
+
+
+def _is_vcpkg_port_tree(relative: str) -> bool:
+    folders = [part.casefold() for part in PurePosixPath(relative).parts[:-1]]
+    # ``ports/<port>/vcpkg.json`` is a registry or vcpkg checkout, not the project's manifest.
+    return bool(_VCPKG_OUTPUT_FOLDERS.intersection(folders)) or folders[-2:-1] == ["ports"]
+
+
+def _vcpkg_manifest(path: Path, relative: str) -> list[Dependency]:
+    """Direct ports of a ``vcpkg.json``: an ``overrides`` pin, else ``version>=``, else unpinned."""
+    if _is_vcpkg_port_tree(relative):
+        return []
+    data = _json_object(path)
+    dependencies, overrides = data.get("dependencies", []), data.get("overrides", [])
+    if not isinstance(dependencies, list) or not isinstance(overrides, list):
+        raise TypeError("vcpkg dependencies and overrides must be arrays")
+    pinned: dict[str, str] = {}
+    for item in overrides:
+        if not isinstance(item, dict) or not isinstance(item.get("name"), str):
+            continue
+        version = next(
+            (item[key] for key in _VCPKG_VERSION_FIELDS if isinstance(item.get(key), str)), None
+        )
+        if version:
+            pinned[item["name"]] = version
+    found = []
+    for item in dependencies:
+        name, minimum = (item, None) if isinstance(item, str) else (None, None)
+        if isinstance(item, dict):
+            name, minimum = item.get("name"), item.get("version>=")
+        if not isinstance(name, str) or not name:
+            continue
+        version = pinned.get(name) or (
+            f">={minimum}" if isinstance(minimum, str) and minimum else VCPKG_UNPINNED
+        )
+        found.append(Dependency("vcpkg", name, version, relative, "declared"))
+    return found
+
+
 def _gemfile_lock(path: Path, relative: str) -> list[Dependency]:
     found = []
     in_specs = False
@@ -498,6 +688,8 @@ PARSERS: dict[str, tuple[str, Callable[[Path, str], list[Dependency]]]] = {
     "cargo.lock": ("crates.io", _cargo_lock),
     "uv.lock": ("pypi", _uv_lock),
     "packages.lock.json": ("nuget", _nuget_packages_lock),
+    "packages.config": ("nuget", _packages_config),
+    "vcpkg.json": ("vcpkg", _vcpkg_manifest),
     "go.mod": ("go", _go_mod),
     "pyproject.toml": ("pypi", _toml),
     "poetry.lock": ("pypi", _toml),
@@ -507,13 +699,49 @@ PARSERS: dict[str, tuple[str, Callable[[Path, str], list[Dependency]]]] = {
 }
 
 
+# Folder names whose manifests are test fixtures or retired copies rather than live
+# dependencies. Whole path components only (case-insensitive, either separator), so
+# ``fixtures-lib/``, ``src/archive_utils/`` and ``archive.py`` stay production.
+FIXTURE_DIRS = frozenset(
+    {"fixtures", "fixture", "__fixtures__", "testdata", "test-data", "test_data"}
+)
+ARCHIVED_DIRS = frozenset({"archived", "archive"})
+NON_PRODUCTION_ORIGINS = frozenset({"fixture", "archived"})
+NON_PRODUCTION_REASONS = {
+    "fixture": "Path heuristic: the manifest is inside a test-fixture folder "
+    "(fixtures, fixture, __fixtures__, testdata, test-data or test_data).",
+    "archived": "Path heuristic: the manifest is inside an archived folder (archived or archive).",
+}
+
+
+def manifest_origin(path: str | None) -> str:
+    """``fixture``, ``archived``, ``vendored`` or ``first_party`` for one manifest path.
+
+    Fixture and archived are a folder-name heuristic, not proof the manifest is unused;
+    they are checked first, so a fixture inside a vendored copy is still a fixture.
+    """
+    if not path:
+        return "first_party"
+    folders = {part.casefold() for part in PurePosixPath(path.replace("\\", "/")).parts[:-1]}
+    if folders & FIXTURE_DIRS:
+        return "fixture"
+    if folders & ARCHIVED_DIRS:
+        return "archived"
+    return "vendored" if code_origin(path)[0] == "vendored" else "first_party"
+
+
 def origin_for_paths(paths: tuple[str, ...] | list[str]) -> str:
     """First-party when any source manifest is in team (or unknown-origin) code.
 
     Vendored means the shared classifier's ``vendored`` origin: a folder declared with
     ``--vendored`` or a conventional third-party folder such as ``third_party/``.
+    Fixture or archived only when every source manifest is in such a folder.
     """
-    origins = {code_origin(path)[0] for path in paths}
+    per_path = {manifest_origin(path) for path in paths}
+    if per_path and per_path <= NON_PRODUCTION_ORIGINS:
+        return "fixture" if "fixture" in per_path else "archived"
+    production = [path for path in paths if manifest_origin(path) not in NON_PRODUCTION_ORIGINS]
+    origins = {code_origin(path)[0] for path in production}
     # Generated output inside a vendored copy (its build folder) does not make it the team's.
     if "vendored" in origins and origins <= {"vendored", "generated"}:
         return "vendored"
@@ -542,7 +770,11 @@ def team_dependencies(dependencies: list[Dependency]) -> tuple[list[Dependency],
 
 
 def is_supported_manifest(path: Path) -> bool:
-    return path.name.lower() in PARSERS or path.suffix.lower() == ".csproj"
+    return (
+        path.name.lower() in PARSERS
+        or nuget_manifests.is_project_file(path)
+        or nuget_manifests.is_central_versions_file(path)
+    )
 
 
 def _canonical_package_name(ecosystem: str, name: str) -> str:
@@ -561,33 +793,58 @@ def discover_dependencies(
     *,
     include_hidden: bool = False,
     scope_paths: frozenset[str] | None = None,
+    notes: list[str] | None = None,
 ) -> list[Dependency] | tuple[list[Dependency], list[str]]:
-    """Read supported manifests inside the scan scope (``scope_paths``, else derived)."""
+    """Read supported manifests inside the scan scope (``scope_paths``, else derived).
+
+    ``notes`` collects coverage gaps that are not parse errors, such as a
+    requirements ``-r`` include that was not followed.
+    """
     dependencies: set[Dependency] = set()
     errors: list[str] = []
-    for entry in scoped_files(
+    central_versions: list[nuget_manifests.CentralVersions] = []
+    central_references: dict[str, list[str]] = {}
+    include_notes: list[str] = notes if notes is not None else []
+    entries = scoped_files(
         root,
         scope_paths,
         excludes=excludes,
         include_hidden=include_hidden,
         exclude_paths=exclude_paths,
-    ):
-        parser_entry = PARSERS.get(Path(entry.relative_path).name.lower())
+    )
+    in_scope = frozenset(entry.relative_path for entry in entries)
+    for entry in entries:
         if not is_supported_manifest(entry.path):
             continue
-        parser: Callable[[Path, str], list[Dependency]]
-        if entry.path.suffix.lower() == ".csproj":
-
-            def parser(path: Path, relative: str) -> list[Dependency]:
-                return _xml_dependencies(path, relative, "nuget")
-        else:
-            assert parser_entry is not None
-            _, parser = parser_entry
         try:
             if entry.path.stat().st_size > MAX_MANIFEST_BYTES:
                 errors.append(f"{entry.relative_path}: manifest exceeds size limit")
                 continue
-            dependencies.update(parser(entry.path, entry.relative_path))
+            if nuget_manifests.is_central_versions_file(entry.path):
+                central, global_references = nuget_manifests.read_central_versions(
+                    entry.path, entry.relative_path
+                )
+                central_versions.append(central)
+                dependencies.update(_nuget(global_references))
+            elif nuget_manifests.is_project_file(entry.path):
+                versioned, versionless = nuget_manifests.read_project(
+                    entry.path, entry.relative_path
+                )
+                dependencies.update(_nuget(versioned))
+                if versionless:
+                    central_references[entry.relative_path] = versionless
+            elif entry.path.name.lower() == "requirements.txt":
+                dependencies.update(
+                    _requirements(
+                        entry.path,
+                        entry.relative_path,
+                        in_scope=in_scope,
+                        notes=include_notes,
+                    )
+                )
+            else:
+                _, parser = PARSERS[Path(entry.relative_path).name.lower()]
+                dependencies.update(parser(entry.path, entry.relative_path))
         except (
             OSError,
             ValueError,
@@ -596,6 +853,10 @@ def discover_dependencies(
             tomllib.TOMLDecodeError,
         ) as exc:
             errors.append(f"{entry.relative_path}: unable to parse manifest ({type(exc).__name__})")
+    # Central Package Management: versions join to projects once every file is read.
+    dependencies.update(
+        _nuget(nuget_manifests.resolve_central_references(central_references, central_versions))
+    )
     records_by_coordinate: dict[tuple[str, str, str, str], tuple[set[str], set[str], set[str]]] = {}
     for dependency in dependencies:
         coordinate = (

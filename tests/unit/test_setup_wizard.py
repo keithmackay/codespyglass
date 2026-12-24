@@ -714,6 +714,17 @@ def test_guided_repository_plus_website_run_completes_and_forwards_choices(sessi
     assert options["run_contact"].name == "Report Contact"
 
 
+def test_guided_run_keeps_and_applies_the_saved_ai_delivery_answer(session):
+    root, calls = session
+    saved = ProjectPreferences("overall", "aggregate", ai_delivery="yes")
+    save_project_preferences(root, saved)
+    assert _run([*CONTACT, "n"], initial=root)[0] == 0
+
+    options = calls[0]["insight_options"]
+    assert (options.ai_delivery, options.ai_delivery_saved) == ("yes", True)
+    assert load_project_preferences(root) == saved
+
+
 @pytest.mark.parametrize("sections", ["composition,dependencies,licenses", "composition,licenses"])
 @pytest.mark.parametrize("osv_ready", [True, False])
 def test_guided_choices_reach_write_scan_identically_with_and_without_website(
@@ -766,3 +777,60 @@ def test_guided_choices_reach_write_scan_identically_with_and_without_website(
         assert combined.get(key) == direct.get(key), key
     assert combined["vulnerability_mode"] == ("online" if osv_ready else None)
     assert combined["include_package_licenses"] is (osv_ready and "licenses" in sections)
+
+
+def _upstream(root, name):
+    folder = root / name
+    folder.mkdir(parents=True)
+    (folder / ".vendored-from").write_text("upstream\n")
+    (folder / "a.py").write_text("a = 1\n")
+
+
+def test_likely_upstream_folders_are_marked_in_the_folder_tree_and_remembered(
+    session, real_folder_prompt
+):
+    """#7's suggestions live in #181's folder tree: no second prompt, nothing silent."""
+    root, calls = session
+    # #181 already unchecks folders with vendoring metadata, so these carry other evidence.
+    for name in ("libs/one", "libs/two"):
+        (root / name).mkdir(parents=True)
+        (root / name / "LICENSE").write_text(
+            f"MIT License\n\nCopyright (c) 2019 Upstream {name[5:]} Authors\n"
+        )
+        (root / name / "a.py").write_text("a = 1\n")
+    (root / "other").mkdir()
+    (root / "other/b.py").write_text("b = 2\n")
+    status, prompts, output, _ = _run([f'"{root}"', *CONTACT, "libs/one", "", "n"])
+    assert status == 0
+    assert not any(prompt.startswith("Vendored folders") for prompt in prompts)
+    marked = [line for line in output if "possible upstream copy" in line]
+    assert any("one/" in line and "confidence" in line for line in marked)
+    assert any(
+        "two/" in line and line.lstrip().split(". ", 1)[1].startswith("[x]") for line in marked
+    )
+    assert not any("other/" in line for line in marked)
+    assert any("suggested" in line for line in output)
+    # Only the folder the person unchecked is declared vendored, with its evidence.
+    assert calls[0]["vendored"] == ("libs/one",)
+    assert calls[0]["excludes"] == ()
+    assert "suggested as an upstream copy" in calls[0]["folder_notes"]["libs/one"]
+    assert "its own licence" in calls[0]["folder_notes"]["libs/one"]
+    assert load_project_preferences(root) == ProjectPreferences(
+        "overall", "aggregate", ("libs/one",), ()
+    )
+    # Enter keeps the remembered choice.
+    assert _run(["", "y", "", ""])[0] == 0
+    assert calls[1]["vendored"] == ("libs/one",)
+    # "suggested" unchecks every marked folder.
+    assert _run(["", "y", "suggested", "", ""])[0] == 0
+    assert calls[2]["vendored"] == ("libs/one", "libs/two")
+    # Checking a remembered vendored folder again drops the declaration.
+    assert _run(["", "y", "libs/one", "", ""])[0] == 0
+    assert calls[3]["vendored"] == ("libs/two",)
+
+
+def test_no_folder_is_applied_when_the_answer_is_left_blank(session):
+    root, calls = session
+    _upstream(root, "libs/one")
+    assert _run([f'"{root}"', *CONTACT, "", "n"])[0] == 0
+    assert calls[0]["vendored"] == calls[0]["excludes"] == ()

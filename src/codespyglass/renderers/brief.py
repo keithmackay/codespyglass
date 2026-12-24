@@ -14,6 +14,12 @@ from codespyglass.hosted_coverage import records as coverage_records
 from codespyglass.hosted_coverage import sentence_of as coverage_sentence
 from codespyglass.insights.activity_period import bracketed, period_dates
 from codespyglass.insights.brief import GRADE_ORDER, GRADE_SCALE_NOTE, canonical_grade
+from codespyglass.renderers.examined import (
+    EXAMINED_STYLE,
+    partial_tag,
+    render_clone_notices,
+    render_examined,
+)
 from codespyglass.renderers.work_estimate import (
     ESTIMATE_SCRIPT,
     WORK_ESTIMATE_STYLE,
@@ -146,6 +152,7 @@ BRIEF_STYLE = (
 .full-detail>summary span{display:block;font-size:.85rem;font-weight:400;color:var(--muted)}
 """
     + WORK_MIX_STYLE
+    + EXAMINED_STYLE
     + WORK_ESTIMATE_STYLE
 )
 
@@ -431,10 +438,12 @@ def _scorecard(brief: Mapping[str, Any]) -> str:
             if area.get("grade_note") and grade
             else ""
         )
+        if show_grade and area.get("credit_note"):
+            note += f'<span class="score-limit">{_e(area["credit_note"])}</span>'
         row = (
             f'<span class="score-row">{letter}'
             f'<span class="score-text"><strong>{_e(area.get("title"))}</strong>'
-            f"<span>{_e(area.get('headline'))}</span>"
+            f"<span>{_e(area.get('headline'))}</span>{partial_tag(area)}"
             + note
             + "".join(
                 f'<span class="score-limit">{_e(limit)}</span>'
@@ -985,8 +994,10 @@ def render_brief(insights: Mapping[str, Any]) -> str:
     )
     return (
         '<section class="brief" id="brief" aria-labelledby="brief-heading">'
+        + render_clone_notices(insights)
         + _hero(brief, model.get("narrative"))
         + _scorecard(brief)
+        + render_examined(insights)
         + '<div class="brief-columns">'
         + _panel(
             "good",

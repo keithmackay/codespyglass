@@ -4,7 +4,7 @@ import pytest
 
 from codespyglass.analyzers.inventory import FileInventory
 from codespyglass.languages.runner import MAX_SOURCE_BYTES, analyze_languages, analyze_source
-from codespyglass.languages.source_origin import classify_source_origin
+from codespyglass.languages.source_origin import ROOT_DEPS_REASON, classify_source_origin
 
 
 @pytest.mark.parametrize(
@@ -116,3 +116,46 @@ def test_malformed_generated_source_preserves_origin_metadata():
     assert result.status == "partial"
     assert result.source_origin == "generated"
     assert result.source_origin_reason
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "deps/openssl/openssl/crypto/aes/aes_core.c",
+        "deps/v8/src/api/api.cc",
+        "deps/llhttp/src/llhttp.c",
+        "DEPS/Sqlite/sqlite3.c",
+        r"deps\uv\src\unix\core.c",
+        "deps/npm/lib/cli.js",
+    ],
+)
+def test_subfolders_of_a_top_level_deps_folder_are_vendor_by_heuristic(path):
+    origin, reason = classify_source_origin(path)
+    assert origin == "vendor"
+    assert reason == ROOT_DEPS_REASON
+    assert "heuristic" in reason
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "deps.py",
+        "deps/build.py",
+        "deps/common.gypi",
+        "src/deps/resolver.py",
+        "lib/deps/graph/walk.ts",
+        "tools/deps/openssl/update.sh",
+        "app/deps.py",
+        "depsx/openssl/a.c",
+        "my-deps/openssl/a.c",
+        "dependencies/openssl/a.c",
+    ],
+)
+def test_deps_elsewhere_or_without_a_subfolder_stays_project(path):
+    assert classify_source_origin(path) == ("project", None)
+
+
+def test_conventional_vendor_reason_wins_inside_deps():
+    origin, reason = classify_source_origin("deps/cjs-module-lexer/node_modules/x/index.js")
+    assert origin == "vendor"
+    assert reason == "Conventional third-party dependency directory."
