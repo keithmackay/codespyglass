@@ -34,6 +34,8 @@ from codespyglass.insights.thresholds import Thresholds, default_thresholds
 
 ANCHOR = "shop-profile"
 CI_EVIDENCE = "delivery.ci_evidence"
+# The start of priorities' "Build and test automation" summary when no CI file is in scope.
+NO_CI_CONFIG = "No conventional CI configuration was found in the checked scope."
 NAMES = {"azure-devops": "Azure DevOps", "github": "GitHub"}
 _SECTIONS = (("azure-devops", "azure_devops", "projects"), ("github", "github", "repositories"))
 _GROUP_NAMES = {
@@ -250,6 +252,45 @@ _COVERAGE_HOW = {
 }
 
 
+def _external_checks(row: Mapping[str, Any], t: Thresholds) -> tuple[int, int] | None:
+    """(merged pull requests with a passing test check, merged pull requests) when a
+    repository with no workflow GitHub knows of still tested its merged pull requests (#200).
+
+    Commit statuses and check runs posted by an outside CI system (Prow, Buildkite,
+    Jenkins, CircleCI) show on pull requests but not as workflow runs. Only a check whose
+    name reads as a test counts (``pull-kubernetes-e2e-gce``, ``ci/jenkins: integration``), so a CLA,
+    DCO or deploy-preview status alone is not taken for CI. This is a heuristic on names.
+    It needs at least ``pr_checks.min_merged`` merged pull requests, and at most
+    ``pr_checks.unchecked_share_warn`` of them without a passing test check at merge."""
+    evidence = row.get("pipeline_evidence") or {}
+    pipelines, checks = evidence.get("pipelines"), evidence.get("pr_checks")
+    if not isinstance(pipelines, dict) or not isinstance(checks, dict):
+        return None
+    if pipelines.get("definitions") or pipelines.get("ran_recently"):
+        return None
+    total = int(checks.get("into_default") or 0)
+    tested = checks.get("with_passing_test_check")
+    if not isinstance(tested, int) or tested <= 0 or total < t.integer("pr_checks.min_merged"):
+        return None
+    if (total - tested) / total > t.number("pr_checks.unchecked_share_warn"):
+        return None
+    return tested, total
+
+
+def _external_text(rows: Sequence[Mapping[str, Any]], t: Thresholds) -> str:
+    found = [pair for row in rows if (pair := _external_checks(row, t))]
+    if not found:
+        return ""
+    checked, total = sum(c for c, _ in found), sum(n for _, n in found)
+    days = t.integer("pr_checks.window_days")
+    return (
+        f" {len(found)} more have no workflow but run CI outside GitHub Actions: {checked} of "
+        f"{total} pull requests merged into them in the last {days} days had a passing check "
+        "named as a test (a commit status or check run, judged by its name), counted here as "
+        "a pipeline that ran."
+    )
+
+
 def _coverage_signal(hosted: Mapping[str, Any] | None, t: Thresholds) -> list[Signal]:
     found = _evidence(hosted, "pipelines")
     # No known recent run and an incomplete lookup: unknown, so not judged either way.
@@ -261,17 +302,21 @@ def _coverage_signal(hosted: Mapping[str, Any] | None, t: Thresholds) -> list[Si
     pipeline, definition = _TERMS[provider]
     days = t.integer("ci_runs.silent_days")
     total = len(rows)
+    external = [row for row, _ in rows if _external_checks(row, t)]
     active = [row for row, facts in rows if facts["ran_recently"] > 0]
-    undefined = [row for row, facts in rows if facts["definitions"] == 0]
+    undefined = [row for row, facts in rows if facts["definitions"] == 0 and row not in external]
     configured = [row for row in undefined if (row.get("local") or {}).get("ci_configuration")]
     quiet = [row for row, facts in rows if facts["definitions"] and not facts["ran_recently"]]
-    share = len(active) / total
+    share = (len(active) + len(external)) / total
+    basis = "heuristic" if external else "measured"
     detail = (
         f"{len(active)} of {total} scanned {_who(provider)} repositories with code have a "
         f"{pipeline} that ran in the last {days} days. {len(undefined)} have no {definition}"
         + (f" (CI configuration files exist in {len(configured)} of them)" if configured else "")
-        + f", and {len(quiet)} have only {pipeline}s that are disabled or have not run. A CI "
-        f"file in the repository proves nothing about runs; this is what {_who(provider)} ran."
+        + f", and {len(quiet)} have only {pipeline}s that are disabled or have not run."
+        + _external_text(external, t)
+        + f" A CI file in the repository proves nothing about runs; this is what "
+        f"{_who(provider)} ran."
         + (
             f" Not judged because their last-run lookup was incomplete: {unknown} more."
             if unknown
@@ -288,7 +333,7 @@ def _coverage_signal(hosted: Mapping[str, Any] | None, t: Thresholds) -> list[Si
         return []
     if share >= best:
         return [Signal("delivery", 5, "Pipelines run for every repository with code", detail,
-                       anchor=ANCHOR, target=target)]  # fmt: skip
+                       basis=basis, anchor=ANCHOR, target=target)]  # fmt: skip
     examples = [
         {"path": row["path"], "detail": f"CI configuration files but no {definition}"}
         for row in configured
@@ -302,6 +347,7 @@ def _coverage_signal(hosted: Mapping[str, Any] | None, t: Thresholds) -> list[Si
             2 if share < low else 3,
             "Pipelines do not run for every repository with code",
             detail,
+            basis=basis,
             action="Run CI for every repository with code",
             how=_how(provider, _COVERAGE_HOW),
             effort="M",
@@ -1017,16 +1063,31 @@ def annotate_ci_evidence(
         return
     provider = _provider([row for row, _ in rows])
     pipeline = _TERMS[provider][0]
-    days = (thresholds or default_thresholds()).integer("ci_runs.silent_days")
+    t = thresholds or default_thresholds()
+    days = t.integer("ci_runs.silent_days")
     active = sum(facts["ran_recently"] > 0 for _, facts in rows)
+    external = [row for row, _ in rows if _external_checks(row, t)]
     shows = "shows" if provider != "mixed" else "show"
     note = (
         f" {_who(provider)} {shows} {pipeline}s that ran in the last {days} days for {active} of "
         f"{len(rows)} scanned repositories with code; see the pipeline evidence under How the "
-        "team works."
+        "team works." + _external_text(external, t)
     )
+    # Every repository with code shows CI that ran, some of it outside GitHub Actions, so
+    # "no CI configuration was found" is not evidence of missing automation (#200).
+    all_run = bool(external) and active + len(external) == len(rows)
     anchor = priority_anchor(CI_EVIDENCE)
     for signal in signals:
+        if signal.anchor == anchor and all_run and signal.detail.startswith(NO_CI_CONFIG):
+            signal.level = max(signal.level, 4)
+            signal.basis = "heuristic"
+            signal.detail = (
+                "No CI configuration was found in the checked scope, but CI runs outside it: "
+                "the evidence below shows passing checks named as tests on merged pull "
+                "requests. Pass rates and "
+                "enforced branch checks are judged under the pull-request and merge-gate "
+                "signals."
+            )
         if signal.anchor == anchor and note not in signal.detail:
             signal.detail += note
 
