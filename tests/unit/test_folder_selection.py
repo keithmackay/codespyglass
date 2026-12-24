@@ -761,6 +761,25 @@ def test_checking_a_hidden_folder_admits_its_files_but_not_hidden_files(tmp_path
     assert ".config/tool.py" in checked and ".config/.secret" not in checked
 
 
+def test_ut_folders_are_test_folders_and_docs_spec_folders_are_not(tmp_path):
+    # Issue #214: C/C++ ``ut_*`` folders hold unit tests; ``doc/specs`` holds design documents.
+    root = tmp_path / "p"
+    for relative in (
+        "src/host/ut_host/ScreenBufferTests.cpp",
+        "src/output_dir/main.cpp",
+        "doc/specs/feature/spec.md",
+        "docs/api/specs/x.md",
+        "spec/models/user_spec.rb",
+    ):
+        _write(root, relative)
+    states = _states(build_folder_selection(root))
+    assert states["src/host/ut_host"] == (False, "tests")
+    assert states["spec"] == (False, "tests")
+    for path in ("src/output_dir", "doc/specs", "docs/api/specs"):
+        assert states[path] == (True, None), path
+    assert is_test_folder_name("ut_host") and not is_test_folder_name("output")
+
+
 def test_only_subfolders_of_a_top_level_deps_folder_are_vendored(tmp_path):
     # nodejs/node layout (issue #208); deps/ itself and deeper deps/ folders stay checked.
     root = tmp_path / "p"

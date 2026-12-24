@@ -468,6 +468,8 @@ def render_html_report(
     vendored_candidates: Sequence[Mapping[str, Any]] = (),
 ) -> str:
     """Render summary, descriptive inventory, grouped evidence, and limitations."""
+    from codespyglass.renderers.vendored_assessment import render_vendored_assessment_html
+
     brief_markup = render_brief(insights) if insights else ""
     saved_results_supplied = results_json is not None
     priorities = (
@@ -645,6 +647,13 @@ def render_html_report(
         if vendored_vulnerabilities
         else ""
     )
+    non_production_vulnerabilities = [item for item in vulnerabilities if item.non_production]
+    if non_production_vulnerabilities:
+        vendored_note += (
+            f" {len(non_production_vulnerabilities):,} come from test-fixture or archived "
+            "lockfiles (a folder-name heuristic); they are listed but do not count toward the "
+            "Dependencies grade."
+        )
     if accepted_note := exceptions_note(advisory_exceptions):
         vendored_note += f" {accepted_note}"
     if vulnerability_lookup_state == "completed":
@@ -784,6 +793,9 @@ def render_html_report(
         ),
         render_vendored_trees_html(project_structure.get("vendored_trees"), escape=_e),
         render_ai_readiness_html(saved_header.get("ai_readiness"), escape=_e),
+        render_vendored_assessment_html(
+            insights, project_structure.get("vendored_trees"), escape=_e
+        ),
         render_language_scorecards(project_structure, escape=_e),
         render_external_tool_results(external_tool_runs or (), escape=_e),
         render_sonarqube_html(saved_header.get("sonarqube"), escape=_e),
