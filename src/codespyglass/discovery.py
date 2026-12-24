@@ -7,6 +7,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 from typing import Protocol
 
@@ -255,10 +256,21 @@ def is_excluded_path(relative_path: str, patterns: tuple[str, ...]) -> bool:
 
 
 def detect_language(filename: str | Path) -> str:
+    """A language pack's name, else a known source language (the composition section's
+    names, so Swift without a pack is Swift in both places, #191), else ``unknown``."""
     selected = language_for_suffix(Path(filename).suffix)
     if selected is not None:
         return str(manifest(selected)["name"])
-    return LANGUAGE_EXTENSIONS.get(Path(filename).suffix.lower(), "unknown")
+    suffix = Path(filename).suffix.lower()
+    return LANGUAGE_EXTENSIONS.get(suffix) or _source_languages().get(suffix, "unknown")
+
+
+@lru_cache(maxsize=1)
+def _source_languages() -> dict[str, str]:
+    # Imported late: file_classification imports the inventory, which imports this module.
+    from codespyglass.file_classification import source_format_languages
+
+    return source_format_languages()
 
 
 def discover_files(

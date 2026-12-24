@@ -680,11 +680,271 @@ def _yarn_lock(path: Path, relative: str) -> list[Dependency]:
     return found
 
 
+def _jsonc_loads(text: str) -> Any:
+    """JSON with comments and trailing commas (Bun's text lockfile); strings are kept intact."""
+    out: list[str] = []
+    index, length = 0, len(text)
+    while index < length:
+        char = text[index]
+        if char == '"':
+            end = index + 1
+            while end < length and text[end] != '"':
+                end += 2 if text[end] == "\\" else 1
+            out.append(text[index : end + 1])
+            index = end + 1
+        elif text.startswith("//", index):
+            newline = text.find("\n", index)
+            index = length if newline < 0 else newline
+        elif text.startswith("/*", index):
+            close = text.find("*/", index + 2)
+            index = length if close < 0 else close + 2
+        elif char == ",":
+            ahead = index + 1
+            while ahead < length and text[ahead] in " \t\r\n":
+                ahead += 1
+            if ahead < length and text[ahead] in "]}":
+                index += 1  # a trailing comma
+            else:
+                out.append(char)
+                index += 1
+        else:
+            out.append(char)
+            index += 1
+    return json.loads("".join(out))
+
+
+def _bun_install_name(key: str) -> str:
+    """The install name of a ``packages`` key: ``parent/@scope/child`` installs ``@scope/child``."""
+    parts = key.split("/")
+    if len(parts) >= 2 and parts[-2].startswith("@"):
+        return "/".join(parts[-2:])
+    return parts[-1]
+
+
+# The public npm registry as Bun records it: "" for the default registry, else its URL.
+_BUN_PUBLIC_REGISTRIES = frozenset(
+    {"", "https://registry.npmjs.org/", "https://registry.npmjs.org", *_YARN_V1_REGISTRIES}
+)
+
+
+def _bun_lock(path: Path, relative: str) -> list[Dependency]:
+    """Bun's text lockfile (``bun.lock``, Bun 1.2+): a ``packages`` map of install key to
+    ``["name@version", registry, info, integrity]``. Workspace, link and root entries are the
+    project's own packages; git, file, tarball and custom-registry entries are recorded as
+    non-registry, so a private package name is never sent to a public lookup."""
+    data = _jsonc_loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict) or not isinstance(data.get("lockfileVersion"), int):
+        raise TypeError("unsupported or malformed bun.lock")
+    packages = data.get("packages", {})
+    if not isinstance(packages, dict):
+        raise TypeError("bun.lock packages must be an object")
+    if len(packages) > MAX_LOCK_RECORDS:
+        raise ValueError("bun.lock exceeds the package record limit")
+    found = []
+    for key, entry in packages.items():
+        if not isinstance(key, str) or not isinstance(entry, list) or not entry:
+            continue
+        ident = entry[0]
+        split = _yarn_split(ident) if isinstance(ident, str) else None
+        if split is None:
+            continue
+        name, spec = split
+        if spec.startswith(("workspace:", "link:", "root:")):
+            continue
+        if spec.startswith("npm:") and (aliased := _yarn_split(spec[4:])):
+            name, spec = aliased
+        source = entry[1] if len(entry) > 1 else None
+        registry = isinstance(source, str) and ":" not in spec
+        if registry and source not in _BUN_PUBLIC_REGISTRIES:
+            spec, registry = "custom-registry", False  # a private or mirror registry
+        if registry:
+            record = _lock_record("npm", name, spec, relative)
+            install = _bun_install_name(key)
+            if record is not None and install != name and NPM_PACKAGE_NAME.match(install):
+                record = replace(record, aliases=(install,))
+        else:
+            record = _lock_record(
+                "npm", name, f"{_yarn_kind(spec)}:non-registry", relative, "non_registry"
+            )
+        if record is not None:
+            found.append(record)
+    return found
+
+
+def _bun_lockb(path: Path, relative: str) -> list[Dependency]:
+    """Bun's binary lockfile (before Bun 1.2) is not read; the gap is reported, not guessed."""
+    raise _UnreadLockfile(UNREAD_BUN_LOCKB)
+
+
+UNREAD_MARKER = "not read: "
+UNREAD_BUN_LOCKB = (
+    UNREAD_MARKER + "binary Bun lockfile; its packages are not inventoried (Bun 1.2+ writes a "
+    "text bun.lock, or run `bun install --save-text-lockfile`)"
+)
+UNREAD_PACKAGE_SWIFT = (
+    UNREAD_MARKER + "Swift package manifest without a Package.resolved beside it; its "
+    "dependencies are declared in Swift code, which is not run, so they are not inventoried"
+)
+UNREAD_GRADLE_SCRIPT = (
+    UNREAD_MARKER + "Gradle build script; dependencies declared in it are code, which is not "
+    "run, so only those in a version catalog (libs.versions.toml) are inventoried"
+)
+UNREAD_REASONS = (UNREAD_BUN_LOCKB, UNREAD_PACKAGE_SWIFT, UNREAD_GRADLE_SCRIPT)
+
+
+def unread_split(error: str) -> tuple[str, str] | None:
+    """``(path, reason)`` for an error naming a dependency file that is deliberately not read,
+    else None. Matched on the whole known reason, so a path holding ": not read: " never
+    counts."""
+    for reason in UNREAD_REASONS:
+        suffix = f": {reason}"
+        if error.endswith(suffix):
+            return error[: -len(suffix)], reason[len(UNREAD_MARKER) :]
+    return None
+
+
+def _package_swift(path: Path, relative: str) -> list[Dependency]:
+    """A Package.swift is covered by the Package.resolved beside it; alone, it is a gap."""
+    if (path.parent / "Package.resolved").is_file():
+        return []
+    raise _UnreadLockfile(UNREAD_PACKAGE_SWIFT)
+
+
+def _gradle_script(path: Path, relative: str) -> list[Dependency]:
+    raise _UnreadLockfile(UNREAD_GRADLE_SCRIPT)
+
+
+def _swift_package_name(location: str) -> str | None:
+    """``host/owner/repo`` for a SwiftPM pin location (https or scp-style git); credentials,
+    the scheme and a ``.git`` suffix are dropped, so no secret reaches the inventory."""
+    text = location.strip()
+    if not text:
+        return None
+    if "://" not in text and re.match(r"^[^/@]+@[^/:]+:", text):  # git@host:owner/repo.git
+        text = "ssh://" + text.replace(":", "/", 1)
+    try:
+        parts = urlsplit(text)
+    except ValueError:
+        return None
+    host = (parts.hostname or "").lower()
+    route = parts.path.strip("/")
+    route = route.removesuffix(".git")
+    if not host or not route:
+        return None
+    return f"{host}/{route}"
+
+
+def _package_resolved(path: Path, relative: str) -> list[Dependency]:
+    """SwiftPM ``Package.resolved`` v1 (``object.pins``) and v2/v3 (``pins``). A pin with a
+    version tag is a resolved coordinate named ``host/owner/repo``; a branch or revision pin
+    is non-registry; local and file-system pins are the project's own."""
+    data = _json_object(path)
+    version = data.get("version")
+    if version == 1:
+        container = data.get("object")
+        pins = container.get("pins") if isinstance(container, dict) else None
+    elif isinstance(version, int) and version >= 2:
+        pins = data.get("pins")
+    else:
+        raise TypeError("unsupported Package.resolved version")
+    if not isinstance(pins, list):
+        raise TypeError("Package.resolved pins must be an array")
+    if len(pins) > MAX_LOCK_RECORDS:
+        raise ValueError("Package.resolved exceeds the package record limit")
+    found = []
+    for pin in pins:
+        if not isinstance(pin, dict):
+            continue
+        if pin.get("kind") in {"localSourceControl", "fileSystem"}:
+            continue
+        state = pin.get("state")
+        if not isinstance(state, dict):
+            continue
+        if pin.get("kind") == "registry":
+            name: str | None = pin.get("identity") if isinstance(pin.get("identity"), str) else None
+        else:
+            location = pin.get("location") or pin.get("repositoryURL")
+            name = _swift_package_name(location) if isinstance(location, str) else None
+        if name is None:
+            continue
+        tag = state.get("version")
+        if isinstance(tag, str) and tag:
+            record = _lock_record("swift", name, tag, relative)
+        else:
+            record = _lock_record("swift", name, "git:non-registry", relative, "non_registry")
+        if record is not None:
+            found.append(record)
+    return found
+
+
+def _catalog_version(value: Any, versions: dict[str, Any]) -> str | None:
+    """A version catalog version: a string, ``{ref = ...}`` or a rich ``{strictly, require,
+    prefer}`` table (the first present, in that order)."""
+    if isinstance(value, dict) and isinstance(value.get("ref"), str):
+        value = versions.get(value["ref"])
+    if isinstance(value, dict):
+        value = next(
+            (
+                value[key]
+                for key in ("strictly", "require", "prefer")
+                if isinstance(value.get(key), str)
+            ),
+            None,
+        )
+    return value if isinstance(value, str) and value else None
+
+
+def _gradle_catalog(path: Path, relative: str) -> list[Dependency]:
+    """Gradle version catalog ``[libraries]``: ``"group:artifact:version"`` strings, or tables
+    with ``module`` (or ``group`` and ``name``) and ``version`` / ``version.ref``. A library
+    whose version a platform or BOM supplies has none here and is not guessed."""
+    data = tomllib.loads(path.read_text(encoding="utf-8"))
+    versions = data.get("versions", {})
+    libraries = data.get("libraries", {})
+    if not isinstance(versions, dict) or not isinstance(libraries, dict):
+        raise TypeError("version catalog sections must be tables")
+    if len(libraries) > MAX_LOCK_RECORDS:
+        raise ValueError("version catalog exceeds the package record limit")
+    found = []
+    for entry in libraries.values():
+        module: Any
+        version: str | None
+        if isinstance(entry, str):
+            pieces = entry.split(":")
+            if len(pieces) != 3:
+                continue
+            module, version = f"{pieces[0]}:{pieces[1]}", pieces[2] or None
+        elif isinstance(entry, dict):
+            module = entry.get("module")
+            if not isinstance(module, str):
+                group, artifact = entry.get("group"), entry.get("name")
+                module = (
+                    f"{group}:{artifact}"
+                    if isinstance(group, str) and isinstance(artifact, str)
+                    else None
+                )
+            version = _catalog_version(entry.get("version"), versions)
+        else:
+            continue
+        if not isinstance(module, str) or module.count(":") != 1 or not version:
+            continue
+        record = _lock_record("maven", module, version, relative, "declared")
+        if record is not None:
+            found.append(record)
+    return found
+
+
+class _UnreadLockfile(TypeError):
+    """A lockfile format that is recognised but deliberately not parsed."""
+
+
 PARSERS: dict[str, tuple[str, Callable[[Path, str], list[Dependency]]]] = {
     "requirements.txt": ("pypi", _requirements),
     "package-lock.json": ("npm", _package_lock),
     "pnpm-lock.yaml": ("npm", parse_pnpm_lock),
     "yarn.lock": ("npm", _yarn_lock),
+    "bun.lock": ("npm", _bun_lock),
+    "bun.lockb": ("npm", _bun_lockb),
     "cargo.lock": ("crates.io", _cargo_lock),
     "uv.lock": ("pypi", _uv_lock),
     "packages.lock.json": ("nuget", _nuget_packages_lock),
@@ -695,6 +955,11 @@ PARSERS: dict[str, tuple[str, Callable[[Path, str], list[Dependency]]]] = {
     "poetry.lock": ("pypi", _toml),
     "composer.lock": ("composer", _composer_lock),
     "gemfile.lock": ("rubygems", _gemfile_lock),
+    "package.resolved": ("swift", _package_resolved),
+    "package.swift": ("swift", _package_swift),
+    "libs.versions.toml": ("maven", _gradle_catalog),
+    "build.gradle": ("maven", _gradle_script),
+    "build.gradle.kts": ("maven", _gradle_script),
     "pom.xml": ("maven", lambda path, relative: _xml_dependencies(path, relative, "maven")),
 }
 
@@ -852,6 +1117,9 @@ def discover_dependencies(
             ET.ParseError,
             tomllib.TOMLDecodeError,
         ) as exc:
+            if isinstance(exc, _UnreadLockfile):
+                errors.append(f"{entry.relative_path}: {exc}")
+                continue
             errors.append(f"{entry.relative_path}: unable to parse manifest ({type(exc).__name__})")
     # Central Package Management: versions join to projects once every file is read.
     dependencies.update(
