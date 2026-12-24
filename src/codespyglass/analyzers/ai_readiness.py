@@ -15,10 +15,11 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from codespyglass.analyzers.inventory import FileInventory
+from codespyglass.analyzers.typed_code import STRICT_SHARE, measure_typed_code
 from codespyglass.file_classification import classify_file, counts_as_team_code, is_test_path
 from codespyglass.languages.runner import SourceAnalysis
 
-CONTRACT_VERSION = "1.0"
+CONTRACT_VERSION = "1.1"
 # A rough, language-neutral estimate: about four bytes of source per model token.
 BYTES_PER_TOKEN = 4
 TOKEN_THRESHOLDS = (10_000, 25_000, 50_000)
@@ -128,6 +129,7 @@ WEIGHTS = {
     "function_size": 15,
     "directory_layout": 5,
     "module_docs": 10,
+    "typed_code": 10,
     "tests": 15,
     "deterministic_setup": 10,
     "guard_rails": 10,
@@ -138,6 +140,7 @@ LABELS = {
     "function_size": "Function length and nesting",
     "directory_layout": "Directory layout",
     "module_docs": "Module documentation",
+    "typed_code": "Share of typed code",
     "tests": "Tests an agent can run",
     "deterministic_setup": "Deterministic setup",
     "guard_rails": "Guard rails",
@@ -145,7 +148,6 @@ LABELS = {
 NOT_MEASURED = (
     "Change coupling and commit hotspots from Git history",
     "Import fan-in and fan-out outliers and dependency cycles",
-    "Share of typed code (annotations, TypeScript strictness)",
     "Naming consistency and duplicate file names",
     "Test run time (project tests are never executed)",
     "Clarity of the agent guide's prose (needs an optional LLM pass)",
@@ -484,6 +486,67 @@ def _module_docs(
     )
 
 
+def _typed_code(
+    root: Path,
+    items: Sequence[FileInventory],
+    source: Sequence[FileInventory],
+    analyses: Sequence[SourceAnalysis],
+) -> dict[str, Any]:
+    threshold = (
+        "Every first-party non-test function annotated (Python) or file in TypeScript "
+        "(JavaScript), weighted by file count, with mypy or pyright strict and tsconfig "
+        f"strict: true; strict checking is {STRICT_SHARE:.0%} of the signal. Statically "
+        "typed languages count as typed."
+    )
+    shares, ranked = measure_typed_code(root, items, source, analyses)
+    if not shares:
+        return _signal(
+            "typed_code",
+            None,
+            "No annotation data: no parsed first-party Python functions (the code-quality "
+            "section was not run), and no JavaScript, TypeScript or statically typed source.",
+            threshold,
+        )
+    files = sum(share.files for share in shares)
+    typed_share = sum(share.share * share.files for share in shares) / files
+    gradual = [share for share in shares if share.strict is not None]
+    # Weighted by file count, so a small JavaScript tail does not outweigh the main codebase.
+    gradual_files = sum(share.files for share in gradual)
+    strict = (
+        sum(share.files for share in gradual if share.strict) / gradual_files if gradual else 1.0
+    )
+    parts = []
+    for share in shares:
+        text = (
+            f"{share.language} {share.share:.0%} ({share.typed:,} of {share.total:,} {share.unit})"
+        )
+        parts.append(text + (f"; {', '.join(share.flags)}" if share.flags else ""))
+    if not any(share.language == "Python" for share in shares) and any(
+        item.language == "Python" for item in source
+    ):
+        parts.append("Python not assessed (no parsed first-party functions)")
+    actions: list[str] = []
+    if ranked:
+        shown = ", ".join(f"{path} ({value:.0%})" for path, value in ranked[:LIST_LIMIT])
+        actions.append(f"Add types in the modules with the lowest typed share: {shown}.")
+    for share in gradual:
+        if share.strict:
+            continue
+        if share.language == "Python":
+            actions.append("Run mypy or pyright in strict mode (strict = true).")
+        elif share.typed:
+            actions.append('Set "strict": true in tsconfig.json.')
+        else:
+            actions.append('Adopt TypeScript with "strict": true in tsconfig.json.')
+    return _signal(
+        "typed_code",
+        (1 - STRICT_SHARE) * typed_share + STRICT_SHARE * strict,
+        "Typed share by language: " + "; ".join(parts) + ".",
+        threshold,
+        actions,
+    )
+
+
 def _documented_test_command(root: Path, items: Sequence[FileInventory]) -> bool:
     names = AGENT_GUIDE_NAMES | {"readme.md", "contributing.md", "development.md"}
     candidates = [
@@ -609,6 +672,7 @@ def analyze_ai_readiness(
         _function_size(analyses),
         _directory_layout(source),
         _module_docs(root, items, source),
+        _typed_code(root, items, source, analyses),
         _tests(root, items, source),
         _deterministic_setup(root, items),
         _guard_rails(root, items),
@@ -650,6 +714,11 @@ def analyze_ai_readiness(
             (
                 "Guide quality checks look for commands and headings, not whether the "
                 "instructions are correct."
+            ),
+            (
+                "Typed share counts annotations and TypeScript files, not whether the types "
+                "check; Python checker settings are read from the scan root, a strict setting "
+                "in any one config file counts, and tsconfig extends chains are not followed."
             ),
         ],
     }
