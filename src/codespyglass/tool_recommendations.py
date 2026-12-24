@@ -40,6 +40,7 @@ def _asset_types(paths: list[str]) -> set[str]:
             "package-lock.json",
             "pnpm-lock.yaml",
             "yarn.lock",
+            "bun.lock",
             "tsconfig.json",
         }:
             assets.add("javascript-typescript")
