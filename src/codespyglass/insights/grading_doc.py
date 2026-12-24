@@ -1117,7 +1117,10 @@ def _rollup_section(t: Thresholds) -> list[str]:
             f"{t.integer('grade.credit_min_signals')} graded signals and at least "
             f"{_share(t.number('grade.credit_healthy_share'))} of them are level 4 or 5, it earns "
             "one level above its worst signal, up to A. An area with no graded signal shows `?` "
-            "and is left out, never assumed healthy."
+            "and is left out, never assumed healthy. An area whose metric does not apply to the "
+            "project (Testing in a content repository, see "
+            "[test coverage evidence](#test-coverage-evidence-testingcoverage_evidence)) shows "
+            "`N/A` with the measured reason and is left out the same way."
         ),
         "",
         (

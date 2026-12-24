@@ -22,7 +22,11 @@ from codespyglass.analyzers.osv_scanner import PackageLicense, Vulnerability
 from codespyglass.analyzers.package_licenses import DeclaredPackageLicense
 from codespyglass.analyzers.secret_corroboration import comparison_text
 from codespyglass.analyzers.secrets_crypto import secret_assessment, secret_basis
-from codespyglass.file_classification import counts_as_team_code, is_test_path
+from codespyglass.file_classification import (
+    aggregate_file_categories,
+    counts_as_team_code,
+    is_test_path,
+)
 
 # Code copied from upstream or produced by a generator (see the cryptography grading rule).
 UPSTREAM_ORIGINS = frozenset({"vendored", "generated"})
@@ -84,10 +88,16 @@ class PriorityAssessment:
     kind: str = "product"
     rubric_version: str = PRIORITY_CONTRACT_VERSION
     examples: list[PriorityExample] = field(default_factory=list)
+    # Why this metric does not apply to the scanned project; set only on an ungraded record.
+    not_applicable_reason: str | None = None
 
     def __post_init__(self) -> None:
         if self.rubric_version != PRIORITY_CONTRACT_VERSION:
             raise ValueError("unsupported priority rubric")
+        if self.not_applicable_reason is not None and (
+            self.level is not None or not self.not_applicable_reason
+        ):
+            raise ValueError("a not-applicable metric must be ungraded with a reason")
         if self.level is not None and (
             type(self.level) is not int or self.level not in PRIORITY_LABELS
         ):
@@ -116,6 +126,8 @@ class PriorityAssessment:
 
     @property
     def label(self) -> str:
+        if self.not_applicable_reason:
+            return "Not applicable"
         return PRIORITY_LABELS[self.level] if self.level is not None else "Needs evidence"
 
 
@@ -239,7 +251,22 @@ RUBRICS = {
 }
 
 # Rules that adjust a criterion's level, printed with it in docs/GRADING_CRITERIA.md.
+# A content repository (#160): documentation is at least this share of all nonblank lines and
+# first-party source code is below this many lines. Missing tests are then not graded as a gap.
+CONTENT_MIN_DOCUMENTATION_SHARE = 0.9
+CONTENT_MAX_SOURCE_LOC = 1000
+
 RUBRIC_NOTES = {
+    "testing.coverage_evidence": (
+        "Content repositories are not graded on testing. When no test-path clue and no "
+        "coverage artifact is found, documentation makes up at least "
+        f"{CONTENT_MIN_DOCUMENTATION_SHARE:.0%} of all nonblank lines and classified source "
+        f"code is under {CONTENT_MAX_SOURCE_LOC:,} lines, this metric is not applicable: it "
+        "carries no grade, states the measured shares as its reason, and the Testing area is "
+        "left out of the overall grade. The commit-based test-share signals are set aside "
+        "with it. A project with more source code, or any test or coverage evidence, is "
+        "graded as usual however much documentation it has."
+    ),
     "dependencies.known_advisories": (
         "A match whose advisory names no fixed release counts one level less severe than its "
         "severity (a critical one as high, down to low), so fixable matches left unfixed weigh "
@@ -992,8 +1019,30 @@ def _licenses(
     )
 
 
+def content_profile_reason(items: Sequence[FileInventory]) -> str | None:
+    """Why the inventory is a content repository, from measured line shares; else None."""
+    categories = {row["category"]: row for row in aggregate_file_categories(items)}
+    total = sum(row["loc"] for row in categories.values())
+    documentation = categories.get("documentation", {}).get("loc", 0)
+    source = categories.get("source_code", {}).get("loc", 0)
+    if (
+        not total
+        or documentation / total < CONTENT_MIN_DOCUMENTATION_SHARE
+        or source >= CONTENT_MAX_SOURCE_LOC
+    ):
+        return None
+    return (
+        f"Content repository: documentation is {documentation / total:.1%} of {total:,} "
+        f"nonblank lines and classified source code is {source:,} lines (rule: at least "
+        f"{CONTENT_MIN_DOCUMENTATION_SHARE:.0%} documentation and under "
+        f"{CONTENT_MAX_SOURCE_LOC:,} source lines), so test coverage is not applicable."
+    )
+
+
 def _testing(
-    findings: Sequence[Finding], analyzers: Sequence[AnalyzerStatus]
+    findings: Sequence[Finding],
+    analyzers: Sequence[AnalyzerStatus],
+    items: Sequence[FileInventory] = (),
 ) -> PriorityAssessment:
     tests = [finding for finding in findings if finding.id == "TESTS-DISCOVERED-001"]
     coverage_findings = [finding for finding in findings if finding.id == "COVERAGE-ARTIFACT-001"]
@@ -1038,6 +1087,27 @@ def _testing(
             level = None
         summary = f"The lowest supplied line-coverage result is {minimum:.1f}% across {len(percentages)} readable artifact(s). These are not combined into a whole-project percentage."
         action = "Add tests around uncovered important behavior, rerun the suites and publish current coverage artifacts with their exact scope."
+    elif (
+        checked
+        and not tests
+        and not coverage_findings
+        and (reason := content_profile_reason(items))
+    ):
+        return PriorityAssessment(
+            "testing.coverage_evidence",
+            "Test coverage evidence",
+            None,
+            reason,
+            "No testing action is needed for content. If code is added, add tests with it.",
+            "Not graded: the metric does not apply to a content repository.",
+            None,
+            _references([], ["tests_docs_discovery"]),
+            "Measured documentation and source-code line shares; no test-path clue or "
+            "coverage artifact was found.",
+            "medium",
+            RUBRICS["testing.coverage_evidence"],
+            not_applicable_reason=reason,
+        )
     elif checked:
         level = 3 if tests else 2
         summary = (
@@ -1793,7 +1863,7 @@ def build_priority_assessments(
         *_callables(language_analysis, findings),
         _source_patterns(language_analysis, findings, analyzers, infrastructure=False),
         _licenses(dependencies, package_licenses, analyzers),
-        _testing(findings, analyzers),
+        _testing(findings, analyzers, items),
         _ci(language_analysis, findings, analyzers),
         _documentation(findings, analyzers),
         _secrets(findings, analyzers),

@@ -601,7 +601,7 @@ def render_missing_evidence(
     )
 
     def is_information_gap(item: PriorityAssessment) -> bool:
-        if item.kind == "context":
+        if item.kind == "context" or item.not_applicable_reason:
             return False
         if item.level is None:
             return not item.metric_id.startswith("maintainability.") or callable_scope

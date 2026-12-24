@@ -75,11 +75,11 @@ def _priority_label(level: int | None) -> str:
 
 
 def _assessment_label(assessment: PriorityAssessment) -> str:
-    return (
-        "Context — Descriptive"
-        if assessment.kind == "context"
-        else _priority_label(assessment.level)
-    )
+    if assessment.kind == "context":
+        return "Context — Descriptive"
+    if assessment.not_applicable_reason:
+        return "Not applicable"
+    return _priority_label(assessment.level)
 
 
 def _priority_sections(assessments: Sequence[PriorityAssessment]) -> list[str]:
@@ -458,7 +458,11 @@ def _missing_sections(
         "These are coverage and information gaps. They are separate from observed problems and do not create a clean result.",
         "",
     ]
-    missing = [item for item in assessments if item.level is None and item.kind != "context"]
+    missing = [
+        item
+        for item in assessments
+        if item.level is None and item.kind != "context" and not item.not_applicable_reason
+    ]
     for item in missing:
         lines.append(
             f"- **{_prose(item.title)}:** {_prose(format_line_prose(item.summary))} {_prose(item.action)}"

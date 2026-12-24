@@ -127,6 +127,8 @@ def _credit_note(area: Mapping[str, Any]) -> str:
 def _table_grade(area: Mapping[str, Any]) -> str:
     if area.get("show_grade", True) is False:
         return "—"
+    if area.get("not_applicable_reason") and not area.get("grade"):
+        return "N/A"
     return _text(canonical_grade(area.get("grade")) or "?")
 
 
@@ -145,6 +147,12 @@ def _overall_path(overall: Mapping[str, Any]) -> list[str]:
         lines.append(
             f"- Not measured: {_text(', '.join(str(item) for item in missing))}. "
             f"{_text(path.get('note') or '')}".rstrip()
+        )
+    not_applicable = path.get("not_applicable_areas") or []
+    if not_applicable:
+        lines.append(
+            "- Not applicable to this project, so left out of the grade: "
+            f"{_text(', '.join(str(item) for item in not_applicable))}."
         )
     return [*lines, ""]
 
@@ -178,7 +186,11 @@ def render_markdown_brief(
         headline = _text(overall.get("label"))
         lede = _text(brief_lede(brief))
     areas = [area for area in brief.get("areas") or [] if isinstance(area, Mapping)]
-    ungraded = [str(area.get("title")) for area in areas if not canonical_grade(area.get("grade"))]
+    ungraded = [
+        str(area.get("title"))
+        for area in areas
+        if not canonical_grade(area.get("grade")) and not area.get("not_applicable_reason")
+    ]
     lines = [
         BRIEF_ANCHOR,
         "",

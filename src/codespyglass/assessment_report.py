@@ -418,6 +418,7 @@ def _repository(value: dict[str, Any], reference: ArtifactReference) -> dict[str
                 "metric_id": metric,
                 "level": level,
                 "not_requested": item.get("summary") == "Not requested for this scan.",
+                "not_applicable": bool(item.get("not_applicable_reason")),
             }
         )
     return {
@@ -639,6 +640,8 @@ def _render(payload: dict[str, Any]) -> bytes:
             label = (
                 "Not requested"
                 if item["not_requested"]
+                else "Not applicable"
+                if item.get("not_applicable")
                 else "Needs evidence"
                 if level is None
                 else str(level) + " — " + PRIORITY_LABELS[level]
