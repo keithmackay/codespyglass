@@ -960,6 +960,9 @@ def write_scan(
                 for analysis in language_results
                 if folder_selection is None or folder_selection.metric_file(analysis.path)
             ],
+            git_history=discovered_projects.root_is_git,
+            since=git_since,
+            until=git_until,
         ),
         cast(dict[str, Any] | None, None),
     )
