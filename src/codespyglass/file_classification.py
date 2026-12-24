@@ -563,21 +563,44 @@ def _format_name(filename: str, language: str, binary: bool) -> str:
     return "Unrecognized"
 
 
-TEST_PATH = re.compile(
-    r"(^|/)(tests?|__tests__|specs?|e2e|testing)/|\.(test|spec)\.[A-Za-z]+$"
-    r"|_test\.(go|py|rs|rb)$|(^|/)test_[^/]*\.py$|(?-i:(?:^|/|[A-Za-z0-9_])Tests?)\.(cs|java|kt)$",
-    re.IGNORECASE,
+# Design specifications under a documentation folder (``doc/specs/``, ``docs/api/spec/``)
+# are prose and diagrams, not tests; nothing inside one is a test-path clue.
+_DOCS_SPEC_FOLDER = r"(?:[^/]*/)*?(?:docs?|documentation)/(?:[^/]*/)*?specs?/"
+_DOCS_SPEC_PATH = re.compile(_DOCS_SPEC_FOLDER, re.IGNORECASE)
+_C_FAMILY = r"c|cc|cpp|cxx|h|hh|hpp|hxx"
+_TEST_CLUES = (
+    # Test folders, including C/C++ ``ut_*`` unit-test folders such as ``ut_host/``.
+    r"(?:^|/)(?:tests?|__tests__|specs?|e2e|testing|ut_[^/]+)/"
+    r"|\.(?:test|spec)\.[A-Za-z]+$"
+    r"|_test\.(?:go|py|rs|rb)$"
+    r"|(?:^|/)test_[^/]*\.py$"
+    # ``ut_*`` file prefix: ``ut_parser.cpp``. Only at the start of a file name.
+    rf"|(?:^|/)ut_[^/]*\.(?:{_C_FAMILY}|cs)$"
+    # Separated suffix or whole name: ``parser_test.cc``, ``parser-unittest.cpp``, ``Tests.cs``.
+    rf"|(?:^|/|[._-])(?:unit)?tests?\.(?:{_C_FAMILY}|cs|java|kt)$"
+    # CamelCase suffix, case-sensitive so ``Latest.cpp`` or ``Contest.cs`` do not match:
+    # ``ScreenBufferTests.cpp``, ``adapterTest.cpp``, ``ParserTests.cs``.
+    rf"|[A-Za-z0-9](?-i:Tests?)\.(?:{_C_FAMILY}|cs|java|kt)$"
 )
+TEST_PATH = re.compile(rf"^(?!{_DOCS_SPEC_FOLDER}).*?(?:{_TEST_CLUES})", re.IGNORECASE | re.DOTALL)
 """Paths that conventionally hold tests: test directories and test-file naming patterns."""
+
+
+def in_docs_spec_folder(relative_path: str) -> bool:
+    """The path lies inside a ``spec``/``specs`` folder nested in a documentation folder."""
+    return _DOCS_SPEC_PATH.match(relative_path.replace("\\", "/")) is not None
 
 
 def is_test_path(relative_path: str) -> bool:
     """Conventional test location or test-file name; a path clue, not proof of contents.
 
     True when either the ``TEST_PATH`` pattern or a test folder or file-name marker
-    (``TEST_PARTS``, ``TEST_FILENAME_MARKER``) matches.
+    (``TEST_PARTS``, ``TEST_FILENAME_MARKER``) matches. Nothing inside a documentation
+    ``spec``/``specs`` folder (``doc/specs/``) matches.
     """
     normalized = relative_path.replace("\\", "/")
+    if in_docs_spec_folder(normalized):
+        return False
     if TEST_PATH.search(normalized) is not None:
         return True
     path = PurePosixPath(normalized)
@@ -586,6 +609,16 @@ def is_test_path(relative_path: str) -> bool:
         or TEST_PARTS.intersection({path.name.casefold()})
         or TEST_FILENAME_MARKER.search(path.stem)
     )
+
+
+def is_test_source_path(relative_path: str) -> bool:
+    """A test-path clue on a source-code file name; what counts as a discovered test file.
+
+    Documents, images and data files in a test folder (``tests/fixtures/data.json``,
+    ``spec/diagram.png``) do not count: only recognized source-code extensions do.
+    """
+    suffix = PurePosixPath(relative_path.replace("\\", "/")).suffix.casefold()
+    return suffix in _SOURCE_FORMATS and is_test_path(relative_path)
 
 
 def classify_file(item: FileInventory) -> FileClassification:
