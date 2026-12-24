@@ -14,6 +14,7 @@ from typing import Literal
 
 ReportLayout = Literal["overall", "subprojects", "both"]
 ActivityView = Literal["separate", "aggregate"]
+AiDelivery = Literal["auto", "yes", "no"]
 MAX_PREFERENCE_BYTES = 64 * 1024
 MAX_FOLDER_PATTERNS = 100
 MAX_PATTERN_LENGTH = 1000
@@ -44,6 +45,7 @@ class ProjectPreferences:
     # Relative globs the person declared vendored or excluded for this project.
     vendored: tuple[str, ...] = ()
     excludes: tuple[str, ...] = ()
+    ai_delivery: AiDelivery = "auto"
 
     def __post_init__(self) -> None:
         if not isinstance(self.report_layout, str) or self.report_layout not in {
@@ -57,6 +59,8 @@ class ProjectPreferences:
             "aggregate",
         }:
             raise ProjectPreferencesError("invalid activity view in project preferences")
+        if self.ai_delivery not in ("auto", "yes", "no"):
+            raise ProjectPreferencesError("invalid AI delivery choice in project preferences")
 
 
 def default_config_dir(
@@ -131,7 +135,16 @@ def load_project_preferences(root: Path) -> ProjectPreferences | None:
     if (
         not isinstance(value, dict)
         or not {"schema_version", "report_layout", "activity_view"} <= set(value)
-        or set(value) - {"schema_version", "report_layout", "activity_view", "vendored", "excludes"}
+        or set(value)
+        - {
+            "schema_version",
+            "report_layout",
+            "activity_view",
+            "vendored",
+            "excludes",
+            "ai_delivery",
+        }
+        or value.get("ai_delivery", "auto") not in ("auto", "yes", "no")
         or not _valid_patterns(value.get("vendored", []))
         or not _valid_patterns(value.get("excludes", []))
         or value.get("schema_version") != "1.0"
@@ -146,6 +159,7 @@ def load_project_preferences(root: Path) -> ProjectPreferences | None:
         value["activity_view"],
         tuple(value.get("vendored", ())),
         tuple(value.get("excludes", ())),
+        ai_delivery=value.get("ai_delivery", "auto"),
     )
 
 
@@ -160,11 +174,13 @@ def save_project_preferences(root: Path, preferences: ProjectPreferences) -> Pat
             "folder patterns cannot be saved: use at most "
             f"{MAX_FOLDER_PATTERNS} printable patterns of up to {MAX_PATTERN_LENGTH} characters"
         )
-    # Folder choices are written only when there are any, so other files keep their old form.
+    # Folder choices and default ai_delivery are omitted when empty/default so files stay compact and readable by earlier versions.
     document = {
         "schema_version": "1.0",
         **{key: value for key, value in asdict(preferences).items() if value},
     }
+    if preferences.ai_delivery == "auto":
+        document.pop("ai_delivery", None)
     content = json.dumps(document, indent=2, ensure_ascii=False) + "\n"
     if len(content.encode("utf-8")) > MAX_PREFERENCE_BYTES:
         raise ProjectPreferencesError("project preferences exceed the size limit")
