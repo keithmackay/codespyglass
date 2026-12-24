@@ -1,3 +1,5 @@
+> **Moved.** Benchmarking (the ingestion, ranking and placement service and its design) moved to a separate, private project, `codespyglass-server`, on 2026-12-24. The canonical, maintained copy of this document is there. This copy is **frozen** and kept only so existing links keep working. Client-side work (the pre-flight questionnaire, the payload exporter and local preview, and the local percentile comparison) stays in this repository.
+
 # Benchmark candidates: what could be compared across projects
 
 Status: draft for team review, 2026-12-22. Nothing here is implemented as a benchmark: no data is uploaded, no benchmark database exists and no submission payload is generated. This document lists every cross-project benchmark we could meaningfully consider, what each needs, whether CodeSpyglass already captures it and what we would have to add to the pre-flight questionnaire ([#164](https://github.com/keithmackay/codespyglass/issues/164)) or to automated collection to produce it.
