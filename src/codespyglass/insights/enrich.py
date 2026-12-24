@@ -18,6 +18,7 @@ from codespyglass.insights.ai_delivery import (
     assess_ai_delivery,
     document_kinds,
     find_agent_rules,
+    readiness_link,
 )
 from codespyglass.insights.brief import build_brief
 from codespyglass.insights.delivery import (
@@ -341,6 +342,9 @@ def build_insights(
         choice=options.ai_delivery,
         saved=options.ai_delivery_saved,
     )
+    link = readiness_link(ai_delivery, payload.get("ai_readiness"), collection.report, thresholds)
+    if link is not None:
+        ai_delivery["readiness_link"] = link
     brief = build_brief(
         payload.get("priority_assessments") or [],
         ai_delivery=ai_delivery,

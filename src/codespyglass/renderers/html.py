@@ -32,6 +32,7 @@ from codespyglass.renderers.advisory_details import advisory_anchor, render_advi
 from codespyglass.renderers.advisory_exceptions import exceptions_note, render_exceptions
 from codespyglass.renderers.advisory_fixes import render_ready
 from codespyglass.renderers.ai_attribution import render_ai_attribution_html
+from codespyglass.renderers.ai_readiness import history_link as readiness_history
 from codespyglass.renderers.ai_readiness import render_ai_readiness_html
 from codespyglass.renderers.brief import (
     BRIEF_SCRIPT,
@@ -791,7 +792,9 @@ def render_html_report(
             ),
         ),
         render_vendored_trees_html(project_structure.get("vendored_trees"), escape=_e),
-        render_ai_readiness_html(saved_header.get("ai_readiness"), escape=_e),
+        render_ai_readiness_html(
+            saved_header.get("ai_readiness"), escape=_e, history=readiness_history(insights)
+        ),
         render_vendored_assessment_html(
             insights, project_structure.get("vendored_trees"), escape=_e
         ),
