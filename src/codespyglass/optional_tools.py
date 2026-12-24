@@ -275,6 +275,7 @@ def _matches(tool: str, relative: str) -> bool:
                 "package-lock.json",
                 "pnpm-lock.yaml",
                 "yarn.lock",
+                "bun.lock",
                 "requirements.txt",
                 "poetry.lock",
                 "uv.lock",

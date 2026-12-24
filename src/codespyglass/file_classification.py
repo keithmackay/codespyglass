@@ -15,6 +15,8 @@ from pathlib import PurePosixPath
 from typing import Any, Literal, Protocol, TypeVar
 
 from codespyglass.analyzers.inventory import FileInventory
+from codespyglass.analyzers.notebook import FILE_FORMAT as NOTEBOOK_FORMAT
+from codespyglass.analyzers.notebook import NOTEBOOK_SUFFIX
 from codespyglass.languages.source_origin import (
     DECLARED_VENDORED_REASON,
     classify_source_origin,
@@ -208,7 +210,17 @@ _SOURCE_FORMATS = {
     ".graphql": "GraphQL",
     ".gql": "GraphQL",
     ".proto": "Protocol Buffers",
+    ".zig": "Zig",
+    ".nim": "Nim",
+    ".sol": "Solidity",
 }
+
+
+def source_format_languages() -> dict[str, str]:
+    """Extension to language name for recognised source formats (a copy)."""
+    return dict(_SOURCE_FORMATS)
+
+
 _CONFIG_FORMATS = {
     ".json": "JSON",
     ".jsonc": "JSON with comments",
@@ -240,7 +252,6 @@ _CONFIG_FORMATS = {
     ".env": "Environment configuration",
     ".lock": "Lock data",
     ".log": "Log text",
-    ".ipynb": "Jupyter notebook",
     ".pubxml": "MSBuild publish profile",
 }
 _DOCUMENT_FORMATS = {
@@ -511,6 +522,8 @@ def _format_name(filename: str, language: str, binary: bool) -> str:
         return "Gradle build script"
     if suffix in _PROJECT_FORMATS:
         return _PROJECT_FORMATS[suffix]
+    if suffix == NOTEBOOK_SUFFIX:
+        return NOTEBOOK_FORMAT
     for formats in (_CONFIG_FORMATS, _DOCUMENT_FORMATS, _ASSET_FORMATS):
         if suffix in formats:
             return formats[suffix]
@@ -541,10 +554,10 @@ _TEST_CLUES = (
     # ``ut_*`` file prefix: ``ut_parser.cpp``. Only at the start of a file name.
     rf"|(?:^|/)ut_[^/]*\.(?:{_C_FAMILY}|cs)$"
     # Separated suffix or whole name: ``parser_test.cc``, ``parser-unittest.cpp``, ``Tests.cs``.
-    rf"|(?:^|/|[._-])(?:unit)?tests?\.(?:{_C_FAMILY}|cs|java|kt)$"
+    rf"|(?:^|/|[._-])(?:unit)?tests?\.(?:{_C_FAMILY}|cs|java|kt|swift)$"
     # CamelCase suffix, case-sensitive so ``Latest.cpp`` or ``Contest.cs`` do not match:
     # ``ScreenBufferTests.cpp``, ``adapterTest.cpp``, ``ParserTests.cs``.
-    rf"|[A-Za-z0-9](?-i:Tests?)\.(?:{_C_FAMILY}|cs|java|kt)$"
+    rf"|[A-Za-z0-9](?-i:Tests?)\.(?:{_C_FAMILY}|cs|java|kt|swift)$"
 )
 TEST_PATH = re.compile(rf"^(?!{_DOCS_SPEC_FOLDER}).*?(?:{_TEST_CLUES})", re.IGNORECASE | re.DOTALL)
 """Paths that conventionally hold tests: test directories and test-file naming patterns."""
@@ -677,6 +690,8 @@ def classify_file(item: FileInventory) -> FileClassification:
             "documentation",
             "Recognized documentation/text format or conventional documentation filename.",
         )
+    if suffix == NOTEBOOK_SUFFIX:
+        return result("source_code", NOTEBOOK_BASIS)
     if (
         suffix in _CONFIG_FORMATS
         or filename.endswith(_USER_SETTINGS_SUFFIXES)
@@ -740,6 +755,10 @@ CODE_ORIGIN_LABELS: dict[str, str] = {
     "unknown": "Unknown origin",
 }
 TEAM_CODE_REASON = "No generated, build-output or vendored path rule matched."
+NOTEBOOK_BASIS = (
+    "Jupyter notebook extension; inventory LOC counts code cells only "
+    "(outputs, markdown and metadata excluded); code cells are not parsed by language packs."
+)
 _UNCLASSIFIABLE_BASIS = "Path is outside the bounded relative-path classification rules."
 _MISSING_PATH_REASON = "No file path is available to classify."
 
@@ -830,6 +849,7 @@ def category_classifier_metadata() -> dict[str, Any]:
             "Categories and formats are descriptive heuristics, not verified authorship, runtime use or parser support.",
             "Generated and third-party filename/path conventions take precedence over other purposes. Binary/asset flags precede manifest/documentation/source categories.",
             "Paths declared with --vendored are third-party unless a generated/build convention matches first; the declaration is the user's, not a verified provenance.",
+            "Jupyter notebooks are source code whose LOC counts code-cell lines only; their code is not parsed by language packs.",
             "Source-code LOC excludes configuration/data, dependency/project metadata, documentation, generated/vendor artifacts, assets/binaries and unrecognized files; it is not an analyzer coverage denominator.",
         ],
     }
