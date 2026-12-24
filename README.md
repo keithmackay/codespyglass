@@ -597,6 +597,8 @@ codespyglass scan PATH --report-layout overall --activity-view aggregate --save-
 codespyglass suggest-vendored PATH
 # Folders that are vendored copies of upstream projects: not the team's code, still checked for advisories
 codespyglass scan PATH --vendored upstream-sdk --vendored 'libs/**/flags-service' --output OUTPUT_DIR
+# AI agents deliver the changes under a shared account: grade written knowledge, not commit concentration
+codespyglass scan PATH --ai-delivery yes --save-project-preferences --output OUTPUT_DIR
 # See which folders feed the code metrics, then decide test, build and vendored folders
 codespyglass scan PATH --list-folders
 codespyglass scan PATH --include-tests --exclude-build --exclude-vendored --exclude-folder docs/specs --output OUTPUT_DIR

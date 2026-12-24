@@ -28,6 +28,7 @@ from codespyglass.git_partial_clone import (
     unreadable_reason,
 )
 from codespyglass.git_stream import GitLogStream, StreamOutcome, stream_notes
+from codespyglass.insights.ai_delivery import is_agent_rule_path
 from codespyglass.insights.thresholds import Thresholds, default_thresholds
 from codespyglass.repository_activity import _git, _GitResult
 
@@ -58,6 +59,26 @@ _CONVENTIONAL = re.compile(
 )
 _PR_REFERENCE = re.compile(r"\(#\d+\)\s*$|^Merged PR \d+|^Merge pull request #\d+", re.IGNORECASE)
 _ISSUE_REFERENCE = re.compile(r"#\d+|\b[A-Z][A-Z0-9]{1,9}-\d+\b|\bAB#\d+")
+# A merge of a branch named after an issue number (a leading year is a date, not an issue).
+_ISSUE_BRANCH = re.compile(
+    r"^Merge\b.*[/' ](?:issue[-_/]?\d+"
+    r"|(?:fix|feat|feature|bug|bugfix|hotfix|chore|docs|refactor|enhancement|task)"
+    r"/(?:issue[-_/]?)?(?!20\d\d[-_/])\d+(?:[-_/']|\s|$))",
+    re.IGNORECASE,
+)
+# Main-branch subjects written by a merge queue or train, or merging an agent's branch.
+_AGENT_MERGE = re.compile(
+    r"^merge[- ](?:queue|train)\b|gh-readonly-queue/"
+    r"|^Merge\b.*[/' ](?:agent|claude|codex|copilot|cursor|devin)/",
+    re.IGNORECASE,
+)
+# `_ISSUE_REFERENCE` without standards and algorithms that share the tracker-key shape.
+_TRACE_REFERENCE = re.compile(
+    r"#\d+|\b(?!(?:UTF|SHA|ISO|RFC|CVE|CWE|MD|AES|RSA|HTTP|TLS|ES|GPT|PEP|EC)-)"
+    r"[A-Z][A-Z0-9]{1,9}-\d+\b"
+)
+_DEPENDENCY_BOT = re.compile(r"dependabot|renovate", re.IGNORECASE)
+_DOCUMENT_PATH = re.compile(r"(^|/)docs?/|\.(md|mdx|rst|adoc)$", re.IGNORECASE)
 _TEST_PATH = TEST_PATH
 _CODE_SUFFIXES = frozenset(
     {
@@ -170,6 +191,8 @@ class _Repo:
     tag_times: list[int] = field(default_factory=list)
     reviewed: dict[str, str] = field(default_factory=dict)
     reviewed_status: str = "not_checked"
+    # Side-branch commits whose merge names an issue or pull request.
+    traced: set[str] = field(default_factory=set)
 
 
 def _percentile(values: Sequence[float], fraction: float) -> float | None:
@@ -185,6 +208,10 @@ def _round(value: float | None, digits: int = 1) -> float | None:
 
 def _share(part: int, whole: int) -> float | None:
     return round(part / whole, 4) if whole else None
+
+
+def is_automated_integration(subject: str) -> bool:
+    return bool(_ISSUE_BRANCH.search(subject) or _AGENT_MERGE.search(subject))
 
 
 def commit_type(subject: str) -> str:
@@ -295,6 +322,8 @@ def _analyze_branches(repo: _Repo) -> None:
             stack.extend(commit.parents)
         if not branch:
             continue
+        if _TRACE_REFERENCE.search(merge.subject) or _ISSUE_BRANCH.search(merge.subject):
+            repo.traced.update(commit.sha for commit in branch)
         first = min(commit.authored.timestamp() for commit in branch)
         repo.branch_lifetimes.append(max(0.0, (merge.committed - first) / 86400))
         repo.branch_commit_counts.append(len(branch))
@@ -468,6 +497,64 @@ def _integration_style(merge: int, squash: int, total: int, direct_share: float)
     if merge_share >= 2 * squash_share:
         return "merge", "Most integrated work arrives through merge commits from side branches."
     return "mixed", "Merge commits, squash-style commits and direct commits are all in use."
+
+
+def _automation(repos: Sequence[_Repo], cutoff: int, last: int) -> dict[str, Any]:
+    """Aggregate facts that tell automated delivery from people's work; no identity is kept."""
+    recent = [
+        (repo, commit)
+        for repo in repos
+        for commit in repo.commits
+        if len(commit.parents) < 2 and commit.committed >= cutoff
+    ]
+    # Agent bots count here, unlike in `people`; dependency updaters say nothing about delivery.
+    authors = Counter(
+        commit.author
+        for _, commit in recent
+        if commit.author and not _DEPENDENCY_BOT.search(commit.author)
+    )
+    top, top_count = authors.most_common(1)[0] if authors else ("", 0)
+    mine = [commit.authored for _, commit in recent if top and commit.author == top]
+    days = Counter(stamp.date() for stamp in mine)
+    mainline = [c for repo in repos for c in repo.mainline if c.committed >= cutoff]
+    source = with_docs = 0
+    for _, commit in recent:
+        paths = [path for path, _ in commit.files]
+        if any(
+            Path(path).suffix.lower() in _CODE_SUFFIXES and not _TEST_PATH.search(path)
+            for path in paths
+        ):
+            source += 1
+            with_docs += any(_DOCUMENT_PATH.search(path) for path in paths)
+    rules = [
+        commit.committed
+        for repo in repos
+        for commit in repo.commits
+        if any(is_agent_rule_path(path) for path, _ in commit.files)
+    ]
+    marked = sum(c.ai_coauthored or c.author in _AI_COAUTHOR_EMAILS for _, c in recent)
+    traced = sum(
+        bool(_TRACE_REFERENCE.search(commit.subject)) or commit.sha in repo.traced
+        for repo, commit in recent
+    )
+    automated = sum(is_automated_integration(c.subject) for c in mainline)
+    return {
+        "recent_commits": len(recent),
+        "top_account_share": _share(top_count, sum(authors.values())),
+        "active_days": len(days),
+        "median_commits_per_active_day": _round(median(days.values()) if days else None),
+        "hours_of_day_covered": len({stamp.hour for stamp in mine}),
+        "weekend_share": _share(sum(stamp.weekday() >= 5 for stamp in mine), len(mine)),
+        "ai_marker_share": _share(marked, len(recent)),
+        "automation_subject_share": _share(automated, len(mainline)),
+        "traceable_share": _share(traced, len(recent)),
+        "source_commits": source,
+        "documentation_with_code_share": _share(with_docs, source),
+        "agent_rules_age_days": _round((last - max(rules)) / 86400) if rules else None,
+        "history_days": _round((last - min(c.committed for r in repos for c in r.commits)) / 86400),
+        "basis": "Counts over the recent history window. The top account is the busiest one, "
+        "agent bots included and dependency updaters left out; it is not identified.",
+    }
 
 
 def _summarize(repos: Sequence[_Repo], now: int, thresholds: Thresholds) -> dict[str, Any]:
@@ -674,6 +761,7 @@ def _summarize(repos: Sequence[_Repo], now: int, thresholds: Thresholds) -> dict
             "basis": "Author e-mail accounts, counted in memory only; aliases are not merged. "
             f"Inactive means no commit in the {inactive_days} days before the latest commit.",
         },
+        "automation": _automation(repos, recent_cutoff, last),
         "releases": {
             "tags": len(tags),
             "median_days_between_tags": _round(median(tag_gaps) if tag_gaps else None),
@@ -825,6 +913,8 @@ def collect_delivery_insights(
     now: datetime | None = None,
     thresholds: Thresholds | None = None,
     work_mix_exclude: Sequence[str] = (),
+    separate_paths: Iterable[str] = (),
+    separate_stats: dict[str, FileStat] | None = None,
 ) -> DeliveryCollection:
     """Collect aggregate working-practice signals for each repository and overall."""
     from codespyglass.insights.activity_period import activity_periods, history_span
@@ -834,6 +924,9 @@ def collect_delivery_insights(
     stamp = int((now or datetime.now(UTC)).timestamp())
     repos = [_collect_repo(root, path, since, until, stamp) for path in repository_paths]
     usable = [repo for repo in repos if repo.commits]
+    if separate_stats is not None and (separate := frozenset(separate_paths)):
+        # Filled in place, never mixed into the team's statistics.
+        separate_stats.update(_file_stats(usable, separate, limits)[0])
     for repo in usable:
         repo.reviewed, repo.reviewed_status = reviewed_labels(
             root if repo.path == "." else root / repo.path

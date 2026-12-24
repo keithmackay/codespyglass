@@ -468,6 +468,8 @@ def render_html_report(
     vendored_candidates: Sequence[Mapping[str, Any]] = (),
 ) -> str:
     """Render summary, descriptive inventory, grouped evidence, and limitations."""
+    from codespyglass.renderers.vendored_assessment import render_vendored_assessment_html
+
     brief_markup = render_brief(insights) if insights else ""
     saved_results_supplied = results_json is not None
     priorities = (
@@ -791,6 +793,9 @@ def render_html_report(
         ),
         render_vendored_trees_html(project_structure.get("vendored_trees"), escape=_e),
         render_ai_readiness_html(saved_header.get("ai_readiness"), escape=_e),
+        render_vendored_assessment_html(
+            insights, project_structure.get("vendored_trees"), escape=_e
+        ),
         render_language_scorecards(project_structure, escape=_e),
         render_external_tool_results(external_tool_runs or (), escape=_e),
         render_sonarqube_html(saved_header.get("sonarqube"), escape=_e),

@@ -1041,6 +1041,13 @@ def render_report(
             (project_structure or {}).get("vendored_trees"), cell=_table_cell
         )
     )
+    from codespyglass.renderers.vendored_assessment import render_vendored_assessment_markdown
+
+    lines.extend(
+        render_vendored_assessment_markdown(
+            insights, (project_structure or {}).get("vendored_trees"), cell=_table_cell
+        )
+    )
     lines.extend(["", "## Dependency inventory", ""])
     if dependencies:
         lines.extend(["| Ecosystem | Packages |", "|---|---:|"])
