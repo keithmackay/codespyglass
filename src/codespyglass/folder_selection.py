@@ -50,7 +50,12 @@ from codespyglass.discovery import (
     is_conventional_ci_path,
     path_admitted,
 )
-from codespyglass.file_classification import TEST_PARTS, TEST_PATH, classify_file
+from codespyglass.file_classification import (
+    TEST_PARTS,
+    TEST_PATH,
+    classify_file,
+    in_docs_spec_folder,
+)
 from codespyglass.file_classification import is_dockerfile_name as _is_dockerfile_name
 from codespyglass.path_globs import matches_glob, matches_glob_subtree
 
@@ -190,7 +195,8 @@ def folder_rule(
     )
     if markers:
         return FolderRule("vendored", f"Carries vendoring metadata ({markers[0]}).")
-    if is_test_folder_name(name):
+    # A documentation spec folder (``doc/specs``) holds design documents, not tests.
+    if is_test_folder_name(name) and not in_docs_spec_folder(relative_path + "/"):
         return FolderRule("tests", "Test folder (test naming convention).")
     if name.startswith("."):
         return FolderRule("hidden", "Hidden folder; analysed only with --include-hidden.")
@@ -721,6 +727,38 @@ class FolderSelection:
         which the inventory has always admitted by convention and CI checks need.
         """
         return self.file_checked(relative_file) or is_conventional_ci_path(relative_file)
+
+    def vendored_by_default(self, relative_file: str) -> bool:
+        """Whether a file is out of the code metrics only because its tree is vendored.
+
+        True when the folder that unchecks it is a vendored folder left at its default.
+        A test or build folder inside the tree, or a folder the user unchecked, is not.
+        """
+        if self.metric_file(relative_file):
+            return False
+        parent = relative_file.rsplit("/", 1)[0] if "/" in relative_file else "."
+        root = self.states.get(self.state_for(parent).unchecked_root or "")
+        if root is None or root.category != "vendored" or root.decision != "default":
+            return False
+        # A folder above the tree that the user (or a remembered choice) unchecked wins too.
+        if any(
+            not (state := self.states[ancestor]).checked
+            and state.decision not in {"default", "inherited"}
+            for ancestor in _ancestors(root.path)
+            if ancestor in self.states
+        ):
+            return False
+        # A collapsed tree lists no inner folders, so judge those below the root here.
+        parts = parent.split("/")
+        for depth in range(len(root.path.split("/")) + 1, len(parts) + 1):
+            rule = folder_rule("/".join(parts[:depth]))
+            if (
+                rule is not None
+                and rule.category != "vendored"
+                and not (rule.category == "hidden" and self.include_hidden)
+            ):
+                return False
+        return True
 
     def checked_folders(self) -> list[str]:
         return [path for path, state in self.states.items() if state.checked and path != "."]

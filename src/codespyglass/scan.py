@@ -103,6 +103,7 @@ from codespyglass.git_history_bounds import analyzer_window
 from codespyglass.identity_crypto import encrypt_identity_map
 from codespyglass.identity_mapping import IdentityMapping
 from codespyglass.insights.enrich import InsightOptions, build_insights
+from codespyglass.insights.vendored_assessment import assessed_tree_paths
 from codespyglass.languages.runner import (
     SourceAnalysis,
     analyze_language_bundle,
@@ -173,15 +174,19 @@ def _with_declared_vendored(scan: Callable[P, None]) -> Callable[P, None]:
 
     Every classifier call during the scan (inventory categories, source origin,
     dependency scope, insights) reads the declaration, so analyzers need no extra
-    parameter; nested child scans declare their own re-rooted patterns.
+    parameter; nested child scans declare their own re-rooted patterns. A tree to
+    assess on its own (``assess_vendored``) is vendored too.
     """
     signature = inspect.signature(scan)
 
     @wraps(scan)
     def run(*args: P.args, **kwargs: P.kwargs) -> None:
-        patterns = signature.bind(*args, **kwargs).arguments.get("vendored", ())
-        with declared_vendored_paths(tuple(patterns)):
-            scan(*args, **kwargs)
+        bound = signature.bind(*args, **kwargs)
+        assessed = tuple(bound.arguments.get("assess_vendored", ()))
+        patterns = tuple(dict.fromkeys((*bound.arguments.get("vendored", ()), *assessed)))
+        bound.arguments["vendored"] = patterns
+        with declared_vendored_paths(patterns):
+            scan(*bound.args, **bound.kwargs)
 
     return run
 
@@ -189,6 +194,27 @@ def _with_declared_vendored(scan: Callable[P, None]) -> Callable[P, None]:
 _EXTERNAL_ATTRIBUTION = (
     "Optional upstream evidence is attributed separately from CodeSpyglass metric ratings."
 )
+
+
+def _warn_incomplete_lookups(result: OsvScanResult, include_licenses: bool) -> None:
+    """Print a stderr warning when a dependency lookup ended partial (#195).
+
+    The report records the same partial state; the warning makes a timed-out or
+    failed lookup visible in the console and in any captured scan log as well.
+    The messages are composed by the OSV adapter and contain no scanner output.
+    """
+    if result.status == "partial":
+        print(
+            "codespyglass: warning: vulnerability lookup is incomplete: "
+            + (result.message or "OSV-Scanner did not complete."),
+            file=sys.stderr,
+        )
+    if include_licenses and result.license_status == "partial":
+        print(
+            "codespyglass: warning: package-license lookup is incomplete: "
+            + (result.license_message or "license metadata is partial."),
+            file=sys.stderr,
+        )
 
 
 def _external_status_message(run: Mapping[str, Any]) -> str:
@@ -516,6 +542,7 @@ def write_scan(
     external_tool_preparations: tuple[dict[str, Any], ...] = (),
     run_contact: RunContact | None = None,
     report_sections: tuple[str, ...] | None = None,
+    assess_vendored: tuple[str, ...] = (),
     insight_options: InsightOptions | None = None,
     sibling_links: Sequence[SiblingReportLink] = (),
     vendored: tuple[str, ...] = (),
@@ -714,6 +741,7 @@ def write_scan(
                 "graph_max_nodes": graph_max_nodes,
                 "graph_max_bytes": graph_max_bytes,
                 "graph_max_call_sites": graph_max_call_sites,
+                "assess_vendored": assess_vendored,
                 "developer_pseudonyms": developer_pseudonyms,
                 "developer_decoder_path": developer_decoder_path,
                 "developer_handle_mapping_path": developer_handle_mapping_path,
@@ -868,6 +896,25 @@ def write_scan(
     suggestions, suggestions_error, suggestions_failure = run_selected(
         "vendored_candidates", vendored_suggestions, VendoredSuggestions()
     )
+    # Trees to assess on their own stay unchecked and out of every first-party total, yet
+    # their files are read for that section alone (#127, decision B): ``assessed_items``
+    # never joins ``items`` or ``language_results``, so it feeds no language metric.
+    assessed_items: list[FileInventory] = []
+    assessed_retained: list[str] = []
+    assess_patterns = tuple(dict.fromkeys(filter(None, assess_vendored)))
+    if folder_selection is not None and assess_patterns:
+        retained_paths = {item.path for item in retained_items}
+        left_out = [
+            item
+            for item in all_items
+            if item.path not in retained_paths and folder_selection.vendored_by_default(item.path)
+        ]
+        # Retained CI files are already analysed; they only help find the trees here.
+        in_trees = assessed_tree_paths(
+            [item.path for item in (*left_out, *retained_items)], assess_patterns
+        )
+        assessed_items = [item for item in left_out if item.path in in_trees]
+        assessed_retained = [item.path for item in retained_items if item.path in in_trees]
     sql_parsed = selected_sections is None or wanted("security", "architecture")
 
     def language_packs() -> tuple[list[SourceAnalysis], list[Finding], SqlDialectSelection]:
@@ -916,6 +963,25 @@ def write_scan(
         ),
         cast(dict[str, Any] | None, None),
     )
+    assessed_sources: list[SourceAnalysis] = []
+    assessed_error: AnalyzerStatus | None = None
+    if assessed_items and language_error is None:
+        # Findings are dropped: these files are vendored and graded nowhere. A failure only
+        # leaves the section without function checks, as if the tree had none measured.
+        assessed_sources, assessed_error, _ = _run_isolated(
+            "vendored_assessment_sources",
+            lambda: analyze_language_bundle(
+                root,
+                assessed_items,
+                sql_dialect=sql_selection.dialect,
+                sql_dialect_overrides=sql_dialect_overrides,
+                c_header_language=c_header_language,
+                **language_options,
+                sql_dialect_inferred=sql_selection.basis == "inferred",
+                sql_unselected_reason=None,
+            )[0],
+            cast(list[SourceAnalysis], []),
+        )
     application_layers, layer_error, layer_failure = run_selected(
         "application_layer_context",
         lambda: classify_application_layers(items),
@@ -1327,6 +1393,7 @@ def write_scan(
         )
     )
     vulnerability_result, vulnerability_error, vulnerability_failure = vulnerability_run
+    _warn_incomplete_lookups(vulnerability_result, include_package_licenses)
     exceptions = ExceptionOutcome(vulnerability_result.vulnerabilities)
     exceptions_error: AnalyzerStatus | None = None
     exceptions_failure: Finding | None = None
@@ -1578,13 +1645,22 @@ def write_scan(
             else "skipped",
             message=(
                 vulnerability_result.license_message
-                or vulnerability_result.message
+                # The license lookup has its own status since #195; inherit the advisory
+                # message only from results that carry no license state of their own.
+                or (
+                    vulnerability_result.message
+                    if vulnerability_result.license_status is None
+                    else None
+                )
                 or f"{len(vulnerability_result.licenses)} record(s) from deps.dev via OSV-Scanner."
                 if include_package_licenses
                 else "Package-license lookup was omitted by the selected scan profile or flag."
             ),
         ),
     ]
+    if assessed_error is not None:
+        # A failed read is shown, so the section's empty checks do not read as clean.
+        analyzers.append(assessed_error)
     analyzers.extend(
         [
             folder_selection_status,
@@ -1981,7 +2057,14 @@ def write_scan(
         root,
         serialized_results,
         repo_paths if wanted("repository") else [],
-        insight_options or InsightOptions(delivery=analysis_profile != "minimal"),
+        replace(
+            insight_options or InsightOptions(delivery=analysis_profile != "minimal"),
+            assess_vendored=assess_patterns,
+            assessed_paths=(*(item.path for item in assessed_items), *assessed_retained),
+            assessed_sources=tuple(
+                json.loads(json.dumps(asdict(source))) for source in assessed_sources
+            ),
+        ),
         git_since,
         git_until,
         clones,

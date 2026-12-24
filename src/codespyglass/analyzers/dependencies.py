@@ -37,7 +37,9 @@ class Dependency:
     source_path: str
     version_kind: str = "resolved"
     source_paths: tuple[str, ...] = ()
-    # "vendored" when every source manifest is in a vendored folder (--vendored or conventional).
+    # "vendored" when every source manifest is in a vendored folder (--vendored or conventional);
+    # "fixture" or "archived" when every one is in a test-fixture or archived folder (a path
+    # heuristic, see ``manifest_origin``).
     origin: str = "first_party"
     # Install names this registry package appears under when a lockfile aliases it
     # (npm ``"x-cjs": "npm:x@1.0.0"``). ``name`` is the real registry package.
@@ -702,13 +704,49 @@ PARSERS: dict[str, tuple[str, Callable[[Path, str], list[Dependency]]]] = {
 }
 
 
+# Folder names whose manifests are test fixtures or retired copies rather than live
+# dependencies. Whole path components only (case-insensitive, either separator), so
+# ``fixtures-lib/``, ``src/archive_utils/`` and ``archive.py`` stay production.
+FIXTURE_DIRS = frozenset(
+    {"fixtures", "fixture", "__fixtures__", "testdata", "test-data", "test_data"}
+)
+ARCHIVED_DIRS = frozenset({"archived", "archive"})
+NON_PRODUCTION_ORIGINS = frozenset({"fixture", "archived"})
+NON_PRODUCTION_REASONS = {
+    "fixture": "Path heuristic: the manifest is inside a test-fixture folder "
+    "(fixtures, fixture, __fixtures__, testdata, test-data or test_data).",
+    "archived": "Path heuristic: the manifest is inside an archived folder (archived or archive).",
+}
+
+
+def manifest_origin(path: str | None) -> str:
+    """``fixture``, ``archived``, ``vendored`` or ``first_party`` for one manifest path.
+
+    Fixture and archived are a folder-name heuristic, not proof the manifest is unused;
+    they are checked first, so a fixture inside a vendored copy is still a fixture.
+    """
+    if not path:
+        return "first_party"
+    folders = {part.casefold() for part in PurePosixPath(path.replace("\\", "/")).parts[:-1]}
+    if folders & FIXTURE_DIRS:
+        return "fixture"
+    if folders & ARCHIVED_DIRS:
+        return "archived"
+    return "vendored" if code_origin(path)[0] == "vendored" else "first_party"
+
+
 def origin_for_paths(paths: tuple[str, ...] | list[str]) -> str:
     """First-party when any source manifest is in team (or unknown-origin) code.
 
     Vendored means the shared classifier's ``vendored`` origin: a folder declared with
     ``--vendored`` or a conventional third-party folder such as ``third_party/``.
+    Fixture or archived only when every source manifest is in such a folder.
     """
-    origins = {code_origin(path)[0] for path in paths}
+    per_path = {manifest_origin(path) for path in paths}
+    if per_path and per_path <= NON_PRODUCTION_ORIGINS:
+        return "fixture" if "fixture" in per_path else "archived"
+    production = [path for path in paths if manifest_origin(path) not in NON_PRODUCTION_ORIGINS]
+    origins = {code_origin(path)[0] for path in production}
     # Generated output inside a vendored copy (its build folder) does not make it the team's.
     if "vendored" in origins and origins <= {"vendored", "generated"}:
         return "vendored"
