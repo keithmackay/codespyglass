@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
+import pytest
+
+from codespyglass import scan as scan_module
 from codespyglass.cli import main
 from codespyglass.renderers.markdown_text import table_code
 
@@ -57,10 +61,24 @@ def _assert_tables_rectangular(text: str) -> list[str]:
     return [heading for heading, _rows in tables]
 
 
-def test_report_tables_keep_header_and_row_cell_counts_equal(tmp_path: Path) -> None:
+def test_report_tables_keep_header_and_row_cell_counts_equal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     project = tmp_path / "project"
-    # A pipe in a subproject folder name lands in a code span in a table cell.
-    web = project / "we|b"
+    # A pipe in a subproject path lands in a code span in a table cell. Windows does not
+    # allow "|" in a folder name, so the folder is "web" and the pipe is put into the
+    # scan's subproject data before the report is rendered.
+    web = project / "web"
+    build_report_context = scan_module.build_report_context
+
+    def with_piped_path(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        context = build_report_context(*args, **kwargs)
+        for subproject in context.get("projects", []):
+            if subproject.get("path") == "web":
+                subproject["path"] = "we|b"
+        return context
+
+    monkeypatch.setattr(scan_module, "build_report_context", with_piped_path)
     app = project / "app"
     web.mkdir(parents=True)
     app.mkdir()
