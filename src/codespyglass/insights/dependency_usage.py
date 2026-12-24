@@ -77,6 +77,43 @@ def severity_bucket(value: object) -> str:
     return display_bucket(value)
 
 
+def _match_severities(vulnerabilities: Sequence[Mapping[str, Any]]) -> dict[str, list[str]]:
+    """One severity per advisory match, keyed by package version.
+
+    Records that share an identifier through their aliases (a GHSA and a PYSEC record of
+    one CVE) are one match, counted at the worst rating any of them carries: the same
+    grouping the headline's distinct package-version/advisory count uses.
+    """
+    parent: dict[str, str] = {}
+
+    def find(value: str) -> str:
+        parent.setdefault(value, value)
+        while parent[value] != value:
+            parent[value] = parent[parent[value]]
+            value = parent[value]
+        return value
+
+    def identifiers(row: Mapping[str, Any]) -> list[str]:
+        values = [row.get("advisory_id"), *(row.get("aliases") or [])]
+        return sorted({value.upper() for value in values if isinstance(value, str) and value})
+
+    for row in vulnerabilities:
+        found = identifiers(row)
+        if found:
+            first = find(found[0])
+            for value in found[1:]:
+                parent[find(value)] = first
+    groups: dict[tuple[str, str], list[str]] = {}
+    for row in vulnerabilities:
+        key = usage_key(str(row.get("ecosystem")), str(row.get("package")), str(row.get("version")))
+        advisory = str(row.get("advisory_id") or "").upper()
+        groups.setdefault((find(advisory), key), []).append(severity_bucket(row.get("severity")))
+    severities: dict[str, list[str]] = defaultdict(list)
+    for (_, key), values in groups.items():
+        severities[key].append(min(values, key=SEVERITIES.index))
+    return severities
+
+
 def _paths(row: Mapping[str, Any]) -> list[str]:
     values = [row.get("source_path"), *(row.get("source_paths") or [])]
     return list(dict.fromkeys(str(value) for value in values if isinstance(value, str) and value))
@@ -216,13 +253,10 @@ def build_dependency_usage(
     import_index = _import_index(found, imports, lock_dirs, wanted | responsible_keys)
 
     # Level 1 + responsibility totals per advisory match.
-    severity_by_key: dict[str, list[str]] = defaultdict(list)
-    for row in vulnerabilities:
-        key = usage_key(str(row.get("ecosystem")), str(row.get("package")), str(row.get("version")))
-        severity_by_key[key].append(severity_bucket(row.get("severity")))
+    severity_by_key = _match_severities(vulnerabilities)
     responsible: dict[tuple[str, str, str], dict[str, Any]] = {}
     summary = {
-        "advisory_matches": len(vulnerabilities),
+        "advisory_matches": sum(len(values) for values in severity_by_key.values()),
         "direct": 0,
         "transitive": 0,
         "unknown": 0,
