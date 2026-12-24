@@ -92,13 +92,26 @@ def test_nbformat3_worksheets_and_input_field():
         (b"\xff\xfe\x00garbage", "not valid notebook JSON"),
         (b"[1, 2]", "not a notebook JSON object"),
         (b'{"metadata": {}}', "no cell list"),
-        (b"[" * 100_000 + b"]" * 100_000, "not valid notebook JSON"),
+        # Unterminated deep nesting is invalid JSON on every Python: older parsers raise
+        # RecursionError and Python 3.15's raises ValueError at end of input.
+        (b"[" * 100_000, "not valid notebook JSON"),
     ],
 )
 def test_malformed_notebooks_record_unavailable_loc(data, reason):
     counted = count_notebook(data)
     assert (counted.language, counted.loc, counted.total_lines) == ("unknown", 0, 0)
     assert reason in counted.basis
+    assert "LOC unavailable" in counted.basis
+
+
+def test_deeply_nested_valid_json_is_not_counted_and_does_not_crash():
+    # Before Python 3.15 this exceeds the recursion limit; from 3.15 it parses as a list.
+    counted = count_notebook(b"[" * 100_000 + b"]" * 100_000)
+    assert (counted.language, counted.loc, counted.total_lines) == ("unknown", 0, 0)
+    assert any(
+        reason in counted.basis
+        for reason in ("not valid notebook JSON", "not a notebook JSON object")
+    )
     assert "LOC unavailable" in counted.basis
 
 
