@@ -821,7 +821,8 @@ def summarize_rules(rules: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
     out: dict[str, Any] = {"rules": 0, "build": False, "reviewers": False,
                            "minimum_approvers": None, "code_owner_review": False,
                            "conversation_resolution": False, "signed_commits": False,
-                           "linear_history": False, "force_push_blocked": False}  # fmt: skip
+                           "linear_history": False, "force_push_blocked": False,
+                           "merge_queue": False}  # fmt: skip
     for rule in rules:
         kind = rule.get("type")
         raw = rule.get("parameters")
@@ -839,6 +840,8 @@ def summarize_rules(rules: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
             out["conversation_resolution"] |= (
                 parameters.get("required_review_thread_resolution") is True
             )
+        elif kind == "merge_queue":
+            out["merge_queue"] = True
         elif kind == "required_signatures":
             out["signed_commits"] = True
         elif kind == "required_linear_history":

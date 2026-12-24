@@ -96,6 +96,7 @@ from codespyglass.optional_tools import (
 )
 from codespyglass.project_preferences import (
     ActivityView,
+    AiDelivery,
     ProjectPreferences,
     ProjectPreferencesError,
     ReportLayout,
@@ -371,6 +372,14 @@ def build_parser() -> argparse.ArgumentParser:
         "forget those not named in this command)",
     )
     scan.add_argument(
+        "--ai-delivery",
+        choices=("auto", "yes", "no"),
+        help="whether AI agents deliver this project's changes under a shared account: auto "
+        "(default) infers it and shows the evidence; yes grades Team & knowledge on written "
+        "knowledge and operators instead of commit concentration; no reads commits as people's "
+        "work. --save-project-preferences remembers the answer",
+    )
+    scan.add_argument(
         "--exclude",
         action="append",
         default=[],
@@ -386,6 +395,15 @@ def build_parser() -> argparse.ArgumentParser:
         "in quality, security-pattern, contributor and Git-insight results; their dependency "
         "manifests are still inventoried and checked for known advisories, which are reported "
         "separately as in vendored code",
+    )
+    scan.add_argument(
+        "--assess-vendored",
+        action="append",
+        default=[],
+        metavar="GLOB",
+        help="like --vendored, and also give the matching tree its own report section with size, "
+        "complexity, change hotspots, code patterns, dependencies, advisories and secrets "
+        "(repeatable). First-party grades and totals are the same as with --vendored",
     )
     scan.add_argument(
         "--include-hidden", action="store_true", help="include files in hidden folders"
@@ -1172,6 +1190,7 @@ def _resolve_project_reporting(
     report_layout: ReportLayout | None,
     activity_view: ActivityView | None,
     save_preferences: bool,
+    ai_delivery: AiDelivery | None = None,
 ) -> tuple[ProjectPreferences, SubprojectDiscovery]:
     """The choices for this scan: flags first, then what was saved for this folder."""
     try:
@@ -1256,25 +1275,30 @@ def _resolve_project_reporting(
                 ),
             )
             prompted = True
+    saved_answer = saved.ai_delivery if saved else "auto"
     preferences = ProjectPreferences(
         selected_layout or "overall",
         selected_activity or "separate",
         tuple(pattern for pattern in vendored if pattern.strip()),
         tuple(pattern for pattern in excludes if pattern.strip()),
+        ai_delivery=ai_delivery or saved_answer,
     )
+    if ai_delivery is None and saved_answer != "auto":
+        print(f"codespyglass: using the saved --ai-delivery {saved_answer}", file=sys.stderr)
     if prompted or save_preferences:
-        # Answering a layout question must not change the remembered folders.
-        remembered_folders = (
+        # Answering a layout question must not change the remembered folders or --ai-delivery answer.
+        remembered_preferences = (
             preferences
             if save_preferences
             else replace(
                 preferences,
                 vendored=saved.vendored if saved else (),
                 excludes=saved.excludes if saved else (),
+                ai_delivery=saved_answer,
             )
         )
         try:
-            save_project_preferences(root, remembered_folders)
+            save_project_preferences(root, remembered_preferences)
         except ProjectPreferencesError:
             if save_preferences:
                 raise
@@ -1625,6 +1649,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 report_layout=args.report_layout,
                 activity_view=args.activity_view,
                 save_preferences=args.save_project_preferences,
+                ai_delivery=args.ai_delivery,
             )
             if args.save_project_preferences:
                 remember_folder_choices(args, args.path, output, folder_choices)
@@ -1710,6 +1735,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 report_layout=reporting.report_layout,
                 activity_view=reporting.activity_view,
                 subproject_discovery=subproject_discovery,
+                assess_vendored=tuple(args.assess_vendored),
                 developer_pseudonyms=bool(args.developer_pseudonyms or args.developer_decoder),
                 developer_decoder_path=args.developer_decoder,
                 developer_handle_mapping_path=args.developer_handle_mapping,
@@ -1737,6 +1763,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                     llm_excerpts=args.llm_excerpts,
                     thresholds=thresholds,
                     work_mix_exclude=tuple(args.work_mix_exclude),
+                    ai_delivery=reporting.ai_delivery,
+                    ai_delivery_saved=args.ai_delivery is None and reporting.ai_delivery != "auto",
                 ),
                 vendored=reporting.vendored,
                 folder_notes={

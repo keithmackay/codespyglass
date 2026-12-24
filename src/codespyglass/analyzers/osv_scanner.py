@@ -15,7 +15,12 @@ from typing import Any, Literal
 from codespyglass.advisories import AdvisoryOverview, advisory_url, cve_ids, cve_overviews
 from codespyglass.advisory_aliases import rate_from_aliases
 from codespyglass.advisory_severity import advisory_severity
-from codespyglass.analyzers.dependencies import Dependency
+from codespyglass.analyzers.dependencies import (
+    NON_PRODUCTION_ORIGINS,
+    NON_PRODUCTION_REASONS,
+    Dependency,
+    manifest_origin,
+)
 from codespyglass.file_classification import code_origin
 
 Mode = Literal["offline", "online"]
@@ -36,7 +41,8 @@ class Vulnerability:
     severity: str | None
     modified: str | None = None
     source: str = "OSV.dev via OSV-Scanner"
-    # "vendored" when the source lockfile is in a vendored folder (--vendored or conventional).
+    # "vendored" when the source lockfile is in a vendored folder (--vendored or conventional);
+    # "fixture" or "archived" when it is in a test-fixture or archived folder (path heuristic).
     origin: str = "first_party"
     # The release that ends the affected range holding ``version``; see advisory_fixes.
     fixed_version: str | None = None
@@ -64,6 +70,15 @@ class Vulnerability:
         return self.origin == "vendored"
 
     @property
+    def non_production(self) -> bool:
+        """In a test-fixture or archived lockfile: listed, but not graded (path heuristic)."""
+        return self.origin in NON_PRODUCTION_ORIGINS
+
+    @property
+    def origin_reason(self) -> str | None:
+        return NON_PRODUCTION_REASONS.get(self.origin)
+
+    @property
     def cve_ids(self) -> list[str]:
         return cve_ids(self.advisory_id, self.aliases)
 
@@ -83,6 +98,8 @@ class Vulnerability:
             "cve_overviews": [asdict(item) for item in self.cve_overviews],
             "cve_status": "available" if self.cve_ids else "not_supplied",
             "advisory_url": self.advisory_url,
+            "origin_reason": self.origin_reason,
+            "counts_in_grade": not self.non_production,
         }
 
 
@@ -235,7 +252,7 @@ def _pypi_version(version: str) -> str:
 
 
 DEFAULT_LOOKUP_TIMEOUT_SECONDS = 600
-"""Default limit for one OSV-Scanner run and each deps.dev HTTP license request."""
+"""Default limit for each OSV-Scanner run (advisory and license) and each deps.dev HTTP request."""
 
 MAX_LOOKUP_TIMEOUT_SECONDS = 86_400
 """Upper bound accepted for ``--lookup-timeout`` (one day)."""
@@ -570,6 +587,10 @@ def _affected_ranges(vulnerability: dict[str, Any]) -> list[str]:
 _ORIGIN_RANK = {"team": 0, "unknown": 1, "generated": 2, "vendored": 3}
 
 
+def _record_rank(record: Vulnerability) -> tuple[bool, int]:
+    return record.non_production, _ORIGIN_RANK.get(record.code_origin, 9)
+
+
 def normalize_osv_results(payload: dict[str, Any], root: Path) -> list[Vulnerability]:
     """Extract stable, report-ready vulnerability records from OSV-Scanner JSON."""
     from codespyglass.advisory_fixes import affected_intervals, bump_kind, fixed_release
@@ -582,6 +603,7 @@ def normalize_osv_results(payload: dict[str, Any], root: Path) -> list[Vulnerabi
         source_info = result.get("source") or {}
         source_path = _relative_source(source_info.get("path"), root)
         lock_origin, lock_reason = code_origin(source_path)
+        dependency_origin = manifest_origin(source_path)
         for package_group in result.get("packages", []):
             if not isinstance(package_group, dict):
                 continue
@@ -623,7 +645,7 @@ def normalize_osv_results(payload: dict[str, Any], root: Path) -> list[Vulnerabi
                         if isinstance(vulnerability.get("modified"), str)
                         else None
                     ),
-                    origin="vendored" if lock_origin == "vendored" else "first_party",
+                    origin=dependency_origin,
                     cvss_score=resolved.cvss_score,
                     cvss_vector=resolved.cvss_vector,
                     severity_source=resolved.source,
@@ -638,11 +660,9 @@ def normalize_osv_results(payload: dict[str, Any], root: Path) -> list[Vulnerabi
                 if source_path:
                     sources[key].add(source_path)
                 previous = normalized.get(key)
-                if previous is not None and _ORIGIN_RANK.get(
-                    previous.code_origin, 9
-                ) <= _ORIGIN_RANK.get(record.code_origin, 9):
+                if previous is not None and _record_rank(previous) <= _record_rank(record):
                     # A match in a team lockfile is the one the team must act on; a
-                    # vendored or generated duplicate must not relabel it.
+                    # vendored, generated, fixture or archived duplicate must not relabel it.
                     continue
                 normalized[key] = record
     return sorted(
@@ -841,7 +861,113 @@ def run_osv_scanner(
 
     version_match = re.match(r"(\d+)\.", scanner_version or "")
     major_version = int(version_match.group(1)) if version_match else 1
-    retried_without_ignore = False
+    # Advisories and licenses run as separate OSV-Scanner calls, each with its own
+    # time limit, so a slow deps.dev license lookup across thousands of transitive
+    # packages can no longer discard the vulnerability results (#195).
+    advisory_run = _run_scanner(
+        executable,
+        root,
+        mode,
+        False,
+        major_version,
+        timeout_seconds,
+        dependencies,
+        config=config,
+    )
+    status, vulnerabilities, message, dropped_vulnerabilities, locations, alias_note = (
+        _advisory_outcome(advisory_run, root, scope_paths, dependencies, mode)
+    )
+    licenses: list[PackageLicense] = []
+    license_message: str | None = None
+    license_status: ScanStatus | None = None
+    license_missing: list[MissingLicenseResponse] = []
+    dropped_licenses = 0
+    if include_licenses:
+        license_run = _run_scanner(
+            executable,
+            root,
+            mode,
+            True,
+            major_version,
+            timeout_seconds,
+            dependencies,
+            no_ignore=advisory_run.retried_without_ignore,
+            config=config,
+        )
+        licenses, license_status, license_message, license_missing, dropped_licenses = (
+            _license_outcome(license_run, root, scope_paths, dependencies, timeout_seconds)
+        )
+    if status == "completed":
+        notes = []
+        if advisory_run.retried_without_ignore:
+            notes.append(
+                "OSV-Scanner skips paths ignored by .gitignore; it was rerun with --no-ignore so "
+                "lockfiles in ignored folders were included."
+            )
+        if dropped_vulnerabilities or dropped_licenses:
+            notes.append(
+                f"Dropped {dropped_vulnerabilities:,} advisory finding(s) and "
+                f"{dropped_licenses:,} license record(s) from lockfiles outside the scan scope "
+                "(excluded, ignored or hidden paths, or the scan's own output)."
+            )
+        vendored_matches = sum(item.vendored for item in vulnerabilities)
+        if vendored_matches:
+            notes.append(
+                f"{vendored_matches:,} advisory finding(s) come from lockfiles in vendored "
+                "folders (--vendored or conventional third-party folders); they stay in the "
+                "totals and are labelled as in vendored code."
+            )
+        non_production_matches = sum(item.non_production for item in vulnerabilities)
+        if non_production_matches:
+            notes.append(
+                f"{non_production_matches:,} advisory finding(s) come from lockfiles in "
+                "test-fixture or archived folders (a folder-name heuristic); they are listed "
+                "and labelled but do not count toward the Dependencies grade."
+            )
+        if alias_note:
+            notes.append(alias_note)
+        message = " ".join(notes) or None
+    return OsvScanResult(
+        status,
+        mode,
+        scanner_version,
+        vulnerabilities,
+        message=message,
+        licenses=licenses,
+        license_message=license_message,
+        license_status=license_status,
+        executable_source=source,
+        out_of_scope_vulnerabilities=dropped_vulnerabilities,
+        out_of_scope_licenses=dropped_licenses,
+        license_missing=license_missing,
+        vulnerability_paths=locations,
+    )
+
+
+@dataclass(frozen=True)
+class _ScannerRun:
+    """One OSV-Scanner subprocess outcome: a completed process or a sanitized failure."""
+
+    result: subprocess.CompletedProcess[str] | None = None
+    failure_status: ScanStatus | None = None
+    failure: str | None = None
+    """Sanitized failure text, phrased to follow "OSV-Scanner"."""
+    no_sources: bool = False
+    retried_without_ignore: bool = False
+
+
+def _run_scanner(
+    executable: str,
+    root: Path,
+    mode: Mode,
+    include_licenses: bool,
+    major_version: int,
+    timeout_seconds: int,
+    dependencies: Sequence[Dependency],
+    no_ignore: bool = False,
+    config: Path | None = None,
+) -> _ScannerRun:
+    retried_without_ignore = no_ignore
     while True:
         command = _osv_command(
             executable, root, mode, include_licenses, major_version, retried_without_ignore, config
@@ -857,32 +983,14 @@ def run_osv_scanner(
                 check=False,
             )
         except FileNotFoundError:
-            return OsvScanResult(
-                "skipped",
-                mode,
-                scanner_version,
-                message="OSV-Scanner executable disappeared.",
-                executable_source=source,
-            )
+            return _ScannerRun(failure_status="skipped", failure="executable disappeared")
         except subprocess.TimeoutExpired:
-            return OsvScanResult(
-                "partial",
-                mode,
-                scanner_version,
-                message=(
-                    f"OSV-Scanner did not finish within {timeout_seconds:,} seconds "
-                    "(set --lookup-timeout to allow longer)."
-                ),
-                executable_source=source,
+            return _ScannerRun(
+                failure_status="partial",
+                failure=f"did not finish within {timeout_seconds:,} seconds",
             )
         except OSError:
-            return OsvScanResult(
-                "partial",
-                mode,
-                scanner_version,
-                message="OSV-Scanner could not be started.",
-                executable_source=source,
-            )
+            return _ScannerRun(failure_status="partial", failure="could not be started")
         no_sources = (
             result.returncode == _NO_SOURCES_EXIT and _NO_SOURCES_TEXT in result.stderr.casefold()
         )
@@ -891,124 +999,184 @@ def run_osv_scanner(
             # child projects yields "no package sources" although manifests exist.
             retried_without_ignore = True
             continue
-        break
+        return _ScannerRun(
+            result, no_sources=no_sources, retried_without_ignore=retried_without_ignore
+        )
 
-    if no_sources:
+
+def _parse_payload(result: subprocess.CompletedProcess[str]) -> dict[str, Any] | None:
+    try:
+        payload = json.loads(result.stdout)
+    except (json.JSONDecodeError, ValueError, TypeError):
+        return None
+    return payload if isinstance(payload, dict) else None
+
+
+def _advisory_outcome(
+    run: _ScannerRun,
+    root: Path,
+    scope_paths: frozenset[str] | None,
+    dependencies: Sequence[Dependency],
+    mode: Mode,
+) -> tuple[
+    ScanStatus,
+    list[Vulnerability],
+    str | None,
+    int,
+    dict[VulnerabilityKey, tuple[str, ...]],
+    str | None,
+]:
+    """Return status, advisories, a status message and the out-of-scope count."""
+    if run.result is None:
+        if run.failure_status == "skipped":
+            return "skipped", [], "OSV-Scanner executable disappeared.", 0, {}, None
+        suffix = (
+            " (set --lookup-timeout to allow longer)"
+            if "did not finish" in str(run.failure)
+            else ""
+        )
+        return "partial", [], f"OSV-Scanner {run.failure}{suffix}.", 0, {}, None
+    if run.no_sources:
         if dependencies:
-            return OsvScanResult(
+            return (
                 "partial",
-                mode,
-                scanner_version,
-                message=(
+                [],
+                (
                     "OSV-Scanner reported no package sources even though CodeSpyglass detected "
                     "dependency manifests; advisories were not checked."
                 ),
-                executable_source=source,
+                0,
+                {},
+                None,
             )
-        return OsvScanResult(
+        return (
             "skipped",
-            mode,
-            scanner_version,
-            message=(
+            [],
+            (
                 "OSV-Scanner found no supported lockfiles or manifests in the scanned path; "
                 "no advisories were checked."
             ),
-            executable_source=source,
+            0,
+            {},
+            None,
         )
+    payload = _parse_payload(run.result)
     try:
-        payload = json.loads(result.stdout)
-        if not isinstance(payload, dict):
+        if payload is None:
             raise TypeError("expected JSON object")
         vulnerabilities = normalize_osv_results(payload, root)
-        licenses = normalize_osv_licenses(payload, root) if include_licenses else []
         locations = vulnerability_paths(payload, root)
-        dropped_vulnerabilities = dropped_licenses = 0
+        dropped = 0
         if scope_paths is not None:
             # Filter before normalizing so an out-of-scope duplicate cannot replace the
             # source path of the same finding in an in-scope lockfile.
-            scoped = _restrict_to_scope(payload, root, scope_paths)
-            scoped_vulnerabilities = normalize_osv_results(scoped, root)
-            locations = vulnerability_paths(scoped, root)
-            dropped_vulnerabilities = len(vulnerabilities) - len(scoped_vulnerabilities)
-            vulnerabilities = scoped_vulnerabilities
-            if include_licenses:
-                scoped_licenses = normalize_osv_licenses(scoped, root)
-                dropped_licenses = len(licenses) - len(scoped_licenses)
-                licenses = scoped_licenses
-    except (json.JSONDecodeError, ValueError, TypeError):
-        return OsvScanResult(
+            scoped_payload = _restrict_to_scope(payload, root, scope_paths)
+            scoped = normalize_osv_results(scoped_payload, root)
+            locations = vulnerability_paths(scoped_payload, root)
+            dropped = len(vulnerabilities) - len(scoped)
+            vulnerabilities = scoped
+    except (ValueError, TypeError, AttributeError):
+        return (
             "partial",
-            mode,
-            scanner_version,
-            message=f"OSV-Scanner returned unusable output (exit {result.returncode}).",
-            executable_source=source,
+            [],
+            f"OSV-Scanner returned unusable output (exit {run.result.returncode}).",
+            0,
+            {},
+            None,
         )
     vulnerabilities, alias_note = rate_from_aliases(vulnerabilities, online=mode == "online")
-    license_message = None
-    license_status: ScanStatus | None = None
-    license_missing: list[MissingLicenseResponse] = []
-    if include_licenses:
-        for line in result.stderr.splitlines():
-            lowered = line.casefold()
-            if ("license" in lowered or "deps.dev" in lowered) and any(
-                marker in lowered
-                for marker in ("error", "failed", "unavailable", "timed out", "timeout")
-            ):
-                licenses, license_status, license_message, license_missing = (
-                    _deps_dev_http_batch_fallback(dependencies, timeout_seconds=timeout_seconds)
-                )
-                break
-    notes = []
-    if retried_without_ignore:
-        notes.append(
-            "OSV-Scanner skips paths ignored by .gitignore; it was rerun with --no-ignore so "
-            "lockfiles in ignored folders were included."
-        )
-    if dropped_vulnerabilities or dropped_licenses:
-        notes.append(
-            f"Dropped {dropped_vulnerabilities:,} advisory finding(s) and {dropped_licenses:,} "
-            "license record(s) from lockfiles outside the scan scope (excluded, ignored or hidden "
-            "paths, or the scan's own output)."
-        )
-    vendored_matches = sum(item.vendored for item in vulnerabilities)
-    if vendored_matches:
-        notes.append(
-            f"{vendored_matches:,} advisory finding(s) come from lockfiles in vendored folders "
-            "(--vendored or conventional third-party folders); they stay in the totals and are "
-            "labelled as in vendored code."
-        )
-    if alias_note:
-        notes.append(alias_note)
-    note = " ".join(notes) or None
-    if result.returncode not in {0, 1}:
-        return OsvScanResult(
+    if run.result.returncode not in {0, 1}:
+        return (
             "partial",
-            mode,
-            scanner_version,
             vulnerabilities,
-            f"OSV-Scanner returned exit {result.returncode}; results may be incomplete."
+            f"OSV-Scanner returned exit {run.result.returncode}; results may be incomplete."
             + (f" {alias_note}" if alias_note else ""),
-            licenses,
-            license_message,
-            license_status,
-            source,
-            dropped_vulnerabilities,
-            dropped_licenses,
-            license_missing,
+            dropped,
             locations,
+            None,
         )
-    return OsvScanResult(
-        "completed",
-        mode,
-        scanner_version,
-        vulnerabilities,
-        message=note,
-        licenses=licenses,
-        license_message=license_message,
-        license_status=license_status,
-        executable_source=source,
-        out_of_scope_vulnerabilities=dropped_vulnerabilities,
-        out_of_scope_licenses=dropped_licenses,
-        license_missing=license_missing,
-        vulnerability_paths=locations,
-    )
+    return "completed", vulnerabilities, None, dropped, locations, alias_note
+
+
+def _license_outcome(
+    run: _ScannerRun,
+    root: Path,
+    scope_paths: frozenset[str] | None,
+    dependencies: Sequence[Dependency],
+    timeout_seconds: int,
+) -> tuple[list[PackageLicense], ScanStatus, str | None, list[MissingLicenseResponse], int]:
+    """Return licenses, status, message, missing responses and the out-of-scope count.
+
+    When the license run fails outright, the already-inventoried dependencies are
+    looked up through the deps.dev HTTP batch API instead, so the result is either
+    measured or visibly partial, never an empty "completed" lookup.
+    """
+
+    def fallback(
+        reason: str,
+    ) -> tuple[list[PackageLicense], ScanStatus, str, list[MissingLicenseResponse], int]:
+        records, status, message, missing = _deps_dev_http_batch_fallback(
+            dependencies, timeout_seconds=timeout_seconds
+        )
+        # The fallback covers only the inventoried dependencies, not the transitive set
+        # `--all-packages` reports, so a failed license run is never a complete lookup.
+        if status == "completed":
+            status = "partial"
+            message = (
+                f"{message} Only dependencies CodeSpyglass inventoried were looked up; "
+                "transitive packages are not covered."
+            ).strip()
+        return records, status, f"OSV-Scanner's license lookup {reason}. {message}", missing, 0
+
+    if run.result is None:
+        reason = str(run.failure)
+        if reason.startswith("did not finish"):
+            reason += " (set --lookup-timeout to allow longer)"
+        return fallback(reason)
+    if run.no_sources:
+        if dependencies:
+            return fallback("reported no package sources")
+        return (
+            [],
+            "skipped",
+            (
+                "OSV-Scanner found no supported lockfiles or manifests in the scanned path; "
+                "no package licenses were looked up."
+            ),
+            [],
+            0,
+        )
+    payload = _parse_payload(run.result)
+    try:
+        if payload is None:
+            raise TypeError("expected JSON object")
+        licenses = normalize_osv_licenses(payload, root)
+        dropped = 0
+        if scope_paths is not None:
+            scoped = normalize_osv_licenses(_restrict_to_scope(payload, root, scope_paths), root)
+            dropped = len(licenses) - len(scoped)
+            licenses = scoped
+    except (ValueError, TypeError, AttributeError):
+        return fallback(f"returned unusable output (exit {run.result.returncode})")
+    for line in run.result.stderr.splitlines():
+        lowered = line.casefold()
+        if ("license" in lowered or "deps.dev" in lowered) and any(
+            marker in lowered
+            for marker in ("error", "failed", "unavailable", "timed out", "timeout")
+        ):
+            records, status, message, missing = _deps_dev_http_batch_fallback(
+                dependencies, timeout_seconds=timeout_seconds
+            )
+            return records, status, message, missing, 0
+    if run.result.returncode not in {0, 1}:
+        return (
+            licenses,
+            "partial",
+            (
+                f"OSV-Scanner's license lookup returned exit {run.result.returncode}; "
+                "license results may be incomplete."
+            ),
+            [],
+            dropped,
+        )
+    return licenses, "completed", None, [], dropped
