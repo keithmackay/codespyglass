@@ -13,6 +13,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 from urllib.parse import unquote, urlsplit
 
+from codespyglass.analyzers import nuget_manifests
 from codespyglass.analyzers.pnpm import parse_pnpm_lock
 from codespyglass.file_classification import code_origin, counts_as_team_code
 from codespyglass.scope import scoped_files
@@ -36,7 +37,9 @@ class Dependency:
     source_path: str
     version_kind: str = "resolved"
     source_paths: tuple[str, ...] = ()
-    # "vendored" when every source manifest is in a vendored folder (--vendored or conventional).
+    # "vendored" when every source manifest is in a vendored folder (--vendored or conventional);
+    # "fixture" or "archived" when every one is in a test-fixture or archived folder (a path
+    # heuristic, see ``manifest_origin``).
     origin: str = "first_party"
     # Install names this registry package appears under when a lockfile aliases it
     # (npm ``"x-cjs": "npm:x@1.0.0"``). ``name`` is the real registry package.
@@ -414,6 +417,62 @@ def _nuget_packages_lock(path: Path, relative: str) -> list[Dependency]:
     return found
 
 
+def _nuget(declarations: list[nuget_manifests.Declaration]) -> list[Dependency]:
+    return [
+        Dependency("nuget", name, version, relative, "declared")
+        for name, version, relative in declarations
+    ]
+
+
+def _packages_config(path: Path, relative: str) -> list[Dependency]:
+    return _nuget(nuget_manifests.read_packages_config(path, relative))
+
+
+VCPKG_UNPINNED = "unpinned"
+_VCPKG_VERSION_FIELDS = ("version", "version-semver", "version-date", "version-string")
+
+
+# vcpkg's own output and port trees hold a vcpkg.json per installed or available port.
+_VCPKG_OUTPUT_FOLDERS = frozenset({"vcpkg_installed", "buildtrees"})
+
+
+def _is_vcpkg_port_tree(relative: str) -> bool:
+    folders = [part.casefold() for part in PurePosixPath(relative).parts[:-1]]
+    # ``ports/<port>/vcpkg.json`` is a registry or vcpkg checkout, not the project's manifest.
+    return bool(_VCPKG_OUTPUT_FOLDERS.intersection(folders)) or folders[-2:-1] == ["ports"]
+
+
+def _vcpkg_manifest(path: Path, relative: str) -> list[Dependency]:
+    """Direct ports of a ``vcpkg.json``: an ``overrides`` pin, else ``version>=``, else unpinned."""
+    if _is_vcpkg_port_tree(relative):
+        return []
+    data = _json_object(path)
+    dependencies, overrides = data.get("dependencies", []), data.get("overrides", [])
+    if not isinstance(dependencies, list) or not isinstance(overrides, list):
+        raise TypeError("vcpkg dependencies and overrides must be arrays")
+    pinned: dict[str, str] = {}
+    for item in overrides:
+        if not isinstance(item, dict) or not isinstance(item.get("name"), str):
+            continue
+        version = next(
+            (item[key] for key in _VCPKG_VERSION_FIELDS if isinstance(item.get(key), str)), None
+        )
+        if version:
+            pinned[item["name"]] = version
+    found = []
+    for item in dependencies:
+        name, minimum = (item, None) if isinstance(item, str) else (None, None)
+        if isinstance(item, dict):
+            name, minimum = item.get("name"), item.get("version>=")
+        if not isinstance(name, str) or not name:
+            continue
+        version = pinned.get(name) or (
+            f">={minimum}" if isinstance(minimum, str) and minimum else VCPKG_UNPINNED
+        )
+        found.append(Dependency("vcpkg", name, version, relative, "declared"))
+    return found
+
+
 def _gemfile_lock(path: Path, relative: str) -> list[Dependency]:
     found = []
     in_specs = False
@@ -629,6 +688,8 @@ PARSERS: dict[str, tuple[str, Callable[[Path, str], list[Dependency]]]] = {
     "cargo.lock": ("crates.io", _cargo_lock),
     "uv.lock": ("pypi", _uv_lock),
     "packages.lock.json": ("nuget", _nuget_packages_lock),
+    "packages.config": ("nuget", _packages_config),
+    "vcpkg.json": ("vcpkg", _vcpkg_manifest),
     "go.mod": ("go", _go_mod),
     "pyproject.toml": ("pypi", _toml),
     "poetry.lock": ("pypi", _toml),
@@ -638,13 +699,49 @@ PARSERS: dict[str, tuple[str, Callable[[Path, str], list[Dependency]]]] = {
 }
 
 
+# Folder names whose manifests are test fixtures or retired copies rather than live
+# dependencies. Whole path components only (case-insensitive, either separator), so
+# ``fixtures-lib/``, ``src/archive_utils/`` and ``archive.py`` stay production.
+FIXTURE_DIRS = frozenset(
+    {"fixtures", "fixture", "__fixtures__", "testdata", "test-data", "test_data"}
+)
+ARCHIVED_DIRS = frozenset({"archived", "archive"})
+NON_PRODUCTION_ORIGINS = frozenset({"fixture", "archived"})
+NON_PRODUCTION_REASONS = {
+    "fixture": "Path heuristic: the manifest is inside a test-fixture folder "
+    "(fixtures, fixture, __fixtures__, testdata, test-data or test_data).",
+    "archived": "Path heuristic: the manifest is inside an archived folder (archived or archive).",
+}
+
+
+def manifest_origin(path: str | None) -> str:
+    """``fixture``, ``archived``, ``vendored`` or ``first_party`` for one manifest path.
+
+    Fixture and archived are a folder-name heuristic, not proof the manifest is unused;
+    they are checked first, so a fixture inside a vendored copy is still a fixture.
+    """
+    if not path:
+        return "first_party"
+    folders = {part.casefold() for part in PurePosixPath(path.replace("\\", "/")).parts[:-1]}
+    if folders & FIXTURE_DIRS:
+        return "fixture"
+    if folders & ARCHIVED_DIRS:
+        return "archived"
+    return "vendored" if code_origin(path)[0] == "vendored" else "first_party"
+
+
 def origin_for_paths(paths: tuple[str, ...] | list[str]) -> str:
     """First-party when any source manifest is in team (or unknown-origin) code.
 
     Vendored means the shared classifier's ``vendored`` origin: a folder declared with
     ``--vendored`` or a conventional third-party folder such as ``third_party/``.
+    Fixture or archived only when every source manifest is in such a folder.
     """
-    origins = {code_origin(path)[0] for path in paths}
+    per_path = {manifest_origin(path) for path in paths}
+    if per_path and per_path <= NON_PRODUCTION_ORIGINS:
+        return "fixture" if "fixture" in per_path else "archived"
+    production = [path for path in paths if manifest_origin(path) not in NON_PRODUCTION_ORIGINS]
+    origins = {code_origin(path)[0] for path in production}
     # Generated output inside a vendored copy (its build folder) does not make it the team's.
     if "vendored" in origins and origins <= {"vendored", "generated"}:
         return "vendored"
@@ -673,7 +770,11 @@ def team_dependencies(dependencies: list[Dependency]) -> tuple[list[Dependency],
 
 
 def is_supported_manifest(path: Path) -> bool:
-    return path.name.lower() in PARSERS or path.suffix.lower() == ".csproj"
+    return (
+        path.name.lower() in PARSERS
+        or nuget_manifests.is_project_file(path)
+        or nuget_manifests.is_central_versions_file(path)
+    )
 
 
 def _canonical_package_name(ecosystem: str, name: str) -> str:
@@ -701,6 +802,8 @@ def discover_dependencies(
     """
     dependencies: set[Dependency] = set()
     errors: list[str] = []
+    central_versions: list[nuget_manifests.CentralVersions] = []
+    central_references: dict[str, list[str]] = {}
     include_notes: list[str] = notes if notes is not None else []
     entries = scoped_files(
         root,
@@ -711,26 +814,37 @@ def discover_dependencies(
     )
     in_scope = frozenset(entry.relative_path for entry in entries)
     for entry in entries:
-        parser_entry = PARSERS.get(Path(entry.relative_path).name.lower())
         if not is_supported_manifest(entry.path):
             continue
-        parser: Callable[[Path, str], list[Dependency]]
-        if entry.path.suffix.lower() == ".csproj":
-
-            def parser(path: Path, relative: str) -> list[Dependency]:
-                return _xml_dependencies(path, relative, "nuget")
-        elif entry.path.name.lower() == "requirements.txt":
-
-            def parser(path: Path, relative: str) -> list[Dependency]:
-                return _requirements(path, relative, in_scope=in_scope, notes=include_notes)
-        else:
-            assert parser_entry is not None
-            _, parser = parser_entry
         try:
             if entry.path.stat().st_size > MAX_MANIFEST_BYTES:
                 errors.append(f"{entry.relative_path}: manifest exceeds size limit")
                 continue
-            dependencies.update(parser(entry.path, entry.relative_path))
+            if nuget_manifests.is_central_versions_file(entry.path):
+                central, global_references = nuget_manifests.read_central_versions(
+                    entry.path, entry.relative_path
+                )
+                central_versions.append(central)
+                dependencies.update(_nuget(global_references))
+            elif nuget_manifests.is_project_file(entry.path):
+                versioned, versionless = nuget_manifests.read_project(
+                    entry.path, entry.relative_path
+                )
+                dependencies.update(_nuget(versioned))
+                if versionless:
+                    central_references[entry.relative_path] = versionless
+            elif entry.path.name.lower() == "requirements.txt":
+                dependencies.update(
+                    _requirements(
+                        entry.path,
+                        entry.relative_path,
+                        in_scope=in_scope,
+                        notes=include_notes,
+                    )
+                )
+            else:
+                _, parser = PARSERS[Path(entry.relative_path).name.lower()]
+                dependencies.update(parser(entry.path, entry.relative_path))
         except (
             OSError,
             ValueError,
@@ -739,6 +853,10 @@ def discover_dependencies(
             tomllib.TOMLDecodeError,
         ) as exc:
             errors.append(f"{entry.relative_path}: unable to parse manifest ({type(exc).__name__})")
+    # Central Package Management: versions join to projects once every file is read.
+    dependencies.update(
+        _nuget(nuget_manifests.resolve_central_references(central_references, central_versions))
+    )
     records_by_coordinate: dict[tuple[str, str, str, str], tuple[set[str], set[str], set[str]]] = {}
     for dependency in dependencies:
         coordinate = (
