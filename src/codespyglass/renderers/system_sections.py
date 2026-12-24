@@ -249,7 +249,7 @@ def render_system_overview(
     ]
     out.extend(
         [
-            '<p class="sys-small">Percentages use all inventoried nonblank text lines, including configuration, documentation and generated files. Binary files add no lines.</p>',
+            '<p class="sys-small">Percentages use all inventoried nonblank text lines, including configuration, documentation and generated files. Binary files and recognized ML tokenizer tables add no lines.</p>',
             '</div><div class="sys-panel">',
             _table_start(
                 "Composition by application / project",

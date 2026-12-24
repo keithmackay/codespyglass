@@ -239,6 +239,33 @@ is still `team`. Categories use reviewed filename/path/binary-flag
 rules, not verified authorship or runtime use. The classifier never reads source
 contents. Raw file/LOC/byte totals are preserved, including zero-line binaries.
 
+ML tokenizer tables are the one content-based rule, and it is decided while the
+inventory counts lines. A file is a tokenizer table when its name is a known
+tokenizer name (`merges.txt`, `vocab.txt`, `vocab.json`, `<name>-merges.txt`,
+`<name>-vocab.json`, `tokenizer.json`, `bpe_simple_vocab*.txt`) **and** its text has
+at least 1,000 nonblank lines, of which at least 90% of up to 10,000 evenly spaced
+lines are token, token-pair (`a b`) or token-to-id (`"tok": 12,`) entries; a
+`tokenizer.json` must also contain `"model"` and `"vocab"` keys. Such a file is
+`assets_binary` with format `Tokenizer vocabulary/merges table`, and like a binary
+it adds no LOC: its row keeps the measured `total_lines`, `blank_lines` and
+`bytes`, with `loc` 0, so headline, documentation, configuration and format LOC
+leave it out. The name alone never qualifies: a short `docs/vocab.txt` glossary
+stays documentation and a hand-written `tokenizer.json` stays configuration.
+Generated and third-party path rules still take precedence. Path-only consumers
+(Git-history churn in the work estimate, developer and AI-attribution reports,
+and the pre-flight folder tree) cannot read contents and keep the filename rule;
+the developer and AI-attribution reports count only source code, so these files
+add nothing there either way.
+
+Jupyter notebooks (`.ipynb`) are `source_code` with format `Jupyter notebook`.
+Their inventory `loc`, `blank_lines` and `total_lines` count `code` cells only
+(outputs, markdown/raw cells and metadata excluded), `language` comes from the
+notebook's kernel metadata (reviewed names only, else `unknown`), and the file row
+adds `loc_basis`, which states the cell count, the language basis, and that
+notebook code is not parsed by language packs. A notebook that cannot be parsed
+(malformed JSON, over 16 MiB, over 100,000 cells) records LOC 0 and says so in
+`loc_basis`; its LOC is unavailable, not zero. Only notebook rows carry `loc_basis`.
+
 System and project composition add `categories`, `source_loc`, `source_files`
 and `category_classifier`. Each present category includes ID/label, file/LOC/byte
 counts, percent of its scope and percent of system LOC. Category totals reconcile
