@@ -414,7 +414,7 @@ def _score_cell(
         ),
         None,
     )
-    value = format_kloc(row.get(key)) if key == "function_length_max" else _number(row.get(key))
+    value = _number(row.get(key))
     if row.get(key) is None:
         metric_key = {
             "branching_max": "complexity.cyclomatic.syntax",

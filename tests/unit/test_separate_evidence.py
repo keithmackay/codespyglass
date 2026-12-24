@@ -213,12 +213,12 @@ def test_friendly_structured_units_preserve_coordinates_criteria_and_raw_data():
     )
     script += "const renderStructured =" + function
     script += """
-    const raw={loc:1500,line:1500,end_line:2345,physical_lines:null,criteria:[{lines:50}],metrics:{unit:'lines',value:2500}};
+    const raw={loc:1500,line:1500,end_line:2345,source_loc:null,criteria:[{lines:50}],metrics:{unit:'lines',value:2500}};
     const before=JSON.stringify(raw),tree=renderStructured(raw,'record');
     for(let i=0;i<5;i++)for(const detail of tree.querySelectorAll('details'))if(detail.children.length===1){detail.open=true;for(const callback of detail.listeners.toggle||[])callback();}
     const flatten=node=>[node.textContent||'',...node.children.map(flatten)].join(' ');
     const field=name=>tree.children[tree.children.findIndex(item=>item.textContent===name)+1];
-    console.log(JSON.stringify({loc:flatten(field('loc')),line:flatten(field('line')),end:flatten(field('end_line')),unknown:flatten(field('physical_lines')),criteria:flatten(field('criteria')),metric:flatten(field('metrics')),same:before===JSON.stringify(raw)}));
+    console.log(JSON.stringify({loc:flatten(field('loc')),line:flatten(field('line')),end:flatten(field('end_line')),unknown:flatten(field('source_loc')),criteria:flatten(field('criteria')),metric:flatten(field('metrics')),same:before===JSON.stringify(raw)}));
     """
     result = subprocess.run(
         [node, "-e", script], capture_output=True, text=True, check=True, timeout=10

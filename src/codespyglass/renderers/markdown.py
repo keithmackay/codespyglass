@@ -384,8 +384,8 @@ def _metric_text(row: dict[str, Any], key: str) -> str:
     return (
         "—"
         if row.get(key) is None
-        else _table_cell(format_kloc(row[key]))
-        if key == "function_length_max"
+        else f"{row[key]:,}"
+        if key == "function_length_max" and isinstance(row[key], int)
         else str(row[key])
     )
 

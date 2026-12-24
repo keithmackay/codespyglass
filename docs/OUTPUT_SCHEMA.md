@@ -506,7 +506,9 @@ See [the contract and review workflow](REMEDIATION.md).
 Human-facing LOC and added/removed text-line counts/rates use rounded thousands
 (k): nearest whole thousand, <1k for positive smaller values and 0k for measured
 zero. Unknown remains Not measured. Raw JSON/CSV, plotting/sorting math, source
-line coordinates and declared scoring-rule cutoffs remain exact. This changes
+line coordinates and declared scoring-rule cutoffs remain exact, and so does the
+length of a single function ("the longest function spans 243 lines"), whose review
+limit is 50 lines. This changes
 presentation, not the result contracts or metric grades.
 
 Contributor rows show green/red monthly line sparklines under their names over
