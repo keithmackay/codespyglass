@@ -16,6 +16,7 @@ from functools import cache
 from pathlib import Path, PurePosixPath
 from typing import Any, Literal
 
+from codespyglass.analyzers.comment_mask import mask_comments
 from codespyglass.analyzers.inventory import FileInventory
 from codespyglass.analyzers.review_rules import (
     MAX_FILE_BYTES,
@@ -56,6 +57,8 @@ class CryptoRule:
     file_requires: dict[str, re.Pattern[str]] = field(default_factory=dict)
     covered_by: dict[str, tuple[str, ...]] = field(default_factory=dict)
     sensitive_value: bool = False
+    # Match only code: comment text is blanked first (prose naming a protocol, #219).
+    ignore_comments: bool = False
 
     def patterns_for(self, file_type: str) -> tuple[re.Pattern[str], ...]:
         return (*self.patterns.get(file_type, ()), *self.patterns.get("*", ()))
@@ -175,6 +178,7 @@ def _crypto_rule(record: dict[str, Any], known_types: set[str]) -> CryptoRule:
             for key, value in covered.items()
         },
         sensitive_value=record.get("sensitive_value") is True,
+        ignore_comments=record.get("ignore_comments") is True,
     )
 
 
@@ -205,6 +209,15 @@ def crypto_rules() -> CryptoRules:
     return build_crypto_rules(load_catalogue(CRYPTO_CATALOGUE))
 
 
+# Batch files share the shell file type, but '#' is not a comment there (it uses REM
+# and '::'), so their text is never masked.
+_UNMASKED_SUFFIXES = frozenset({".bat", ".cmd"})
+
+
+def _no_comment_mask(path: str) -> bool:
+    return PurePosixPath(path).suffix.casefold() in _UNMASKED_SUFFIXES
+
+
 def crypto_file_type(path: str, rules: CryptoRules) -> str | None:
     if PurePosixPath(path).name in rules.excluded_filenames:
         return None
@@ -220,14 +233,26 @@ def scan_crypto_lines(
     test_path = is_test_or_example_path(path)
     found: dict[tuple[int, str], CryptoMatch] = {}
     occurrences: Counter[tuple[str, str]] = Counter()
+    code: tuple[str, list[str]] | None = None
     for rule in rules.rules:
         if file_type not in rule.file_types:
             continue
         required = rule.file_requires.get(file_type)
         if required is not None and not required.search(text):
             continue
+        search_text, search_lines = text, lines
+        if (
+            rule.ignore_comments
+            and not _no_comment_mask(path)
+            and any(p.search(text) for p in rule.patterns_for(file_type))
+        ):
+            # Lex only files the rule matches at all; blanking keeps offsets and lines.
+            if code is None:
+                code_lines = mask_comments(lines, file_type)
+                code = ("\n".join(code_lines), code_lines)
+            search_text, search_lines = code
         for pattern in rule.patterns_for(file_type):
-            for match in pattern.finditer(text):
+            for match in pattern.finditer(search_text):
                 position = index.position(match.start())
                 if (position, rule.id) in found:
                     continue
@@ -236,7 +261,7 @@ def scan_crypto_lines(
                     bits = int(match.group("bits"))
                     if rule.min_bits is not None and bits >= rule.min_bits:
                         continue
-                if rule.context is not None and not rule.context.search(lines[position]):
+                if rule.context is not None and not rule.context.search(search_lines[position]):
                     continue
                 placeholder = False
                 if "value" in pattern.groupindex and match.group("value") is not None:

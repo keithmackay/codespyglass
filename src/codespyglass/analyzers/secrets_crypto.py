@@ -169,6 +169,12 @@ _CRYPTO_LIMITATIONS = [
         "and Scala weak-hash rules, stay in the source-security results and are referenced here "
         "rather than counted twice."
     ),
+    (
+        "The TLS-version rule skips protocol names in source comments, found by a per-language "
+        "lexer that keeps string literals; docstrings and PowerShell or batch comments are read "
+        "as code, a '#' line inside a shell heredoc counts as a comment, and a block comment "
+        "left open at the end of a file is read as code. The other rules also match comment text."
+    ),
 ]
 
 
