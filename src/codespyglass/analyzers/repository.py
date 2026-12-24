@@ -78,9 +78,14 @@ def analyze_repository(
             size = entry.path.stat().st_size
             if size > large_file_threshold:
                 oversized.append((entry.relative_path, size))
-            content = entry.path.read_text(encoding="utf-8", errors="replace")
+            data = entry.path.read_bytes()
         except OSError:
             continue
+        # Binary files (a NUL byte, the inventory's ``is_binary`` rule) hold no TODO
+        # comments: their bytes only decode into chance "TODO"/"FIXME" strings.
+        if b"\x00" in data:
+            continue
+        content = data.decode("utf-8", errors="replace")
         marker_count = sum(
             1 for line in content.splitlines() if "TODO" in line.upper() or "FIXME" in line.upper()
         )
