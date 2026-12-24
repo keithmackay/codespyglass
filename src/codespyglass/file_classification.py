@@ -692,7 +692,9 @@ def classify_file(item: FileInventory) -> FileClassification:
     if suffix in _SOURCE_FORMATS or item.language.casefold() not in {"", "unknown", "unrecognized"}:
         return result(
             "source_code",
-            "Recognized application source/markup/style extension or existing inventory language label; parser support is separate.",
+            TYPE_DECLARATION_BASIS
+            if is_type_declaration_file(filename)
+            else "Recognized application source/markup/style extension or existing inventory language label; parser support is separate.",
         )
     return result("unknown", "No reviewed file-format or purpose rule matched this filename/path.")
 
@@ -860,3 +862,22 @@ def aggregate_file_categories(
         for category, label in CATEGORY_LABELS.items()
         if category in totals
     ]
+
+
+# TypeScript ambient declaration files: ``*.d.ts``, ``*.d.mts``, ``*.d.cts`` and the
+# ``*.d.<ext>.ts`` form TypeScript uses for declarations of non-code imports.
+_TYPE_DECLARATION_NAME = re.compile(r"\.d\.(?:[cm]?ts|[^./]+\.ts)$", re.IGNORECASE)
+TYPE_DECLARATION_BASIS = (
+    "TypeScript declaration file (*.d.ts, *.d.mts, *.d.cts): compile-time type signatures "
+    "with no runtime code. Counted as source code (it is part of the API surface); the "
+    "cryptography review skips it because a type signature does not call an algorithm."
+)
+
+
+def is_type_declaration_file(path: str) -> bool:
+    """A TypeScript ambient declaration file by name; its contents are not read.
+
+    ``x.d.ts`` has ``Path.suffix`` ``.ts``, so callers that select by suffix alone
+    cannot tell it from executable TypeScript. Source maps (``x.d.ts.map``) do not match.
+    """
+    return _TYPE_DECLARATION_NAME.search(PurePosixPath(path.replace("\\", "/")).name) is not None

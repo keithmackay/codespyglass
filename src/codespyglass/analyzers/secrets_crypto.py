@@ -46,7 +46,7 @@ from codespyglass.file_classification import (
 from codespyglass.git_stream import git_command, git_environment
 from codespyglass.models import AnalyzerState, AnalyzerStatus, Evidence, Finding
 
-CONTRACT_VERSION = "1.5"
+CONTRACT_VERSION = "1.6"
 MAX_SECRET_ROWS = 500
 MAX_LOCATIONS_PER_ROW = 20
 MAX_CRYPTO_ROWS = 1_000
@@ -164,6 +164,13 @@ _CRYPTO_LIMITATIONS = [
         "established."
     ),
     "Quantum-vulnerable public-key use is a migration-planning item, not a weakness today.",
+    (
+        "TypeScript declaration files (*.d.ts, *.d.mts, *.d.cts and *.d.<ext>.ts) are checked "
+        "only for hard-coded key and IV literals: their algorithm and API names are "
+        "compile-time type signatures, such as the WebCrypto interfaces in lib.dom.d.ts, not "
+        "runtime calls, so they add no algorithm findings or inventory. The secret scan still "
+        "reads them."
+    ),
     (
         "Python MD5/SHA-1 and Requests/urllib3 TLS-verification rules, and the C#, Go, Java, Kotlin "
         "and Scala weak-hash rules, stay in the source-security results and are referenced here "
@@ -921,6 +928,7 @@ def _crypto_section(
         "files_skipped_size": len(result.skipped_size),
         "files_unreadable": len(result.unreadable),
         "files_not_reached": result.files_not_reached,
+        "files_skipped_type_declarations": len(result.type_declarations_skipped),
         "lines_skipped_too_long": result.lines_truncated,
         "counts": {
             "weak": counts["weak"],
@@ -1079,7 +1087,14 @@ def review_secrets_and_crypto(
         if crypto_result.files_scanned
         else "No source or configuration file types covered by the cryptography catalogue "
         "were found."
-    ) + (f" {tracked.message}" if crypto_result.listing_incomplete else "")
+    )
+    if crypto_result.type_declarations_skipped:
+        crypto_message += (
+            f" {len(crypto_result.type_declarations_skipped)} TypeScript declaration file(s) "
+            "(*.d.ts) checked for hard-coded key literals only: their algorithm and API "
+            "names are type signatures, not calls."
+        )
+    crypto_message += f" {tracked.message}" if crypto_result.listing_incomplete else ""
     analyzers = [
         AnalyzerStatus("secret_scan", working.status, secret_message),
         AnalyzerStatus("secret_history", history.status, _history_message(history)),

@@ -31,6 +31,7 @@ from codespyglass.analyzers.review_rules import (
     looks_like_placeholder,
     read_text_file,
 )
+from codespyglass.file_classification import is_type_declaration_file
 
 CRYPTO_CATALOGUE = "crypto-rules-v1.json"
 CRYPTO_TIMEOUT_SECONDS = 180.0
@@ -107,6 +108,8 @@ class CryptoResult:
     lines_truncated: int = 0
     files_not_reached: int = 0
     matches_dropped: int = 0
+    # TypeScript declaration files (*.d.ts): type signatures only, so not read for rules.
+    type_declarations_skipped: list[str] = field(default_factory=list)
     # Committed files in default-ignored folders could not be listed (timeout or Git error).
     listing_incomplete: bool = False
 
@@ -325,6 +328,15 @@ def scan_crypto(
         result.files_scanned += 1
         result.files_by_type[file_type] += 1
         matches, occurrences = scan_crypto_lines(lines, item.path, file_type, rules)
+        if is_type_declaration_file(item.path):
+            # A declaration file's algorithm and API names are type signatures (such as the
+            # WebCrypto interfaces in lib.dom.d.ts), not calls, so only rules for a literal
+            # value (a hard-coded key or IV, which `tsc` keeps in `declare const X = "..."`)
+            # still apply, and the file adds nothing to the algorithm inventory (#213).
+            result.type_declarations_skipped.append(item.path)
+            sensitive = {rule.id for rule in rules.rules if rule.sensitive_value}
+            matches = [match for match in matches if match.rule_id in sensitive]
+            occurrences = Counter()
         for key, count in occurrences.items():
             inventory_counts[key] += count
             inventory_files[key].add(item.path)
