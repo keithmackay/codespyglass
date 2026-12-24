@@ -44,6 +44,7 @@ from codespyglass.analyzers.frontend_accessibility import analyze_frontend_acces
 from codespyglass.analyzers.git_history import analyze_git_history_detail
 from codespyglass.analyzers.inventory import FileInventory, inventory_file
 from codespyglass.analyzers.license_files import analyze_license_files
+from codespyglass.analyzers.notebook import notebook_inventory_note
 from codespyglass.analyzers.observability import analyze_observability_standards
 from codespyglass.analyzers.osv_scanner import (
     DEFAULT_LOOKUP_TIMEOUT_SECONDS,
@@ -109,7 +110,12 @@ from codespyglass.languages.runner import (
     analyze_language_bundle,
     analyzer_statuses,
 )
-from codespyglass.languages.source_origin import declared_vendored_paths
+from codespyglass.languages.source_origin import (
+    declared_vendored_paths,
+    generated_bundle_paths,
+    generated_bundles_scope,
+    record_generated_bundles,
+)
 from codespyglass.models import (
     AnalyzerState,
     AnalyzerStatus,
@@ -185,7 +191,7 @@ def _with_declared_vendored(scan: Callable[P, None]) -> Callable[P, None]:
         assessed = tuple(bound.arguments.get("assess_vendored", ()))
         patterns = tuple(dict.fromkeys((*bound.arguments.get("vendored", ()), *assessed)))
         bound.arguments["vendored"] = patterns
-        with declared_vendored_paths(patterns):
+        with declared_vendored_paths(patterns), generated_bundles_scope():
             scan(*bound.args, **bound.kwargs)
 
     return run
@@ -859,6 +865,11 @@ def write_scan(
     # holds checked folders only and feeds the code metrics. CI and infrastructure
     # files from unchecked folders still reach their purpose-built language checks.
     all_items, all_unreadable_files = inventory_result
+    # Compiled and minified bundles (a sibling source map, or minified line lengths)
+    # count as generated from here on, like path-named build output.
+    record_generated_bundles(
+        generated_bundle_paths((item.path, item.bytes, item.total_lines) for item in all_items)
+    )
     retained_items: list[FileInventory] = []
     if folder_selection is None:
         items, unreadable_files = all_items, all_unreadable_files
@@ -1511,7 +1522,8 @@ def write_scan(
                 "file(s) could not be read and are omitted from the inventory."
                 if unreadable_files
                 else f"{len(items)} file(s) inventoried."
-            ),
+            )
+            + notebook_inventory_note((item.path, item.loc_basis) for item in items),
         ),
         suggestions_error
         or AnalyzerStatus(
