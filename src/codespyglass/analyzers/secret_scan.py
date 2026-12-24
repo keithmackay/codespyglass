@@ -61,6 +61,27 @@ MAX_MATCHES_COLLECTED = 5_000
 _HISTORY_CHUNK_LINES = 5_000
 _UUID = re.compile(r"(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 _HUNK = re.compile(r"^@@ -\S+ \+(\d+)")
+# Runs of the base64 alphabet inside a line. They are searched for, not matched whole, so
+# a key in a comment ("#MIIE..."), a continuation ("MIIE...\\") or a string literal still
+# shows its payload. Each run is checked in Python rather than with lookaheads, which
+# would rescan long runs at every position.
+_BASE64_RUN = re.compile(r"[A-Za-z0-9+/]{16,}")
+# A run counts as key material when it mixes upper case, lower case and a digit, "+" or
+# "/", and is not an identifier: not after "." and not before "(" or ".".
+_KEY_PAYLOAD_MIN_CHARS = 64
+# Armor headers (RFC 1421 Proc-Type and DEK-Info, OpenPGP Version and Comment, PuTTY's
+# key-file fields) and blank lines can come before the payload; they do not count
+# against the lookahead.
+_ARMOR_HEADER = re.compile(
+    r"^[\s#*/|>;-]*(?:Proc-Type|DEK-Info|Version|Comment|Hash|Charset|MessageID|Encryption"
+    r"|Public-Lines|Private-Lines|Private-MAC|Key-Derivation|Argon2-\w+):\s"
+)
+_KEY_FOOTER = re.compile(r"-----END [A-Z0-9 ]+-----")
+# Lines after a key header, not counting armor headers and blank lines, that may hold its
+# payload before the header is taken as a reference to the format.
+KEY_BODY_LOOKAHEAD_LINES = 8
+_KEY_BODY_MAX_LINES = 64
+
 HistoryState = Literal[
     "completed",
     "no_commits",
@@ -111,6 +132,7 @@ class SecretRule:
     placeholder_scope: str = "value"
     min_entropy: float | None = None
     path_regex: re.Pattern[str] | None = None
+    require_key_body: bool = False
 
 
 @dataclass(frozen=True)
@@ -229,6 +251,7 @@ def _rule(record: dict[str, object]) -> SecretRule:
         path_regex=compile_pattern(path_pattern, rule_id)
         if isinstance(path_pattern, str)
         else None,
+        require_key_body=record.get("require_key_body") is True,
     )
 
 
@@ -332,6 +355,54 @@ def _accept_value(
     return True
 
 
+def _payload_chars(line: str) -> int:
+    total = 0
+    for run in _BASE64_RUN.finditer(line):
+        value = run.group(0)
+        before = line[run.start() - 1 : run.start()]
+        after = line[run.end() : run.end() + 1]
+        if before == "." or after in {"(", "."}:
+            continue
+        if (
+            any(char.isupper() for char in value)
+            and any(char.islower() for char in value)
+            and any(char.isdigit() or char in "+/" for char in value)
+        ):
+            total += len(value)
+    return total
+
+
+def has_key_payload(following: Sequence[str]) -> bool:
+    """Whether a key header is followed by base64 key material, not only referenced by name.
+
+    Code that parses or writes key files names the header in a string literal
+    (``line.startsWith("-----BEGIN RSA PRIVATE KEY-----")``) with no key after it, and
+    at most a few identifiers such as ``X509EncodedKeySpec`` nearby. The smallest real
+    key body is well over 64 base64 characters.
+    """
+    counted = 0
+    total = 0
+    for line in following[:_KEY_BODY_MAX_LINES]:
+        total += _payload_chars(_KEY_FOOTER.split(line, maxsplit=1)[0])
+        if total >= _KEY_PAYLOAD_MIN_CHARS:
+            return True
+        if _KEY_FOOTER.search(line):
+            return False
+        if not line.strip() or _ARMOR_HEADER.match(line):
+            continue
+        counted += 1
+        if counted >= KEY_BODY_LOOKAHEAD_LINES:
+            return False
+    return False
+
+
+def _bare_footers(lines: Sequence[str]) -> bool:
+    """Whether every non-blank line is only a key footer, as in a diff hunk that changed
+    the header and footer of a key whose body is unchanged context."""
+    stripped = [line.strip() for line in lines if line.strip()]
+    return bool(stripped) and all(_KEY_FOOTER.fullmatch(line) for line in stripped)
+
+
 _CONNECTION_USER = re.compile(r"(?i)\b(?:user id|userid|uid|username|user)\s{0,3}=\s{0,3}([^;]+)")
 
 
@@ -414,6 +485,22 @@ def scan_secret_lines(
             if evidence.basis == BASIS_NAME and is_comment_line(lines[position]):
                 continue
             following = list(lines[position + 1 : position + 1 + rule.following_lines])
+            if rule.require_key_body:
+                line_end = text.find("\n", match.end())
+                rest = text[match.end() : len(text) if line_end < 0 else line_end]
+                rest = _KEY_FOOTER.split(rest, maxsplit=1)[0]
+                if has_key_payload([rest]):
+                    # The whole block is on one line, as in a string literal with "\n".
+                    following = [rest]
+                elif not has_key_payload(lines[position + 1 : position + 1 + _KEY_BODY_MAX_LINES]):
+                    # A header with nothing after it, or with a placeholder body, stays a
+                    # placeholder finding; a header followed only by code is a reference
+                    # to the format, not a key, and is not reported.
+                    body = "".join(part.strip() for part in following)
+                    if _bare_footers(following):
+                        following = []
+                    elif body and not looks_like_placeholder(body, rules.placeholder_markers):
+                        continue
             reference = False
             if rule.following_lines:
                 body = "".join(part.strip() for part in following)
