@@ -21,6 +21,8 @@ from codespyglass.languages.source_origin import ROOT_DEPS_REASON, classify_sour
         ("Api/wwwroot/lib/jquery/jquery.js", "vendor"),
         ("public/lib/charts.js", "vendor"),
         ("third_party/parser/main.c", "vendor"),
+        ("thirdparty/freetype/src/base/md5.c", "vendor"),
+        ("modules/ThirdParty/zstd/zstd.c", "vendor"),
         (r"App\wwwroot\lib\jquery\jquery.min.js", "vendor"),
         ("Api/obj/Debug/net8.0/Api.AssemblyInfo.cs", "generated"),
         ("Api/bin/Release/net8.0/Api.xml", "generated"),
