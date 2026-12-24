@@ -22,6 +22,7 @@ from codespyglass.analyzers.dependencies import Dependency
 from codespyglass.analyzers.inventory import FileInventory
 from codespyglass.analyzers.osv_scanner import PackageLicense, Vulnerability
 from codespyglass.analyzers.package_licenses import DeclaredPackageLicense
+from codespyglass.discovery import has_language_pack
 from codespyglass.insights.brief import GRADE_LEVEL_MAP
 from codespyglass.insights.dependency_usage import EVIDENCE_ANCHOR, usage_statement
 from codespyglass.languages.profiles import summary_value
@@ -942,7 +943,25 @@ def render_html_report(
         out.append(
             f"<tr><td>{_e(language)}</td><td>{language_counts[language]:,}</td><td>{_e(format_kloc(language_locs[language]))}</td></tr>"
         )
-    out.extend(["</tbody></table></div></div>"])
+    out.append("</tbody></table></div>")
+    unanalyzed = sorted(
+        {
+            item.language
+            for item in items
+            if item.language != "unknown"
+            and not has_language_pack(item.path, scan_scope.c_header_language)
+        },
+        key=str.casefold,
+    )
+    if unanalyzed:
+        out.append(
+            '<p class="muted">Recognized with no language pack: '
+            + _e(", ".join(unanalyzed))
+            + ". Their files and nonblank lines are counted, and no language-pack complexity or "
+            "source-security rules run on them. Secret, crypto and front-end checks still read "
+            "the files they cover.</p>"
+        )
+    out.append("</div>")
     if language_analysis:
         out.extend(
             [

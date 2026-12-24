@@ -108,3 +108,75 @@ def test_inventory_csv_has_stable_columns_order_and_quotes_paths():
     assert first["is_binary"] == "false"
     assert first["file_format"] == "Python" and first["file_category"] == "source_code"
     assert second["path"] == "z.py" and second["loc"] == "1"
+
+
+def test_inventory_treats_a_nul_free_pdf_as_binary(tmp_path):
+    # An uncompressed PDF can carry no NUL byte at all; its bytes must not become LOC (#210).
+    pdf = tmp_path / "paper.pdf"
+    pdf.write_bytes(b"%PDF-1.4\n" + b"1 0 obj << /Type /Catalog >> endobj\n" * 500 + b"%%EOF\n")
+
+    item = inventory_file(pdf, tmp_path)
+
+    assert item.is_binary is True
+    assert (item.loc, item.blank_lines, item.total_lines) == (0, 0, 0)
+    assert item.bytes == pdf.stat().st_size
+
+
+def test_inventory_treats_a_binary_signature_as_binary_whatever_the_extension(tmp_path):
+    misnamed = tmp_path / "download"
+    misnamed.write_bytes(b"%PDF-1.7\nplain ascii body\n%%EOF\n")
+
+    assert inventory_file(misnamed, tmp_path).is_binary is True
+
+
+def test_inventory_treats_binary_only_extensions_as_binary_without_a_nul(tmp_path):
+    for name in ("logo.PNG", "archive.zip", "font.woff2"):
+        path = tmp_path / name
+        path.write_bytes(b"no nul byte here\nsecond line\n")
+        item = inventory_file(path, tmp_path)
+        assert item.is_binary is True, name
+        assert item.loc == 0, name
+
+
+def test_inventory_keeps_counting_text_assets_and_text_that_mentions_signatures(tmp_path):
+    svg = tmp_path / "icon.svg"
+    svg.write_bytes(b'<svg xmlns="http://www.w3.org/2000/svg">\n<rect/>\n</svg>\n')
+    model = tmp_path / "mesh.obj"
+    model.write_bytes(b"v 0 0 0\nv 1 0 0\nf 1 2 1\n")
+    notes = tmp_path / "notes.md"
+    notes.write_bytes(b"Files start with %PDF- when they are PDFs.\n")
+
+    svg_item = inventory_file(svg, tmp_path)
+    assert (svg_item.is_binary, svg_item.loc) == (False, 3)
+    assert inventory_file(model, tmp_path).loc == 3
+    assert inventory_file(notes, tmp_path).loc == 1
+
+
+def test_binary_only_suffixes_are_all_classified_as_assets():
+    from codespyglass.analyzers.inventory import BINARY_ONLY_SUFFIXES
+    from codespyglass.file_classification import _ASSET_FORMATS
+
+    assert BINARY_ONLY_SUFFIXES <= set(_ASSET_FORMATS)
+    assert ".svg" not in BINARY_ONLY_SUFFIXES
+
+
+def test_inventory_keeps_text_formats_that_share_an_extension_or_a_pdf_header(tmp_path):
+    # .lib (KiCad, Liberty, SPICE) and .db (DNS zone files) are often text; text files
+    # stay text so line counts and the secret scan still cover them (#210 review).
+    cases = {
+        "symbols.lib": b"EESchema-LIBRARY Version 2.4\nENDLIB\n",
+        "example.com.db": b"$TTL 3600\n@ IN SOA ns1 admin 1 2 3 4 5\n",
+        "settings.tex": b"%PDF-1.4 output settings\n\\documentclass{article}\n",
+    }
+    for name, content in cases.items():
+        path = tmp_path / name
+        path.write_bytes(content)
+        item = inventory_file(path, tmp_path)
+        assert (item.is_binary, item.loc) == (False, 2), name
+
+
+def test_source_languages_without_a_pack_keep_their_composition_name():
+    """#191: 614k lines of Swift were folded into `unknown` in the language inventory."""
+    assert detect_language("App/ContentView.swift") == "Swift"
+    assert detect_language("lib/main.dart") == "Dart"
+    assert detect_language("notes.zzz") == "unknown"
