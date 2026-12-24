@@ -14,11 +14,21 @@ from collections.abc import Iterable, Sequence
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from codespyglass.analyzers.change_coupling import (
+    COUPLING_CONFIDENCE,
+    COUPLING_SUPPORT,
+    MASS_COMMIT_FILES,
+    MIN_COMMITS,
+    MIN_FILES,
+    read_change_history,
+    summarize,
+)
+from codespyglass.analyzers.git_history import HISTORY_COMMIT_LIMIT
 from codespyglass.analyzers.inventory import FileInventory
 from codespyglass.file_classification import classify_file, counts_as_team_code, is_test_path
 from codespyglass.languages.runner import SourceAnalysis
 
-CONTRACT_VERSION = "1.0"
+CONTRACT_VERSION = "1.1"
 # A rough, language-neutral estimate: about four bytes of source per model token.
 BYTES_PER_TOKEN = 4
 TOKEN_THRESHOLDS = (10_000, 25_000, 50_000)
@@ -131,6 +141,7 @@ WEIGHTS = {
     "tests": 15,
     "deterministic_setup": 10,
     "guard_rails": 10,
+    "change_coupling": 10,
 }
 LABELS = {
     "agent_guidance": "Agent guidance",
@@ -141,9 +152,9 @@ LABELS = {
     "tests": "Tests an agent can run",
     "deterministic_setup": "Deterministic setup",
     "guard_rails": "Guard rails",
+    "change_coupling": "Change coupling and hotspots",
 }
 NOT_MEASURED = (
-    "Change coupling and commit hotspots from Git history",
     "Import fan-in and fan-out outliers and dependency cycles",
     "Share of typed code (annotations, TypeScript strictness)",
     "Naming consistency and duplicate file names",
@@ -595,12 +606,105 @@ def _guard_rails(root: Path, items: Sequence[FileInventory]) -> dict[str, Any]:
     )
 
 
+HOTSPOT_MET_SHARE = 0.25
+HOTSPOT_PARTIAL_SHARE = 0.40
+
+
+def _change_coupling(
+    root: Path,
+    source: Sequence[FileInventory],
+    git_history: bool,
+    since: str | None,
+    until: str | None,
+) -> dict[str, Any]:
+    threshold = (
+        f"At most {HOTSPOT_MET_SHARE:.0%} of commits touch the top 1% of changed source files "
+        f"(partial credit up to {HOTSPOT_PARTIAL_SHARE:.0%}), and no cross-module co-change "
+        f"pairs with a support of {COUPLING_SUPPORT} or more commits and a confidence of "
+        f"{COUPLING_CONFIDENCE:.0%} or more (partial credit for up to 3 pairs). Test files "
+        f"are left out, and commits that change more than {MASS_COMMIT_FILES} non-test "
+        "source files are ignored."
+    )
+    if not git_history:
+        return _signal(
+            "change_coupling",
+            None,
+            "The scan root is not a Git repository, so commit history was not read.",
+            threshold,
+        )
+    # Tests change with the code they cover; that is not hidden coupling or a hotspot.
+    production = (item.path for item in source if not is_test_path(item.path))
+    history = read_change_history(root, production, since, until)
+    if history.reason is not None:
+        return _signal("change_coupling", None, history.reason, threshold)
+    summary = summarize(history)
+    notes = []
+    if history.mass_commits:
+        notes.append(
+            f"{history.mass_commits:,} commit(s) changing more than {MASS_COMMIT_FILES} source "
+            "files were ignored"
+        )
+    if history.shallow:
+        notes.append("the clone is shallow, so only locally available commits were read")
+    if history.capped:
+        notes.append(f"history was capped at the newest {HISTORY_COMMIT_LIMIT:,} commits")
+    note = f" Partial history: {'; '.join(notes)}." if notes else ""
+    if summary.commits < MIN_COMMITS or summary.files < MIN_FILES:
+        return _signal(
+            "change_coupling",
+            None,
+            f"Too little history to judge: {summary.commits:,} commit(s) changed "
+            f"{summary.files:,} current first-party non-test source file(s); at least {MIN_COMMITS} "
+            f"commits and {MIN_FILES} files are needed.{note}",
+            threshold,
+        )
+    share = summary.hotspot_share
+    hotspot_part = (
+        1.0 if share <= HOTSPOT_MET_SHARE else 0.5 if share <= HOTSPOT_PARTIAL_SHARE else 0.0
+    )
+    pairs = summary.pairs
+    coupling_part = 1.0 if not pairs else 0.5 if len(pairs) <= 3 else 0.0
+    actions = []
+    if hotspot_part < 1.0:
+        actions.append(
+            "Split or give clear owners to the files most commits touch, where parallel agent "
+            "work collides: "
+            + ", ".join(f"{path} ({count} commits)" for path, count in summary.hotspots[:5])
+            + "."
+        )
+    if pairs:
+        actions.append(
+            "Move code that changes together into one module, or document the dependency for "
+            "agents: "
+            + ", ".join(f"{left} + {right} ({count})" for left, right, count in pairs[:5])
+            + "."
+        )
+    return _signal(
+        "change_coupling",
+        (hotspot_part + coupling_part) / 2,
+        f"{summary.commits:,} commit(s) changed {summary.files:,} current first-party non-test "
+        f"source file(s); {share:.0%} of them touch the top {len(summary.hotspots)} file(s) "
+        f"({', '.join(path for path, _ in summary.hotspots[:3])}); {len(pairs)} cross-module "
+        f"co-change pair(s) above the support threshold.{note}",
+        threshold,
+        actions,
+    )
+
+
 def analyze_ai_readiness(
     root: Path,
     items: Sequence[FileInventory],
     analyses: Sequence[SourceAnalysis] = (),
+    *,
+    git_history: bool = False,
+    since: str | None = None,
+    until: str | None = None,
 ) -> dict[str, Any]:
-    """Build the ``ai_readiness`` results block from data the scan already collected."""
+    """Build the ``ai_readiness`` results block from data the scan already collected.
+
+    With ``git_history`` set, local commit history (paths only) is read for the change
+    coupling signal under the git-history analyzer's commit cap, timeout and window.
+    """
     source = _team_source(items)
     excluded = sum(1 for item in items if not item.is_binary and not counts_as_team_code(item.path))
     signals = [
@@ -612,6 +716,7 @@ def analyze_ai_readiness(
         _tests(root, items, source),
         _deterministic_setup(root, items),
         _guard_rails(root, items),
+        _change_coupling(root, source, git_history, since, until),
     ]
     assessed = [signal for signal in signals if signal["points"] is not None]
     possible = sum(signal["weight"] for signal in assessed)
@@ -650,6 +755,10 @@ def analyze_ai_readiness(
             (
                 "Guide quality checks look for commands and headings, not whether the "
                 "instructions are correct."
+            ),
+            (
+                "Change coupling reads only which paths each commit changed, never messages, "
+                "authors or contents; merge commits are skipped and renames are not followed."
             ),
         ],
     }
