@@ -65,7 +65,8 @@ def _unigram_tokenizer_json() -> str:
 def test_tokenizer_tables_are_zero_loc_assets_with_measured_lines_kept(tmp_path, relative, content):
     path = tmp_path / relative
     path.parent.mkdir(parents=True)
-    path.write_text(content, encoding="utf-8")
+    # Bytes, not text mode: text mode writes CRLF on Windows and changes the byte count.
+    path.write_bytes(content.encode("utf-8"))
 
     item = inventory_file(path, tmp_path)
     selected = classify_file(item)
@@ -119,7 +120,7 @@ def test_tokenizer_tables_are_zero_loc_assets_with_measured_lines_kept(tmp_path,
 def test_names_or_shapes_alone_keep_their_category_and_loc(tmp_path, relative, content, category):
     path = tmp_path / relative
     path.parent.mkdir(parents=True)
-    path.write_text(content, encoding="utf-8")
+    path.write_bytes(content.encode("utf-8"))
 
     item = inventory_file(path, tmp_path)
 
@@ -153,10 +154,10 @@ def test_generated_and_vendored_paths_still_take_precedence():
 
 def test_composition_headline_and_documentation_loc_exclude_tokenizer_tables(tmp_path):
     (tmp_path / "tok").mkdir()
-    (tmp_path / "tok" / "merges.txt").write_text(_merges(), encoding="utf-8")
-    (tmp_path / "tok" / "vocab.json").write_text(_vocab_json(), encoding="utf-8")
-    (tmp_path / "README.md").write_text("# Title\n\nBody\n", encoding="utf-8")
-    (tmp_path / "main.py").write_text("print(1)\nprint(2)\n", encoding="utf-8")
+    (tmp_path / "tok" / "merges.txt").write_bytes(_merges().encode("utf-8"))
+    (tmp_path / "tok" / "vocab.json").write_bytes(_vocab_json().encode("utf-8"))
+    (tmp_path / "README.md").write_bytes(b"# Title\n\nBody\n")
+    (tmp_path / "main.py").write_bytes(b"print(1)\nprint(2)\n")
     items = [inventory_file(path, tmp_path) for path in sorted(tmp_path.rglob("*.*"))]
 
     composition = build_project_composition(items)
