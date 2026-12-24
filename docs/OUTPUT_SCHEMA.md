@@ -356,6 +356,10 @@ Each repository has relative path/name, `status`, nullable `commits`, `file_chan
 
 Aggregate mode adds repositories-total/measured coverage, nullable `commit_records` and file-change totals, observed UTC range, yearly rows and an explicit counting basis. Aggregates count repository-commit records; shared commits in clones/worktrees are not globally deduplicated. Year rows include how many repositories had observed commits that year. `unique_author_accounts` remains null at aggregate and yearly aggregate levels: per-repository accounts are never summed into a unique team size. No names, emails, commit hashes or stable author pseudonyms are emitted by this collector. Detailed encrypted developer activity remains separate.
 
+## AI-assisted delivery
+
+`insights.ai_delivery` (version 1.0, additive) records the AI-assisted delivery inference: `status` (`likely`, `possible`, `not_seen` or `unavailable`), `reading` (`ai_delivery` or `people`, the one the grades use), `set_by` (`detection` or `user`), `choice`, `choice_saved`, `signals` (`id`, `found` as true, false or null when not measured, `detail`), `agent_rule_files` (relative paths; `../` marks the checkout around a scanned subfolder), `repositories_without_agent_rules`, `document_kinds`, `summary` and `basis`. The counts behind it are in `insights.delivery.aggregate.automation`; no account is identified. Hosted `pull_requests` add `automation_authored`, `operator_accounts`, `approving_accounts`, `merging_accounts` (null when not reported), `operator_pull_requests`, `operator_mergers_known` and `operator_since` (what the counts cover), and GitHub `merge_gates` add `merge_queue`. See [AI-assisted delivery](EXECUTIVE_BRIEF.md#ai-assisted-delivery).
+
 ## Hosted request budgets
 
 With `--hosted`, `insights.hosted.github` and `insights.hosted.azure_devops` (present when that provider was selected) each carry a `request_budget` object of the same shape, one per provider:
@@ -419,6 +423,8 @@ Dependency records carry the same additive `origin` field (`vendored` only when 
 | `not_attributed` | Secret and cryptography matches in `combined` with no row, because `secrets_crypto_review` keeps a limited number of rows. |
 
 A count is null when its check did not run, or when the advisory lookup failed without returning a match. `other_findings` is null when nothing is recorded: source security and code quality checks do not review vendored code, so that is not a clean result. Generated files inside a vendored tree keep their `generated` label and are not counted in these rows. `vendored_trees` is null when the breakdown itself failed.
+
+`insights.vendored_assessment` (`contract_version: "1.0"`) is present only with `--assess-vendored`. `trees[]` has one entry per selected tree: `tree_id` (the `id` of its `vendored_trees` row), `path`, `source_files`, `complexity` (functions measured and `checks[]` with `level`, `worst`, `over_limit` and `examples`), `hotspots` (`status` is `not_checked`, with a `reason`, when no function was measured or no history covers the files; at most 12 `rows`), `code_patterns`, `dependencies` (null when the inventory did not run; `incomplete` when some manifest could not be read) and `duplication` (always `not_measured`). Code-pattern and dependency lists hold at most 25 rows beside a full `total`. `unmatched_patterns` lists globs that matched no inventoried vendored file. None of it feeds a grade. The tree's files are read for this section only: they are not added to `files`, `language_analysis` or `project_structure`, which match a run with `--vendored`.
 
 ## Folder selection contract 1.0
 
