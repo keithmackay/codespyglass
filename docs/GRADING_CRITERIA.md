@@ -1055,13 +1055,33 @@ These signals come from Git history, hosted pull-request and issue data, Azure D
 
 | Signal | Grade | Condition | Notes |
 |---|---|---|---|
-| One person carries most of the work | D | One account covers half of the commits in the last year (bus factor 1). | Shown as 'A single maintainer carries all of the work' when only one account committed. |
-| Knowledge is concentrated in two people | C | Two accounts cover half of the commits in the last year. |  |
-| Work is spread across several contributors | B | At least 3 and fewer than 4 accounts are needed to cover half of the commits in the last year. |  |
-| Work is spread across several contributors | A | At least 4 accounts are needed to cover half of the commits in the last year. |  |
-| Most of the code was written by people who are no longer active | D | At least 50% of changed lines came from accounts with no commit in the last 180 days of history. | Heuristic. Aliases are not merged. |
-| Whole modules have effectively one author | C | At least one module is single-author (one account made 80% or more of its changes; at least 300 lines and 2% of source lines), and those modules hold less than 50% of source lines. |  |
-| Whole modules have effectively one author | D | Single-author modules hold at least 50% of source lines. |  |
+| One person carries most of the work | D | One account covers half of the commits in the last year (bus factor 1). | Shown as 'A single maintainer carries all of the work' when only one account committed. Not graded under the AI-assisted delivery reading. |
+| Knowledge is concentrated in two people | C | Two accounts cover half of the commits in the last year. | Not graded under the AI-assisted delivery reading. |
+| Work is spread across several contributors | B | At least 3 and fewer than 4 accounts are needed to cover half of the commits in the last year. | Not graded under the AI-assisted delivery reading. |
+| Work is spread across several contributors | A | At least 4 accounts are needed to cover half of the commits in the last year. | Not graded under the AI-assisted delivery reading. |
+| Most of the code was written by people who are no longer active | D | At least 50% of changed lines came from accounts with no commit in the last 180 days of history. | Heuristic. Aliases are not merged. Not graded under the AI-assisted delivery reading. |
+| Whole modules have effectively one author | C | At least one module is single-author (one account made 80% or more of its changes; at least 300 lines and 2% of source lines), and those modules hold less than 50% of source lines. | Not graded under the AI-assisted delivery reading. |
+| Whole modules have effectively one author | D | Single-author modules hold at least 50% of source lines. | Not graded under the AI-assisted delivery reading. |
+| Operating knowledge is documented | A | Entry points, architecture, decision records and runbooks are all found. | Heuristic. Only under the AI-assisted delivery reading. |
+| Operating knowledge is documented | B | Three of those four kinds of document are found. | Heuristic. Only under the AI-assisted delivery reading. |
+| Operating knowledge has documentation gaps | C | Two of the four kinds are found. | Heuristic. Only under the AI-assisted delivery reading. |
+| Operating knowledge has documentation gaps | D | One or none of the four kinds is found. | Heuristic. Only under the AI-assisted delivery reading. |
+| Documentation changes alongside code | A | At least 25% of recent source-changing commits also change documentation. | Heuristic. Only under the AI-assisted delivery reading. |
+| Documentation changes alongside code | B | The share is at least 10%. | Heuristic. Only under the AI-assisted delivery reading. |
+| Documentation rarely changes with the code | C | The share is below 10%. | Heuristic. Only under the AI-assisted delivery reading. |
+| The agents' operating rules are written down and current | A | Agent instruction files exist and changed within 90 days of the latest commit. | Heuristic. Only under the AI-assisted delivery reading. |
+| The agents' operating rules are written down | B | Agent instruction files exist, but the history read does not show the age of all of them. | Heuristic. Only under the AI-assisted delivery reading. |
+| The agents' operating rules may be out of date | C | The least recently updated ones changed more than 90 days before the latest commit. | Heuristic. Only under the AI-assisted delivery reading. |
+| Some repositories have no written agent rules | C | At least one scanned repository has agent instruction files and one has none. | Heuristic. Only under the AI-assisted delivery reading. |
+| The agents' operating rules are not written down | D | No agent instruction file is found at a repository root. | Heuristic. Only under the AI-assisted delivery reading. |
+| Changes trace back to an issue or pull request | A | At least 80% of recent commits reference an issue or pull request, directly or through their merge. | Heuristic. Only under the AI-assisted delivery reading. |
+| Changes trace back to an issue or pull request | B | The share is at least 50%. | Heuristic. Only under the AI-assisted delivery reading. |
+| Many changes cannot be traced to an issue or pull request | C | The share is at least 20%. | Heuristic. Only under the AI-assisted delivery reading. |
+| Many changes cannot be traced to an issue or pull request | D | The share is below 20%. | Heuristic. Only under the AI-assisted delivery reading. |
+| Several people can operate the system | A | At least 3 accounts not marked as bots approved or merged pull requests. | Heuristic. Only under the AI-assisted delivery reading. |
+| Several people can operate the system | B | More than one, and fewer than that. | Heuristic. Only under the AI-assisted delivery reading. |
+| One person operates the system | D | Exactly one such account, with the merging account known for at least 5 pull requests. | Heuristic. Only under the AI-assisted delivery reading. |
+| No human operator is visible | D | Only accounts marked as bots approved or merged. | Heuristic. Only under the AI-assisted delivery reading. |
 
 ## How grades roll up
 
@@ -1076,6 +1096,6 @@ The overall grade is the average level of the graded areas, rounded to the neare
 | Code health | `maintainability.branching`, `maintainability.function_length`, `maintainability.nesting`, `frontend.accessibility` | Complex files are also the most frequently changed |
 | Architecture | `data.type_review` | Files in separate modules always change together; Module dependencies flow one way; Modules depend on each other in a cycle |
 | Delivery process | `delivery.ci_evidence` | Broken default-branch builds stay broken; Changes are independently reviewed; Changes are reverted unusually often; Changes merge without independent review; Code review is inconsistent; Default branches can be changed without a required build or review; Deployment approvals hold releases for days; Every default branch requires a build and a reviewer; Every enabled pipeline has run recently; Issues are tracked and closed promptly; Merge gates on default branches are incomplete; Merged pull requests passed their checks; Most default branches require a build and a reviewer; No visible review flow in Git history; Pipelines do not run for every repository with code; Pipelines run for every repository with code; Pull requests are often very large; Pull requests merge with open review concerns; Pull requests merge without passing checks; Reviewed changes merge quickly; Some branches live for weeks before merging; Some enabled pipelines no longer run; Stale unmerged branches are accumulating; The default branch often fails its pipeline; The default branch stays green; The issue backlog is going stale; Work is integrated in small, short-lived branches |
-| Team & knowledge | none | Knowledge is concentrated in two people; Most of the code was written by people who are no longer active; One person carries most of the work; Whole modules have effectively one author; Work is spread across several contributors |
+| Team & knowledge | none | Changes trace back to an issue or pull request; Documentation changes alongside code; Documentation rarely changes with the code; Knowledge is concentrated in two people; Many changes cannot be traced to an issue or pull request; Most of the code was written by people who are no longer active; No human operator is visible; One person carries most of the work; One person operates the system; Operating knowledge has documentation gaps; Operating knowledge is documented; Several people can operate the system; Some repositories have no written agent rules; The agents' operating rules are not written down; The agents' operating rules are written down; The agents' operating rules are written down and current; The agents' operating rules may be out of date; Whole modules have effectively one author; Work is spread across several contributors |
 | Dependencies | `dependencies.known_advisories`, `dependencies.license_visibility` | none |
 | Documentation | `documentation.entry_points` | none |

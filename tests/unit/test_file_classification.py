@@ -231,6 +231,64 @@ def test_nearby_pnpm_names_do_not_expand_the_reviewed_lockfile_pattern(path):
     assert classify_file(file(path)).category != "dependency_metadata"
 
 
+# Issue #214: docs/images under ``doc/specs`` were test files; ``ut_*``/``*Tests.cpp`` were not.
+@pytest.mark.parametrize(
+    "path",
+    [
+        "src/host/ut_host/ScreenBufferTests.cpp",
+        "src/terminal/adapter/ut_adapter/adapterTest.cpp",
+        "src/buffer/out/ut_textbuffer/ReflowTests.cpp",
+        "src/cascadia/ut_app/FzfTests.cpp",
+        "src/UT_Host/helpers.h",
+        "src/parser/ut_parser.cpp",
+        "lib/ParserTests.h",
+        "lib/ParserTest.cs",
+        "lib/parser_test.cc",
+        "lib/parser-unittest.cpp",
+        "lib/Tests.cs",
+        "lib\\ut_win\\Win32Tests.cpp",
+        "tests/test_core.py",
+        "spec/models/user_spec.rb",
+        "app/specs/widget.ts",
+    ],
+)
+def test_c_family_unit_tests_and_existing_conventions_are_test_source_files(path):
+    from codespyglass.file_classification import TEST_PATH, is_test_path, is_test_source_path
+
+    assert is_test_path(path) and is_test_source_path(path), path
+    assert TEST_PATH.search(path.replace("\\", "/")), path
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        # Design specs, diagrams and drawings under a documentation folder.
+        "doc/specs/#1043 - Set the initial position/spec.md",
+        "doc/specs/#11000 - Marks/ftcs-diagram.png",
+        "doc/specs/#1235 - connector/images/azProf.png",
+        "Docs/Specs/drawing.vsdx",
+        "docs/api/spec/example_test.py",
+        "documentation/spec/ParserTests.cpp",
+        # Names that only resemble the conventions.
+        "src/utils.cpp",
+        "src/output.c",
+        "src/output_dir/main.cpp",
+        "src/shortcut_keys.cpp",
+        "src/layout_ut_helper.cpp",
+        "src/Latest.cpp",
+        "src/Contest.cs",
+        "src/LATEST.H",
+        "src/protest.java",
+    ],
+)
+def test_docs_spec_folders_and_lookalike_names_are_not_test_paths(path):
+    from codespyglass.file_classification import TEST_PATH, is_test_path, is_test_source_path
+
+    assert not is_test_path(path), path
+    assert not is_test_source_path(path), path
+    assert not TEST_PATH.search(path), path
+
+
 @pytest.mark.parametrize(
     "path",
     [
@@ -252,6 +310,23 @@ def test_test_data_folders_are_fixtures_not_team_code(path):
     assert "test-data folder" in selected.basis
     assert counts_as_team_code(path) is False
     assert code_origin(path) == ("team", selected.basis)
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "tests/fixtures/data.json",
+        "spec/diagram.png",
+        "src/host/ut_host/README.md",
+        "src/host/ut_host/testdata.gif",
+        "__tests__/snapshot.snap",
+    ],
+)
+def test_non_code_files_in_test_folders_are_path_clues_but_not_test_source_files(path):
+    from codespyglass.file_classification import is_test_path, is_test_source_path
+
+    assert is_test_path(path)
+    assert not is_test_source_path(path)
 
 
 @pytest.mark.parametrize(
