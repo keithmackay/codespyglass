@@ -18,7 +18,16 @@ from codespyglass.path_globs import matches_glob_subtree
 
 SourceOrigin = Literal["project", "generated", "vendor", "unknown"]
 _SCRIPT_SUFFIXES = {".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx"}
-_VENDOR_DIRECTORIES = {"node_modules", "vendor", "third_party", "third-party", "3rdparty"}
+_VENDOR_DIRECTORIES = {
+    "node_modules",
+    "vendor",
+    "third_party",
+    "third-party",
+    "thirdparty",
+    "3rdparty",
+}
+# Folders that serve prebuilt files; a ``*-bundle.js`` there is a shipped bundle.
+_STATIC_ASSET_DIRECTORIES = {"static", "public", "wwwroot"}
 # ``deps/`` is a common name for vendored upstream projects in C/C++ (Node.js,
 # Redis), Erlang and Elixir, but also a plausible first-party folder name. It
 # therefore counts only at the scan root and only for files inside a
@@ -144,6 +153,14 @@ def classify_source_origin(path: str) -> tuple[SourceOrigin, str | None]:
         return "generated", "Recognized .NET/NuGet/MSBuild output path or artifact name."
     if filename.endswith((".min.js", ".min.mjs", ".min.cjs")):
         return "generated", "Explicit minified JavaScript filename."
+    if re.search(r"\.bundle\.(?:js|mjs|cjs)$", filename) or (
+        re.search(r"-bundle\.(?:js|mjs|cjs)$", filename)
+        and any(part in _STATIC_ASSET_DIRECTORIES for part in directories)
+    ):
+        return (
+            "generated",
+            "Conventional bundled JavaScript filename (*.bundle.js, or *-bundle.js in a static, public or wwwroot folder).",
+        )
     if filename.endswith(
         (
             ".g.cs",
@@ -157,6 +174,8 @@ def classify_source_origin(path: str) -> tuple[SourceOrigin, str | None]:
         )
     ):
         return "generated", "Conventional generated-code filename."
+    if filename.startswith(("generated-", "generated_")) and len(filename) > len("generated-"):
+        return "generated", "Filename starts with a generated- or generated_ prefix."
     if relative.suffix.lower() in _SCRIPT_SUFFIXES:
         for index, directory in enumerate(directories):
             if directory in {"dist", "distreference", ".next", ".nuxt", ".output"} and not any(
