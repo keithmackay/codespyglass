@@ -1,13 +1,83 @@
 """The Dependency upgrade plan: one action per vulnerable package version."""
 
+import json
+
 import pytest
 
+from codespyglass.analyzers.osv_scanner import OsvScanResult, normalize_osv_results
 from codespyglass.dependency_upgrades import upgrade_rows
 from codespyglass.models import AnalyzerStatus
 from codespyglass.renderers.dependency_upgrades import render_upgrades, upgrades_markdown
-from tests.unit.test_advisory_fixes import _advisory, _lock, _records, _result, _scan
+from codespyglass.scan import write_scan
 
 _DONE = [AnalyzerStatus("vulnerability_lookup", "completed")]
+
+
+# Fixture builders, kept local so this module imports without a tests package.
+
+
+def _advisory(identifier, name, *lines, severity="HIGH", ecosystem="npm", kind="SEMVER"):
+    """An OSV record; each line is (introduced, event name, version) or (introduced,)."""
+    ranges = [
+        {
+            "type": kind,
+            "events": [
+                {"introduced": line[0]},
+                *([{line[1]: line[2]}] if len(line) > 1 else []),
+            ],
+        }
+        for line in lines
+    ]
+    return {
+        "id": identifier,
+        "summary": f"Problem in {name}",
+        "affected": [{"package": {"name": name, "ecosystem": ecosystem}, "ranges": ranges}],
+        "database_specific": {"severity": severity},
+    }
+
+
+def _result(path, *packages, ecosystem="npm"):
+    return {
+        "source": {"path": path},
+        "packages": [
+            {
+                "package": {"name": name, "version": version, "ecosystem": ecosystem},
+                "vulnerabilities": list(advisories),
+            }
+            for name, version, advisories in packages
+        ],
+    }
+
+
+def _records(tmp_path, *results):
+    return normalize_osv_results({"results": list(results)}, tmp_path)
+
+
+def _lock(root, direct, transitive=()):
+    root.mkdir(parents=True, exist_ok=True)
+    first = next(iter(direct))
+    packages = {"": {"dependencies": dict(direct)}}
+    for name, version in direct.items():
+        packages[f"node_modules/{name}"] = {"version": version}
+    packages[f"node_modules/{first}"]["dependencies"] = dict(transitive)
+    for name, version in dict(transitive).items():
+        packages[f"node_modules/{name}"] = {"version": version}
+    (root / "package.json").write_text(json.dumps({"dependencies": dict(direct)}))
+    (root / "package-lock.json").write_text(
+        json.dumps({"lockfileVersion": 3, "packages": packages})
+    )
+
+
+def _scan(tmp_path, monkeypatch, records, **options):
+    monkeypatch.setattr(
+        "codespyglass.scan.run_osv_scanner",
+        lambda _root, *, mode, **_kwargs: OsvScanResult(
+            "completed", mode, "2.7.1", vulnerabilities=records
+        ),
+    )
+    output = tmp_path / "out"
+    write_scan(tmp_path / "repo", output, include_package_licenses=False, **options)
+    return json.loads((output / "results.json").read_text()), output
 
 
 def _section(text):
