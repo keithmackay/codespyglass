@@ -153,6 +153,12 @@ listed as "Not in Community Build". A build-first mode that compiles the project
 before analysis is deliberately not implemented; it would execute project code and
 needs its own reviewed, explicit opt-in (future work).
 
+For every file SonarQube did not analyse, the section also says how CodeSpyglass's
+own language checks treated it: parsed, partly parsed, read but not parsed, or not
+examined, with counts per language in the report and the paths in results.json
+(`sonarqube.own_checks`). Those checks (complexity metrics and a few security
+checks) are much lighter than SonarQube's rules.
+
 **Coverage.** Coverage is reported only when a coverage report (`lcov.info`,
 `coverage.xml`, `jacoco.xml`, `coverage.out`, `clover.xml`) is among the selected
 files and SonarQube imported it; otherwise it is "not available", not zero.

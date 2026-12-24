@@ -56,13 +56,14 @@ from importlib import resources
 from pathlib import Path, PurePosixPath
 from typing import Any, Protocol
 
+from codespyglass import sonarqube_own_checks
 from codespyglass.discovery import DiscoveredFile
 from codespyglass.file_classification import is_dockerfile_name
 from codespyglass.network_tls import https_handler
 
 TOOL_ID = "sonarqube"
 LABEL = "SonarQube Community Build"
-CONTRACT_VERSION = "1.0"
+CONTRACT_VERSION = "1.1"
 ADAPTER_VERSION = "1.0"
 PROJECT_KEY = "codespyglass-snapshot"
 MiB = 1024 * 1024
@@ -1186,6 +1187,7 @@ def _empty_block(pin: Mapping[str, Any] | None) -> dict[str, Any]:
             "available (not zero).",
         },
         "languages": [],
+        "own_checks": sonarqube_own_checks.empty(),
         "issues": {
             "total": None,
             "severity_scale": None,
@@ -1336,6 +1338,7 @@ class _Session:
     auth: dict[str, str] = field(default_factory=dict)
     snapshot_files: frozenset[str] = frozenset()
     partial: list[str] = field(default_factory=list)
+    own_states: Mapping[str, str] | None = None
 
     # -- orchestration
     def execute(self) -> None:
@@ -1399,6 +1402,7 @@ class _Session:
     def _plan_inputs(self) -> list[DiscoveredFile]:
         languages: dict[str, dict[str, Any]] = {}
         eligible = []
+        skipped: dict[str, list[str]] = {}
         needs_build = policy = 0
         for item in self.files:
             label, key, state = _language_of(item.relative_path)
@@ -1408,6 +1412,8 @@ class _Session:
                     {"language": label, "key": key, "files": 0, "coverage": state, "ncloc": None},
                 )
                 row["files"] += 1
+                if state in (_NEEDS_BUILD, _NOT_IN_EDITION):
+                    skipped.setdefault(label, []).append(item.relative_path)
             if PurePosixPath(item.relative_path).name.lower() in _POLICY_NAMES:
                 policy += 1
                 continue
@@ -1432,6 +1438,10 @@ class _Session:
             self.partial.append(
                 f"{not_covered:,} files are in languages Community Build does not analyse."
             )
+        own_checks = sonarqube_own_checks.compare(skipped, self.block["languages"], self.own_states)
+        self.block["own_checks"] = own_checks
+        if (own_summary := sonarqube_own_checks.summary(own_checks)) is not None:
+            self.partial.append(own_summary)
         return eligible
 
     def _snapshot(self, eligible: list[DiscoveredFile]) -> Any:
@@ -2095,8 +2105,13 @@ def run(
     max_files: int,
     max_bytes: int,
     hooks: Hooks | None = None,
+    own_states: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """Run SonarQube on a bounded copy and return one external-tool run record.
+
+    ``own_states`` maps relative paths to how CodeSpyglass's own language checks
+    treated them (``sonarqube_own_checks.states_from_analyses``); with it, the
+    section says which files SonarQube skipped were still examined by those checks.
 
     The record carries the full section under ``sonarqube``; the JSON renderer lifts
     it to the top-level ``sonarqube`` block.
@@ -2147,7 +2162,18 @@ def run(
             raise SonarQubeError(
                 "skipped", "A safe external tool cache or input scope could not be established."
             )
-        session = _Session(root, files, cache, max_files, max_bytes, hooks, pin, block, record)
+        session = _Session(
+            root,
+            files,
+            cache,
+            max_files,
+            max_bytes,
+            hooks,
+            pin,
+            block,
+            record,
+            own_states=own_states,
+        )
         session.execute()
         block["status"] = "partial" if session.partial else "completed"
         block["reason"] = " ".join(session.partial) or None

@@ -22,7 +22,7 @@ import tempfile
 import time
 import urllib.request
 import zipfile
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from importlib import resources
@@ -1278,8 +1278,13 @@ def run_optional_tools(
     include_hidden: bool = False,
     max_files: int = DEFAULT_TOOL_MAX_FILES,
     max_bytes: int = DEFAULT_TOOL_MAX_BYTES,
+    own_states: Mapping[str, str] | None = None,
 ) -> list[dict[str, Any]]:
-    """Run selected prepared tools; never install or fetch an unavailable analyzer."""
+    """Run selected prepared tools; never install or fetch an unavailable analyzer.
+
+    ``own_states`` (path to CodeSpyglass parse state) is passed to SonarQube so its
+    section can say which skipped files CodeSpyglass's own checks examined.
+    """
     validate_tool_limits(max_files, max_bytes)
     root = root.resolve(strict=True)
     try:
@@ -1299,6 +1304,7 @@ def run_optional_tools(
                     cache=cache,
                     max_files=max_files,
                     max_bytes=max_bytes,
+                    own_states=own_states,
                 )
             )
             continue

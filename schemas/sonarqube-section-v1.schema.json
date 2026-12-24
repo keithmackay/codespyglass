@@ -17,6 +17,7 @@
     "metrics",
     "coverage",
     "languages",
+    "own_checks",
     "issues",
     "analysis_warnings",
     "snapshot",
@@ -28,7 +29,7 @@
     "limitations"
   ],
   "properties": {
-    "contract_version": {"const": "1.0"},
+    "contract_version": {"const": "1.1"},
     "status": {"enum": ["completed", "partial", "skipped", "failed"]},
     "reason": {"type": ["string", "null"]},
     "tool": {"$ref": "#/$defs/Tool"},
@@ -121,6 +122,7 @@
       }
     },
     "languages": {"type": "array", "items": {"$ref": "#/$defs/Language"}},
+    "own_checks": {"$ref": "#/$defs/OwnChecks"},
     "issues": {"$ref": "#/$defs/Issues"},
     "analysis_warnings": {"type": "array", "items": {"type": "string"}},
     "snapshot": {
@@ -189,6 +191,54 @@
         "license": {"type": ["string", "null"]},
         "analyzer_license": {"type": ["string", "null"]},
         "homepage": {"type": ["string", "null"]}
+      }
+    },
+    "OwnChecks": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "How CodeSpyglass's own language checks treated the files SonarQube did not analyse (languages not in Community Build, and C#/VB.NET that need a build). Paths and counts only.",
+      "required": ["status", "basis", "path_limit", "languages"],
+      "properties": {
+        "status": {"enum": ["compared", "not_compared"]},
+        "basis": {"type": "string"},
+        "path_limit": {"type": "integer", "minimum": 0},
+        "languages": {"type": "array", "items": {"$ref": "#/$defs/OwnCheckLanguage"}}
+      }
+    },
+    "OwnCheckLanguage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "language",
+        "coverage",
+        "files",
+        "parsed",
+        "partly_parsed",
+        "not_parsed",
+        "not_examined",
+        "paths",
+        "paths_complete"
+      ],
+      "properties": {
+        "language": {"type": "string"},
+        "coverage": {"enum": ["skipped_needs_build", "not_in_community_build"]},
+        "files": {"type": "integer", "minimum": 0},
+        "parsed": {"type": "integer", "minimum": 0},
+        "partly_parsed": {"type": "integer", "minimum": 0},
+        "not_parsed": {"type": "integer", "minimum": 0},
+        "not_examined": {"type": "integer", "minimum": 0},
+        "paths": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["parsed", "partly_parsed", "not_parsed", "not_examined"],
+          "properties": {
+            "parsed": {"type": "array", "items": {"type": "string"}},
+            "partly_parsed": {"type": "array", "items": {"type": "string"}},
+            "not_parsed": {"type": "array", "items": {"type": "string"}},
+            "not_examined": {"type": "array", "items": {"type": "string"}}
+          }
+        },
+        "paths_complete": {"type": "boolean"}
       }
     },
     "Language": {

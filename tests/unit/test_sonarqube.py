@@ -420,12 +420,20 @@ def _project(tmp_path: Path, files: dict[str, str]) -> Path:
     return root
 
 
-def _run(fake: Fake, root: Path, cache: Path | None) -> dict[str, Any]:
+def _run(
+    fake: Fake, root: Path, cache: Path | None, own_states: dict[str, str] | None = None
+) -> dict[str, Any]:
     from codespyglass.discovery import discover_files
 
     files = discover_files(root) if root.exists() else []
     return sonarqube.run(
-        root, files, cache=cache, max_files=1000, max_bytes=64 * 1024 * 1024, hooks=fake.hooks()
+        root,
+        files,
+        cache=cache,
+        max_files=1000,
+        max_bytes=64 * 1024 * 1024,
+        hooks=fake.hooks(),
+        own_states=own_states,
     )
 
 
@@ -681,6 +689,64 @@ def test_partial_languages_skip_build_only_files_and_project_configuration(tmp_p
     assert "TARGET_TOKEN" not in json.dumps(record)
 
 
+def test_skipped_files_say_what_codespyglass_own_checks_examined(tmp_path, fake, cache):
+    root = _project(
+        tmp_path,
+        {
+            "app/main.py": "x = 1\n",
+            "dotnet/Program.cs": "class P {}\n",
+            "native/main.c": "int main(void){return 0;}\n",
+            "native/util.h": "int util(void);\n",
+            "scripts/build.sh": "echo hi\n",
+            "scripts/odd.sh": "if then\n",
+            "db/schema.sql": "select 1;\n",
+        },
+    )
+    states = {
+        "app/main.py": "parsed",
+        "dotnet/Program.cs": "parsed",
+        "native/main.c": "partly_parsed",
+        "scripts/build.sh": "parsed",
+        "scripts/odd.sh": "not_parsed",
+    }
+    record = _run(fake, root, cache, own_states=states)
+    block = record["sonarqube"]
+    own = block["own_checks"]
+    assert own["status"] == "compared" and own["path_limit"] == 100
+    rows = {row["language"]: row for row in own["languages"]}
+    assert set(rows) == {"C#", "C", "C/C++", "Shell", "SQL (PL/SQL, T-SQL)"}
+    assert rows["C#"]["coverage"] == "skipped_needs_build" and rows["C#"]["parsed"] == 1
+    assert rows["C"]["partly_parsed"] == 1 and rows["C"]["paths"]["partly_parsed"] == [
+        "native/main.c"
+    ]
+    assert rows["C/C++"]["not_examined"] == 1  # headers CodeSpyglass never read
+    assert rows["Shell"]["files"] == 2
+    assert rows["Shell"]["paths"]["parsed"] == ["scripts/build.sh"]
+    assert rows["Shell"]["paths"]["not_parsed"] == ["scripts/odd.sh"]
+    assert rows["SQL (PL/SQL, T-SQL)"]["paths"]["not_examined"] == ["db/schema.sql"]
+    assert all(row["paths_complete"] for row in rows.values())
+    assert "Python" not in rows  # SonarQube analysed it
+    assert (
+        "Of the 6 files SonarQube did not analyse, CodeSpyglass's own checks parsed 2, "
+        "partly parsed 1, read but did not parse 1 and did not examine 2."
+    ) in block["reason"]
+    assert "echo hi" not in json.dumps(record)  # paths and counts only
+    html = render_sonarqube_html(block, escape=lambda value: str(value))
+    assert "Files SonarQube did not analyse" in html and "Partly parsed (CodeSpyglass)" in html
+    markdown = "\n".join(render_sonarqube_markdown(block))
+    assert "| Shell | 2 | 1 | 0 | 1 | 0 |" in markdown
+
+
+def test_without_own_results_the_section_says_nothing_was_compared(tmp_path, fake, cache):
+    root = _project(tmp_path, {"app/main.py": "x = 1\n", "native/main.c": "int x;\n"})
+    block = _run(fake, root, cache)["sonarqube"]
+    assert block["own_checks"]["status"] == "not_compared"
+    assert block["own_checks"]["languages"] == []
+    assert "CodeSpyglass's own checks parsed" not in (block["reason"] or "")
+    html = render_sonarqube_html(block, escape=lambda value: str(value))
+    assert "Files SonarQube did not analyse" not in html
+
+
 def test_coverage_report_is_imported_only_when_found(tmp_path, fake, cache):
     root = _project(tmp_path, {"app/main.py": "x = 1\n", "coverage.xml": "<coverage/>\n"})
     block = _run(fake, root, cache)["sonarqube"]
@@ -902,6 +968,7 @@ def test_section_matches_its_schema_contract(tmp_path, fake, cache):
         ("Issues", block["issues"]),
         ("IssueRow", block["issues"]["rows"][0]),
         ("Language", block["languages"][0]),
+        ("OwnChecks", block["own_checks"]),
     ):
         required, properties = _keys(schema, name)
         assert set(value) == required == properties, name
@@ -921,7 +988,7 @@ def test_results_json_lifts_the_section_and_strips_it_from_runs(tmp_path, fake, 
     payload = json.loads(
         render_results("project", [], "scan", external_tool_runs=[record, {"tool_id": "ruff"}])
     )
-    assert payload["sonarqube_contract_version"] == "1.0"
+    assert payload["sonarqube_contract_version"] == "1.1"
     assert payload["sonarqube"]["status"] == "completed"
     assert "sonarqube" not in payload["external_tool_runs"][0]
     assert payload["external_tool_runs"][0]["status"] == "completed"
@@ -993,6 +1060,46 @@ def test_scan_writes_the_section_into_all_reports(tmp_path, monkeypatch):
     assert "### SonarQube Community Build metrics" in (output / "report.md").read_text()
     analyzers = {item["name"]: item for item in result["analyzers"]}
     assert analyzers["external.sonarqube"]["status"] == "partial"
+
+
+def test_scan_passes_its_own_parse_results_to_sonarqube(tmp_path, monkeypatch):
+    from codespyglass.scan import write_scan
+
+    root = _project(tmp_path, {"main.py": "def f(x):\n    return x\n"})
+    seen: dict[str, Any] = {}
+
+    def fake_run(path, files, **kwargs):
+        seen.update(kwargs)
+        return {
+            "tool_id": "sonarqube",
+            "status": "skipped",
+            "reason": "x",
+            "findings": [],
+            "metrics": [],
+            "sonarqube": sonarqube.empty_block("skipped", "x"),
+        }
+
+    monkeypatch.setattr(sonarqube, "run", fake_run)
+    write_scan(
+        root,
+        tmp_path / "out",
+        vulnerability_mode=None,
+        include_package_licenses=False,
+        external_tools=("sonarqube",),
+    )
+    assert seen["own_states"] == {"main.py": "parsed"}
+    # With the language checks not requested there is nothing to compare: the
+    # section must not call every skipped file "not examined".
+    seen.clear()
+    write_scan(
+        root,
+        tmp_path / "extras-only",
+        vulnerability_mode=None,
+        include_package_licenses=False,
+        external_tools=("sonarqube",),
+        report_sections=("extras",),
+    )
+    assert seen["own_states"] is None
 
 
 def test_default_scan_never_runs_sonarqube(tmp_path, monkeypatch):
