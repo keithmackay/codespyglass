@@ -70,6 +70,57 @@ def test_complete_payload_is_lossless_and_cannot_terminate_inert_script():
     assert len(audit.ids) == len(set(audit.ids))
 
 
+def test_license_join_keys_match_exact_pins_and_platform_gems_but_never_ranges():
+    # Issue #159: the explorer's license tab must agree with priorities._package_key.
+    import shutil
+    import subprocess
+
+    from codespyglass.renderers.evidence_explorer import _CONTROLLER
+
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node is optional; the Python license join is tested in test_priorities.")
+    lines = [
+        line
+        for line in _CONTROLLER.splitlines()
+        if line.lstrip().startswith(("const packageKey =", "const licenseKey =", "const gemBase ="))
+    ]
+    assert len(lines) == 3
+    code = (
+        "const scalar = value => value === undefined || value === null ? '' : String(value);\n"
+        + "\n".join(lines)
+        + r"""
+const same = (a, b) => licenseKey('PyPI', 'attrs', a) === licenseKey('PyPI', 'attrs', b);
+console.log(JSON.stringify({
+  pin: same('==26.1.0 \\', '26.1.0'),
+  short: same('==1.1', '1.1.0'),
+  range: same('>=1.0', '1.0'),
+  wildcard: same('==1.0.*', '1.0'),
+  arbitrary: same('===1.0', '1.0'),
+  other: same('==1.1', '1.0'),
+  go: licenseKey('Go', 'm', 'v1.2.3') === licenseKey('Go', 'm', '1.2.3'),
+  gem: gemBase('1.19.4-x86_64-linux-gnu'),
+  java: gemBase('9.4.3.0-java'),
+  beta: gemBase('1.0.0-beta'),
+  rc: gemBase('2.0.0-rc1')
+}));"""
+    )
+    result = subprocess.run([node, "-e", code], capture_output=True, text=True, check=True)
+    assert json.loads(result.stdout) == {
+        "pin": True,
+        "short": True,
+        "range": False,
+        "wildcard": False,
+        "arbitrary": False,
+        "other": False,
+        "go": True,
+        "gem": "1.19.4",
+        "java": "9.4.3.0",
+        "beta": None,
+        "rc": None,
+    }
+
+
 def test_project_data_is_never_interpolated_into_controller_or_external_resources():
     _, first = audit_report({"schema_version": "1.0", "root_label": "one"})
     _, second = audit_report({"schema_version": "1.0", "root_label": "</script>two"})

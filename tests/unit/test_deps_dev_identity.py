@@ -302,3 +302,23 @@ def test_go_local_replace_and_zero_pseudo_version_are_non_registry(tmp_path, mon
     _stub_curl(monkeypatch, respond)
     _deps_dev_http_batch_fallback(dependencies)
     assert sorted(queried) == ["example.com/forked", "example.com/lib", "example.com/pinned"]
+
+
+def test_batch_fallback_looks_up_requirements_pins_with_line_continuations(monkeypatch):
+    # Issue #159: "attrs ==26.1.0 \" keeps its continuation in the stored declaration.
+    requested = []
+
+    def respond(key):
+        requested.append(key["version"])
+        return {"request": {"versionKey": key}, "version": {"versionKey": key, "licenses": ["MIT"]}}
+
+    _stub_curl(monkeypatch, respond)
+    dependencies = [
+        Dependency("pypi", "attrs", "==26.1.0 \\", "requirements.txt", "declared"),
+        Dependency("pypi", "ranged", ">=1.0 \\", "requirements.txt", "declared"),
+    ]
+    licenses, status, _, _ = _deps_dev_http_batch_fallback(dependencies)
+
+    assert requested == ["26.1.0"]
+    assert [(item.package, item.version) for item in licenses] == [("attrs", "==26.1.0 \\")]
+    assert status == "partial"  # The range is never looked up as an exact release.

@@ -317,7 +317,8 @@ def _deps_dev_http_batch_fallback(
             # An exact requirements pin identifies one registry version. Keep the
             # original declaration in evidence; only the lookup drops its operator.
             # Wildcards, ranges, URLs and arbitrary === equality still fail below.
-            lookup_version = lookup_version[2:]
+            # A trailing requirements line continuation is not part of the version.
+            lookup_version = lookup_version[2:].strip().removesuffix("\\").strip()
         exact = (
             _PEP440_VERSION.fullmatch(lookup_version) is not None and "+" not in lookup_version
             if system == "PYPI"
