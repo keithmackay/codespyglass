@@ -41,7 +41,7 @@ MAX_LINES = 2_000
 MAX_LINE_CHARS = 500
 UNRECOGNIZED_LICENCE = "Unrecognized licence text"
 GIT_TIMEOUT_SECONDS = 10.0
-_COPY_FOLDERS = {"vendor", "third_party", "third-party", "3rdparty"}
+_COPY_FOLDERS = {"vendor", "third_party", "third-party", "thirdparty", "3rdparty"}
 _LIBRARY_PARENTS = {("wwwroot", "lib"), ("public", "lib"), ("public", "libs")}
 _LICENCE_NAME = re.compile(
     r"(?:licen[cs]e|copying)(?:[-_][\w-]{1,40}|\.(?:mit|apache|bsd|gpl|lgpl|mpl|isc))?"
