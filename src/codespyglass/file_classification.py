@@ -15,6 +15,8 @@ from pathlib import PurePosixPath
 from typing import Any, Literal, Protocol, TypeVar
 
 from codespyglass.analyzers.inventory import FileInventory
+from codespyglass.analyzers.notebook import FILE_FORMAT as NOTEBOOK_FORMAT
+from codespyglass.analyzers.notebook import NOTEBOOK_SUFFIX
 from codespyglass.languages.source_origin import (
     DECLARED_VENDORED_REASON,
     classify_source_origin,
@@ -240,7 +242,6 @@ _CONFIG_FORMATS = {
     ".env": "Environment configuration",
     ".lock": "Lock data",
     ".log": "Log text",
-    ".ipynb": "Jupyter notebook",
     ".pubxml": "MSBuild publish profile",
 }
 _DOCUMENT_FORMATS = {
@@ -511,6 +512,8 @@ def _format_name(filename: str, language: str, binary: bool) -> str:
         return "Gradle build script"
     if suffix in _PROJECT_FORMATS:
         return _PROJECT_FORMATS[suffix]
+    if suffix == NOTEBOOK_SUFFIX:
+        return NOTEBOOK_FORMAT
     for formats in (_CONFIG_FORMATS, _DOCUMENT_FORMATS, _ASSET_FORMATS):
         if suffix in formats:
             return formats[suffix]
@@ -677,6 +680,8 @@ def classify_file(item: FileInventory) -> FileClassification:
             "documentation",
             "Recognized documentation/text format or conventional documentation filename.",
         )
+    if suffix == NOTEBOOK_SUFFIX:
+        return result("source_code", NOTEBOOK_BASIS)
     if (
         suffix in _CONFIG_FORMATS
         or filename.endswith(_USER_SETTINGS_SUFFIXES)
@@ -740,6 +745,10 @@ CODE_ORIGIN_LABELS: dict[str, str] = {
     "unknown": "Unknown origin",
 }
 TEAM_CODE_REASON = "No generated, build-output or vendored path rule matched."
+NOTEBOOK_BASIS = (
+    "Jupyter notebook extension; inventory LOC counts code cells only "
+    "(outputs, markdown and metadata excluded); code cells are not parsed by language packs."
+)
 _UNCLASSIFIABLE_BASIS = "Path is outside the bounded relative-path classification rules."
 _MISSING_PATH_REASON = "No file path is available to classify."
 
@@ -830,6 +839,7 @@ def category_classifier_metadata() -> dict[str, Any]:
             "Categories and formats are descriptive heuristics, not verified authorship, runtime use or parser support.",
             "Generated and third-party filename/path conventions take precedence over other purposes. Binary/asset flags precede manifest/documentation/source categories.",
             "Paths declared with --vendored are third-party unless a generated/build convention matches first; the declaration is the user's, not a verified provenance.",
+            "Jupyter notebooks are source code whose LOC counts code-cell lines only; their code is not parsed by language packs.",
             "Source-code LOC excludes configuration/data, dependency/project metadata, documentation, generated/vendor artifacts, assets/binaries and unrecognized files; it is not an analyzer coverage denominator.",
         ],
     }

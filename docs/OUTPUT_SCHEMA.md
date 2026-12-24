@@ -239,6 +239,15 @@ is still `team`. Categories use reviewed filename/path/binary-flag
 rules, not verified authorship or runtime use. The classifier never reads source
 contents. Raw file/LOC/byte totals are preserved, including zero-line binaries.
 
+Jupyter notebooks (`.ipynb`) are `source_code` with format `Jupyter notebook`.
+Their inventory `loc`, `blank_lines` and `total_lines` count `code` cells only
+(outputs, markdown/raw cells and metadata excluded), `language` comes from the
+notebook's kernel metadata (reviewed names only, else `unknown`), and the file row
+adds `loc_basis`, which states the cell count, the language basis, and that
+notebook code is not parsed by language packs. A notebook that cannot be parsed
+(malformed JSON, over 16 MiB, over 100,000 cells) records LOC 0 and says so in
+`loc_basis`; its LOC is unavailable, not zero. Only notebook rows carry `loc_basis`.
+
 System and project composition add `categories`, `source_loc`, `source_files`
 and `category_classifier`. Each present category includes ID/label, file/LOC/byte
 counts, percent of its scope and percent of system LOC. Category totals reconcile
